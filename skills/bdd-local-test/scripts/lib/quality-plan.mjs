@@ -53,35 +53,50 @@ function preview(plan, output) {
   };
 }
 
+function previewFeatures(selected, paths) {
+  const missing = new Set(paths);
+  const found = new Map();
+  for (const row of selected) {
+    if (!missing.delete(row.feature)) continue;
+    found.set(row.feature, row);
+    if (!missing.size) break;
+  }
+  if (missing.size) throw new Error('計畫未選入指定 Feature：' + missing.values().next().value);
+  return paths.length === 1 ? found.get(paths[0]) : paths.map(name => found.get(name));
+}
+
 function readPreview(v) {
-  const allowed = ['read-preview', 'sha256', 'feature'];
+  const allowed = ['read-preview', 'sha256', 'feature', 'section'];
   if (!v['read-preview']?.trim() || !/^[a-f\d]{64}$/i.test(v.sha256 ?? '') ||
-      (v.feature !== undefined && !v.feature.trim()) || Object.keys(v).some(key => !allowed.includes(key))) {
-    throw new Error('請單獨使用 --read-preview <檔案> --sha256 <回執雜湊>，可搭配 --feature <路徑>');
+      v.feature?.some(name => !name.trim()) || (v.section !== undefined && (v.section !== 'engineering' || v.feature)) ||
+      Object.keys(v).some(key => !allowed.includes(key))) {
+    throw new Error('請單獨使用 --read-preview <檔案> --sha256 <回執雜湊>，可重複指定 --feature <路徑> 或改用 --section engineering');
   }
   const bytes = fs.readFileSync(v['read-preview']);
   if (sha256Of(bytes) !== v.sha256.toLowerCase()) throw new Error('預覽檔 SHA-256 與回執不同');
   const plan = JSON.parse(bytes);
   if (!Array.isArray(plan?.selected) || !Array.isArray(plan.lint) || !Array.isArray(plan.unmatched) ||
       !['BLOCKED', 'SKIPPED', 'PENDING'].includes(plan.bddStatus)) throw new Error('無效的選測預覽檔');
-  if (v.feature !== undefined) {
-    const selected = plan.selected.find(f => f.feature === v.feature);
-    if (!selected) throw new Error('計畫未選入指定 Feature：' + v.feature);
-    return selected;
-  }
+  if (v.feature) return previewFeatures(plan.selected, v.feature);
   const { bddStatus, staticPassed, lint, unmatched, blockers = [] } = plan;
-  return { bddStatus, staticPassed, lint, unmatched, blockers };
+  const diagnostics = { bddStatus, staticPassed, lint, unmatched, blockers };
+  if (v.section === 'engineering') {
+    const { engineeringChecks = [] } = plan;
+    if (!Array.isArray(engineeringChecks)) throw new Error('無效的選測預覽檔：engineeringChecks 須為陣列');
+    return { ...diagnostics, engineeringChecks };
+  }
+  return diagnostics;
 }
 
 export function qualityPlan(args) {
   const { values: v } = parseArgs({ args, options: {
     repo: string, base: string, 'previous-verification': string, 'review-risk': string, 'issue-scope': string,
     output: string, 'run-id': string, 'engineering-checks': string, compact: boolean, 'preview-output': string,
-    'read-preview': string, sha256: string, feature: string,
+    'read-preview': string, sha256: string, feature: { type: 'string', multiple: true }, section: string,
     'review-reason': string, 'static-passed': boolean, 'impact-complete': boolean, issue: string, full: boolean,
     'impact-scenario': { type: 'string', multiple: true }, 'batch-path': { type: 'string', multiple: true },
   } });
-  if (v['read-preview'] !== undefined || v.sha256 !== undefined || v.feature !== undefined) {
+  if (v['read-preview'] !== undefined || v.sha256 !== undefined || v.feature !== undefined || v.section !== undefined) {
     console.log(JSON.stringify(readPreview(v)));
     return 0;
   }

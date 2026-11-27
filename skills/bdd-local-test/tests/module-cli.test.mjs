@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { findImpact, moduleIndex, nextId } from '../scripts/lib/module-index.mjs';
 import { modulesCommand } from '../scripts/lib/module-query.mjs';
 import { lint } from '../scripts/lib/module-lint.mjs';
-import { buildQualityPlan } from '../scripts/lib/quality-plan.mjs';
+import { buildQualityPlan, qualityPlan } from '../scripts/lib/quality-plan.mjs';
 import { readGitBlobs } from '../scripts/lib/git-blobs.mjs';
 import { verificationCommand } from '../scripts/lib/verification.mjs';
 
@@ -543,12 +543,14 @@ test('compact quality plans round-trip and previews keep the full plan and block
     return JSON.parse(result.stdout);
   };
   assert.deepEqual(inspect('--feature', feature), full.selected[0]);
-  assert.deepEqual(inspect(), { bddStatus: 'BLOCKED', staticPassed: true, lint: full.lint, unmatched: full.unmatched, blockers: [] });
+  const diagnostics = { bddStatus: 'BLOCKED', staticPassed: true, lint: full.lint, unmatched: full.unmatched, blockers: [] };
+  assert.deepEqual(inspect(), diagnostics);
+  assert.deepEqual(inspect('--section', 'engineering'), { ...diagnostics, engineeringChecks: [] });
   for (const [flags, message] of [
     [[], /--sha256/],
-    [['--sha256', '0'.repeat(64)], /SHA-256/],
+    [['--sha256', '0'.repeat(64), '--section', 'engineering'], /SHA-256/],
     [['--sha256', receipt.sha256, '--repo', '.'], /單獨使用/],
-    [['--sha256', receipt.sha256, '--feature', 'other.feature'], /未選入/],
+    [['--sha256', receipt.sha256, '--feature', 'other.feature', '--feature', feature], /未選入/],
   ]) {
     const rejected = read(...flags);
     assert.notEqual(rejected.status, 0);
@@ -563,6 +565,42 @@ test('compact quality plans round-trip and previews keep the full plan and block
   for (const flags of [['--compact', '--preview-output', output], ['--compact', '--run-id', 'r'], ['--preview-output', output, '--output', output]]) {
     assert.notEqual(run(...flags).status, 0);
   }
+});
+
+test('stored preview reads requested Features in order once and returns engineering details independently', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-stored-preview-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'preview.json');
+  const orders = { feature: 'orders.feature', scenarios: [{ ids: ['OR-01'] }] };
+  const returns = { feature: '退貨.feature', scenarios: [], requiresFullFeature: true };
+  const diagnostics = { bddStatus: 'BLOCKED', staticPassed: false, blockers: ['review pending'],
+    lint: [{ rule: 'missing-method-tag' }], unmatched: ['other.js'] };
+  const engineeringChecks = [{ id: 'ENG-01', path: 'config.json', action: 'parse', expected: 'valid JSON', evidence: 'parse.log' }];
+  const bytes = JSON.stringify({ selected: [orders, returns], engineeringChecks, ...diagnostics });
+  fs.writeFileSync(file, bytes);
+  const args = ['--read-preview', file, '--sha256', createHash('sha256').update(bytes).digest('hex')];
+  const readFile = fs.readFileSync;
+  let reads = 0;
+  t.mock.method(fs, 'readFileSync', (target, ...options) => {
+    if (target === file) reads++;
+    return readFile(target, ...options);
+  });
+  const output = [];
+  t.mock.method(console, 'log', value => output.push(JSON.parse(value)));
+  qualityPlan([...args, '--feature', returns.feature, '--feature', orders.feature, '--feature', returns.feature]);
+  assert.deepEqual(output.pop(), [returns, orders, returns]);
+  assert.equal(reads, 1);
+  qualityPlan([...args, '--section', 'engineering']);
+  assert.deepEqual(output.pop(), { ...diagnostics, engineeringChecks });
+  assert.throws(() => qualityPlan(['--read-preview', file, '--sha256', '0'.repeat(64),
+    '--feature', orders.feature, '--feature', 'missing.feature']), /SHA-256/);
+  for (const flags of [
+    [...args, '--section', 'engineering', '--feature', orders.feature],
+    [...args, '--section', 'unknown'],
+    [...args, '--feature', ' ', '--feature', orders.feature],
+    ['--section', 'engineering'],
+  ]) assert.throws(() => qualityPlan(flags));
+  assert.deepEqual(output, []);
 });
 
 test('reviewed file-to-scenario mappings narrow only fully covered modules', t => {
