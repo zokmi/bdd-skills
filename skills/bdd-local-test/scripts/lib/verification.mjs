@@ -257,11 +257,11 @@ async function check(last, depth) {
   const descended = head === last.head || (testedHead ? testedHead.status === 'same' : isAncestor(root, last.head, head));
   if (!descended) reasons.push('目前 HEAD 並非由受測版本前進');
   const cherry = mapping.filter(m => m.status === 'patch');
-  const rewritten = mapping.filter(m => m.status === 'subject');
+  const sameSubject = mapping.filter(m => m.status === 'subject');
   const missing = mapping.filter(m => m.status === 'missing');
   if (cherry.length) reasons.push(cherry.length + ' 個受測 commit 以 cherry-pick 形式存在（SHA 不同、內容相同）');
-  if (rewritten.length) reasons.push(rewritten.length + ' 個受測 commit 只找到同標題的 commit，內容有差異：' + rewritten.map(m => m.subject).join('；'));
-  if (missing.length) reasons.push(missing.length + ' 個受測 commit 在目前 repo 找不到：' + missing.map(m => m.subject).join('；'));
+  if (sameSubject.length) reasons.push(sameSubject.length + ' 個受測 commit 僅標題相符，須比對內容：' + sameSubject.map(m => m.subject).join('；'));
+  if (missing.length) reasons.push(missing.length + ' 個受測 commit 在搜尋範圍內找不到對應：' + missing.map(m => m.subject).join('；'));
   const scenarios = last.scenarios ?? [];
   const { files: recordedFiles, fileModes } = checkedScope(root, last, sameRepo, reasons);
   const files = Object.keys(recordedFiles);

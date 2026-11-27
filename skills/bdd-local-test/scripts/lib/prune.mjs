@@ -224,11 +224,34 @@ function applyPrune(repo, topic, roots, before) {
 
 class PruneFailure extends Error {}
 
-function candidates(states, topic, main, accepted) {
-  return states.filter(s => s.repo && path.isAbsolute(s.repo) && samePath(s.repo, main) &&
-    typeof s.topic === 'string' && s.topic === path.basename(s.topic) && samePath(s.topic, topic) && accepted.includes(s.status) &&
-    (accepted.includes('local-only') || s.attachments.some(a =>
-      (typeof a === 'string' && a.trim() !== '') || (typeof a === 'number' && Number.isSafeInteger(a) && a > 0))));
+// Topic names are single directory entries under the same parent.
+const topicKey = name => process.platform === 'win32' ? name.toLowerCase() : name;
+
+function groupCandidates(states, main, accepted, topics) {
+  const byTopic = new Map(topics.map(({ item }) => [topicKey(item.topic), []]));
+  const allowLocal = accepted.includes('local-only');
+  for (const state of states) {
+    if (!state.repo || !path.isAbsolute(state.repo) || typeof state.topic !== 'string') continue;
+    const matches = byTopic.get(topicKey(state.topic));
+    if (!matches || state.topic !== path.basename(state.topic) || !samePath(state.repo, main) || !accepted.includes(state.status)) continue;
+    if (!allowLocal && !state.attachments.some(a =>
+      (typeof a === 'string' && a.trim() !== '') || (typeof a === 'number' && Number.isSafeInteger(a) && a > 0))) continue;
+    matches.push(state);
+  }
+  return byTopic;
+}
+
+async function readCandidates(index, main, accepted, topics) {
+  let states = await readArchiveStates(index, { includeVerifiedOriginals: true });
+  let byTopic;
+  return topic => {
+    // Defer candidate validation to the per-topic checks that report a keep decision.
+    if (!byTopic) {
+      byTopic = groupCandidates(states, main, accepted, topics);
+      states = undefined;
+    }
+    return byTopic.get(topicKey(topic));
+  };
 }
 
 function sameProof(previous, current) {
@@ -238,12 +261,12 @@ function sameProof(previous, current) {
 }
 
 async function assess(item, roots, context, preflight) {
-  const { repo, worktrees, states, accepted } = context;
+  const { repo, worktrees, candidates, accepted } = context;
   checkPhysical(item.path, stat(item.path));
   const before = snapshot(item.path, roots);
   item.bytes = before.bytes;
   checkTracked(repo, item.path, roots, preflight);
-  const matches = candidates(states, item.topic, worktrees[0], accepted);
+  const matches = candidates(item.topic);
   if (!matches.length) throw new Error('沒有符合 ' + accepted.join('／') + ' 清理條件的同 repo 同主題封存');
   const covered = [], known = new Set();
   for (const state of matches) {
@@ -264,8 +287,7 @@ async function assess(item, roots, context, preflight) {
 
 const maxBatchTopics = 4;
 
-function applyVerifiedTopic({ item, roots, before, covered }, states, { repo, worktrees, accepted }) {
-  const latest = candidates(states, item.topic, worktrees[0], accepted);
+function applyVerifiedTopic({ item, roots, before, covered }, latest, repo) {
   for (const { state, version } of covered) {
     if (!sameProof(state, latest.find(s => samePath(s.archive, state.archive))) ||
         !sameVersion(version, stat(state.archive))) throw new Error('封存檔或索引狀態已變動，請重試');
@@ -294,12 +316,12 @@ async function applyBatch(pending, context) {
     try {
       await withIndexLock(index, async () => {
         const version = stat(index);
-        const latest = await readArchiveStates(index, { includeVerifiedOriginals: true });
+        const latest = await readCandidates(index, context.worktrees[0], context.accepted, pending.slice(next));
         if (!indexUnchanged(index, version)) throw new Error('封存索引已變動，請重試');
         const deadline = performance.now() + 1000;
         do {
           const plan = pending[next++];
-          try { applyVerifiedTopic(plan, latest, context); }
+          try { applyVerifiedTopic(plan, latest(plan.item.topic), context.repo); }
           catch (error) { keepItem(plan.item, error); }
           // Writers using the index lock cannot invalidate this read. Yield between
           // topics after a slow deletion or if the index was edited outside the lock.
@@ -337,9 +359,7 @@ export async function pruneCommand(args) {
     const { root } = resolveArchiveRoot({ archiveRoot: values['archive-root'], outputDir: path.join(bdd, '_'), worktrees });
     const index = path.join(root, 'index.jsonl');
     await outsideWorktrees(root, worktrees);
-    const states = await readArchiveStates(index, { includeVerifiedOriginals: true });
     const accepted = values['allow-local-only'] ? ['uploaded-verified', 'uploaded', 'local-only'] : ['uploaded-verified'];
-    const context = { repo, worktrees, states, index, accepted };
     const topics = [], pending = [];
     summary.archiveRoot = root;
     summary.prunableBytes = 0;
@@ -356,6 +376,8 @@ export async function pruneCommand(args) {
       }
       summary.items.push(item);
     }
+    const candidates = await readCandidates(index, worktrees[0], accepted, topics);
+    const context = { repo, worktrees, candidates, index, accepted };
     const preflight = trackedPreflight(repo, topics);
     for (const { item, roots } of topics) {
       try {

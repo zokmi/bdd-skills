@@ -6,7 +6,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { summarize } from '../scripts/lib/parallel-summary.mjs';
+import { parallelSummary, summarize } from '../scripts/lib/parallel-summary.mjs';
 import { checkModifiedPaths, checkSeparateDirectories, evidenceChecker } from '../scripts/lib/summary-evidence.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
@@ -100,31 +100,45 @@ test('parallel summary checks masking hashes and verification rounds, deduplicat
       items: [{ ...rows[0], status: 'blocked' }, { ...rows[1], status: 'not-run' }] }],
     omitted: 1,
   } });
+  const stdout = [], stderr = [];
+  t.mock.method(console, 'log', line => stdout.push(line));
+  t.mock.method(console, 'error', line => stderr.push(line));
+  function checkRejection(name, reason) {
+    const dir = path.join(temp, name);
+    const code = parallelSummary(['--output-dir', dir, '--assignment', assignment]);
+    assert.equal(code, 1, stderr.join('\n') || name);
+    assert.deepEqual(stderr, [], name);
+    const summary = JSON.parse(fs.readFileSync(path.join(dir, 'summary.json'), 'utf8'));
+    assert.equal(stdout.length, 1, name);
+    assert.deepEqual(JSON.parse(stdout.pop()), summary, name);
+    assert.equal(summary.eligibleForReview, false, name);
+    assert.match(summary.issues[0], reason, name);
+  }
   json(roundFile, { rounds: [round] });
-  for (const [name, overrides] of [
-    ['interrupted', { taskStatus: 'interrupted' }],
-    ['stale-attempt', { attempt: a.attempt + 1 }],
-    ['wrong-version', { execution: { ...r.execution, serviceVersion: 'old-build' } }],
-    ['invalid-status', { scenarios: [{ ...r.scenarios[0], status: 'green' }] }],
-    ['duplicate-scenario', { scenarios: [...r.scenarios, r.scenarios[0]] }],
-    ['outside-evidence', { scenarios: [{ ...r.scenarios[0], evidence: ['../outside.json'] }] }],
-    ['missing-evidence', { scenarios: [{ ...r.scenarios[0], evidence: ['missing.json'] }] }],
+  for (const [name, overrides, reason] of [
+    ['interrupted', { taskStatus: 'interrupted' }, /Task incomplete/],
+    ['stale-attempt', { attempt: a.attempt + 1 }, /identity mismatch: attempt/],
+    ['wrong-version', { execution: { ...r.execution, serviceVersion: 'old-build' } }, /Actual version differs/],
+    ['invalid-status', { scenarios: [{ ...r.scenarios[0], status: 'green' }] }, /Invalid result schema/],
+    ['duplicate-scenario', { scenarios: [...r.scenarios, r.scenarios[0]] }, /Duplicate result scenario/],
+    ['outside-evidence', { scenarios: [{ ...r.scenarios[0], evidence: ['../outside.json'] }] }, /Artifact escapes outputDir/],
+    ['missing-evidence', { scenarios: [{ ...r.scenarios[0], evidence: ['missing.json'] }] }, /Missing artifact/],
   ]) {
     json(resultPath, { ...r, ...overrides });
-    assert.equal(run(name, 1).eligibleForReview, false, name);
+    checkRejection(name, reason);
   }
   fs.unlinkSync(resultPath);
   const missing = run('missing-result', 1, ['--brief']);
   assert.equal(missing.counts['not-run'], 1);
   assert.ok(missing.issues.length > 1);
   json(resultPath, r);
-  for (const [name, overrides] of [
-    ['dirty-version', { dirtyPaths: ['src/login.cs'] }],
-    ['missing-dirty-paths', { dirtyPaths: undefined }],
-    ['wrong-count', { result: { ...round.result, passed: 2 } }],
+  for (const [name, overrides, reason] of [
+    ['dirty-version', { dirtyPaths: ['src/login.cs'] }, /Dirty version/],
+    ['missing-dirty-paths', { dirtyPaths: undefined }, /Incomplete verification round structure/],
+    ['wrong-count', { result: { ...round.result, passed: 2 } }, /Verification count mismatch/],
   ]) {
     json(roundFile, { rounds: [{ ...round, ...overrides }] });
-    assert.equal(run(name, 1).eligibleForReview, false, name);
+    checkRejection(name, reason);
   }
   const nonexistent = '1'.repeat(head.length);
   json(assignment, { ...a, target: { ...a.target, head: nonexistent } });

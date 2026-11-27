@@ -166,6 +166,55 @@ test('an exact prune topic previews the same decision and applies only to the se
   assert.equal(clean.prunableBytes, 0);
 });
 
+test('prune groups one index replay by topic with platform casing and keeps archive order', async t => {
+  const f = await batchFixture(t, 3);
+  const original = path.join(f.root, 'batch-1.zip');
+  const [created, status] = fs.readFileSync(f.index, 'utf8').trim().split('\n')
+    .map(line => JSON.parse(line)).filter(event => event.archive === original);
+  const unrelatedRepo = path.join(f.base, 'other-repo');
+  function addCopy(file, topic, repo = f.repo) {
+    const archive = path.join(f.root, file);
+    fs.copyFileSync(original, archive);
+    const events = [{ ...created, archive, topic, repo }, { ...status, archive }];
+    fs.appendFileSync(f.index, events.map(event => JSON.stringify(event)).join('\n') + '\n');
+    return archive;
+  }
+  const upper = addCopy('upper.zip', 'BATCH-1');
+  const last = addCopy('also-valid.zip', 'batch-1');
+  addCopy('wrong-path.zip', 'nested/../batch-1');
+  addCopy('other-repo.zip', 'batch-1', unrelatedRepo);
+
+  const relative = path.relative;
+  let repoComparisons = 0, summary;
+  t.mock.method(path, 'relative', (a, b) => {
+    if (a === unrelatedRepo && b === f.repo) repoComparisons++;
+    return relative(a, b);
+  });
+  t.mock.method(console, 'log', value => { summary = JSON.parse(value); });
+  await pruneCommand(f.args);
+  const matched = summary.items.find(item => item.topic === 'batch-1');
+  assert.deepEqual(matched.coveredBy, process.platform === 'win32' ? [original, upper, last] : [original, last]);
+  assert.ok(repoComparisons <= 1, 'an unrelated repository was checked again for each topic');
+});
+
+test('a scoped prune and its locked replay allocate candidate lists only for requested topics', async t => {
+  const f = await batchFixture(t, 3);
+  const events = Array.from({ length: 80 }, (_, n) => JSON.stringify({
+    event: 'created', archive: path.join(f.root, 'old-' + n + '.zip'), repo: f.repo, topic: 'old-' + n,
+  }));
+  fs.appendFileSync(f.index, events.join('\n') + '\n');
+  const set = Map.prototype.set;
+  let unrelatedLists = 0, summary;
+  t.mock.method(Map.prototype, 'set', function (key, value) {
+    if (typeof key === 'string' && /^old-\d+$/.test(path.basename(key)) && Array.isArray(value)) unrelatedLists++;
+    return set.call(this, key, value);
+  });
+  t.mock.method(console, 'log', value => { summary = JSON.parse(value); });
+  await pruneCommand([...f.args, '--topic', topic, '--allow-local-only', '--apply']);
+  assert.deepEqual(summary.items.map(item => item.action), ['pruned']);
+  assert.equal(unrelatedLists, 0);
+});
+
 test('invalid prune topics fail without cleaning an eligible topic', async t => {
   const f = await fixture(t);
   await f.publish();

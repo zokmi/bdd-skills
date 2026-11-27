@@ -8,7 +8,7 @@ import { readGitBlobs } from './git-blobs.mjs';
 import { changedPaths, commit, repoRoot } from './git-changes.mjs';
 import { lint } from './module-lint.mjs';
 import { moduleIndex, findImpact, parseFeature, reviewableScenarios } from './module-index.mjs';
-import { git, treeEntriesAt } from './verification-git.mjs';
+import { git, probeCheckoutMetadata, treeEntriesAt } from './verification-git.mjs';
 import { previousWorktreeChanges } from './worktree-snapshot.mjs';
 import { resolveNewOutput, writeNewFile } from './write-new-file.mjs';
 
@@ -143,6 +143,40 @@ export function qualityPlan(args) {
   return 0;
 }
 
+function* impactRows(features) {
+  for (const feature of features) {
+    yield* feature.scenarios;
+    if (feature.unindexedScenarios) yield* feature.unindexedScenarios;
+  }
+}
+
+function mappingOwner(scopes, count) {
+  // Small requests can stop at the first matching scenario without building an index.
+  if (count < 16) return (file, id) => scopes.find(s => s.files.includes(file) &&
+    s.features.some(f => f.scenarios.some(row => row.ids.includes(id)) || f.unindexedScenarios?.some(row => row.ids.includes(id))));
+
+  const byPath = new Map();
+  for (const scope of scopes) {
+    for (const file of scope.files) {
+      if (!byPath.has(file)) byPath.set(file, []);
+      byPath.get(file).push(scope);
+    }
+  }
+  return (file, id) => byPath.get(file)?.find(scope => {
+    if (!scope.ids) {
+      scope.ids = new Set();
+      scope.rows = impactRows(scope.features);
+    }
+    // Resume where the last lookup stopped; a hit near the start need not index the tail.
+    while (!scope.ids.has(id)) {
+      const row = scope.rows.next();
+      if (row.done) return false;
+      for (const scenarioId of row.value.ids) scope.ids.add(scenarioId);
+    }
+    return true;
+  });
+}
+
 function scenarioImpact(entries, affectedModules, index, paths) {
   if (!entries?.length) return [];
   const byName = new Map(index.modules.map(m => [m.name, m]));
@@ -150,12 +184,13 @@ function scenarioImpact(entries, affectedModules, index, paths) {
     const features = byName.get(name).features();
     return { module: name, files, features, mappings: [] };
   });
-  for (const entry of new Set(entries)) {
+  const unique = new Set(entries);
+  const ownerOf = mappingOwner(scopes, unique.size);
+  for (const entry of unique) {
     const separator = entry.lastIndexOf('=');
     const file = entry.slice(0, separator).replaceAll('\\', '/');
     const id = entry.slice(separator + 1);
-    const owner = scopes.find(s => s.files.includes(file) &&
-      s.features.some(f => f.scenarios.some(row => row.ids.includes(id)) || f.unindexedScenarios?.some(row => row.ids.includes(id))));
+    const owner = ownerOf(file, id);
     if (separator < 1 || !owner) {
       throw new Error('--impact-scenario 需要實際異動路徑與該路徑對應模組內的情境編號：' + entry);
     }
@@ -313,15 +348,17 @@ function planContext(v, repo) {
   }
   if (!['HIGH', 'MEDIUM', 'LOW'].includes(risk)) throw new Error('無效的 --review-risk');
   if (v.issue !== undefined && !/^\d+$/.test(v.issue)) throw new Error('--issue 須為數字');
-  return { repo: repo ?? repoRoot(v.repo), issueScope, risk, staticPassed, previous };
+  const checkout = repo ? null : probeCheckoutMetadata(v.repo);
+  repo ??= checkout?.root ?? repoRoot(v.repo);
+  const head = checkout?.head ?? commit(repo, 'HEAD');
+  return { repo, head, issueScope, risk, staticPassed, previous };
 }
 
 export function buildQualityPlan(v) {
   return selectPlan(v, planContext(v));
 }
 
-function selectPlan(v, { repo, issueScope, risk, staticPassed, previous }) {
-  const head = commit(repo, 'HEAD');
+function selectPlan(v, { repo, head, issueScope, risk, staticPassed, previous }) {
   const snapshot = previous ? previousWorktreeChanges(repo, head, previous, v.issue) : null;
   const base = snapshot?.base ?? (v.base === 'HEAD' ? head : commit(repo, v.base));
   const allPaths = snapshot?.paths ?? (issueScope === 'batch' ? batchChangedPaths(repo, base, head) : changedPaths(repo, base, head));
@@ -393,17 +430,16 @@ function selectPlan(v, { repo, issueScope, risk, staticPassed, previous }) {
       continue;
     }
     const features = m.features();
-    const scenarios = features.flatMap(f => f.scenarios);
     const reviewed = scope.find(s => s.module === m.name);
-    const byMapping = reviewed?.selection === 'mapped';
-    const mappedIds = new Set(reviewed?.mappings.map(row => row.id));
+    const mappedIds = reviewed?.selection === 'mapped' ? new Set(reviewed.mappings.map(row => row.id)) : null;
     const byIssue = !reviewed && level === 'TARGETED' && v.issue && features.every(f => !f.requiresFullFeature) &&
-      scenarios.some(s => s.tags.includes(issueTag)) && scenarios.some(s => s.tags.includes('@core'));
+      features.some(f => f.scenarios.some(s => s.tags.includes(issueTag))) &&
+      features.some(f => f.scenarios.some(s => s.tags.includes('@core')));
     for (const f of features) {
       let picked = f.scenarios;
-      if (byMapping || byIssue) {
+      if (mappedIds || byIssue) {
         picked = picked.filter(s => s.tags.includes(issueTag) || s.tags.includes('@core') ||
-          (byMapping && (s.tags.includes('@P0') || s.ids.some(id => mappedIds.has(id)))));
+          (mappedIds && (s.tags.includes('@P0') || s.ids.some(id => mappedIds.has(id)))));
         if (!picked.length) continue;
       }
       selected.push({ module: m.name, ...f, scenarios: picked,

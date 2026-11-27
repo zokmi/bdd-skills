@@ -305,17 +305,17 @@ test('batch quality-plan uses one status at HEAD and keeps the staged intersecti
     assert.deepEqual(JSON.parse(output).paths, paths);
     const starts = fs.readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
       .filter(event => event.event === 'start').map(event => event.argv);
-    const pathQueries = starts.flatMap(args => args.filter(arg => ['status', 'diff', 'ls-files'].includes(arg)));
+    const pathQueries = starts.flatMap(args => args.filter(arg => ['rev-parse', 'status', 'diff', 'ls-files'].includes(arg)));
     assert.deepEqual(pathQueries, commands);
   };
   const all = ['reverted', 'staged-only', 'untracked'];
-  plan('HEAD', all, ['status']);
-  plan('HEAD^', ['staged-only', 'untracked'], ['diff', 'diff', 'diff', 'ls-files']);
+  plan('HEAD', all, ['rev-parse', 'status']);
+  plan('HEAD^', ['staged-only', 'untracked'], ['rev-parse', 'rev-parse', 'diff', 'diff', 'diff', 'ls-files']);
 
   write('intent', 'temporary\n');
   git('add', '-N', 'intent');
   fs.unlinkSync(path.join(repo, 'intent'));
-  plan('HEAD', all, ['status', 'diff', 'diff', 'ls-files']);
+  plan('HEAD', all, ['rev-parse', 'status', 'diff', 'diff', 'ls-files']);
 });
 
 test('reviewed batch paths separate two uncommitted feedback fixes at the same HEAD', t => {
@@ -412,6 +412,42 @@ test('module lint checks localized scenarios and reports both locations of a dup
   const [parsed] = index.modules[0].features();
   assert.equal(parsed.requiresFullFeature, true);
   assert.ok(parsed.unindexedScenarios.some(row => row.line === 11 && row.unattached));
+});
+
+test('compact module lint round-trips ordered diagnostics and preserves exit status', t => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-compact-lint-'));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  execFileSync('git', ['-C', repo, 'init', '-q']);
+  const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
+  const run = (...args) => spawnSync(process.execPath, [cli, 'modules', '--repo', repo, ...args], { encoding: 'utf8' });
+  let empty;
+  t.mock.method(console, 'log', value => { empty = JSON.parse(value); });
+  assert.equal(modulesCommand(['--repo', repo, '--lint', '--compact']), 0);
+  assert.equal(empty.problemCount, 0);
+  assert.deepEqual(empty.problemGroups, []);
+
+  const root = path.join(repo, '.bdd', 'modules');
+  for (const name of ['orders', 'returns']) {
+    const dir = path.join(root, name);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'MODULE.md'), '---\nprefix: OR\npaths:\n  - src/**\n---\n');
+    fs.writeFileSync(path.join(dir, '查詢.feature'), '@OR-01\nScenario: 查詢\n');
+  }
+  fs.writeFileSync(path.join(root, 'orphan.feature'), 'Feature: Orphan\n');
+  const grouped = run('--lint', '--compact');
+  assert.equal(grouped.status, 1, grouped.stderr);
+  const index = moduleIndex(repo);
+  const problems = lint(index);
+  const { problemCount, problemGroups, ...metadata } = JSON.parse(grouped.stdout);
+  assert.deepEqual(metadata, { repo: fs.realpathSync.native(repo), modules: index.modules.length });
+  assert.equal(problemCount, problems.length);
+  assert.deepEqual(problemGroups.map(group => group.items.length), [1, 1, 2, 2]);
+  assert.deepEqual(problemGroups.flatMap(({ module, file, items }) =>
+    items.map(item => ({ module, file, ...item }))), problems);
+  const invalid = run('--path', 'src/file.js', '--compact');
+  assert.equal(invalid.status, 2);
+  assert.match(invalid.stderr, /--lint/);
+  assert.equal(invalid.stdout, '');
 });
 
 test('mapped plans retain English aliases and flag partially indexed feature files', t => {
@@ -674,6 +710,18 @@ test('reviewed file-to-scenario mappings narrow only fully covered modules', t =
   const invalid = spawnSync(process.execPath, [cli, ...args, '--impact-scenario', 'src/orders.js=IN-01'], { encoding: 'utf8' });
   assert.notEqual(invalid.status, 0);
   assert.match(invalid.stderr, /IN-01/);
+
+  // An unindexed tag in the first matching module can also occur in a later module.
+  const bulkIds = Array.from({ length: 20 }, (_, i) => 'OR-' + (20 + i));
+  fs.appendFileSync(path.join(repo, otherFeature), '\n@OR-20\n');
+  fs.appendFileSync(path.join(repo, feature), bulkIds.map(id => '\n@' + id + ' @#1 @API\nScenario: ' + id).join(''));
+  const bulk = bulkIds.map(id => 'src/shared.js=' + id);
+  const mappedScopes = entries => buildQualityPlan({ repo, base: 'HEAD', 'review-reason': 'reviewed', 'impact-scenario': entries }).scenarioImpact;
+  const [first, second] = mappedScopes([...bulk, bulk[0]]);
+  assert.deepEqual(first.mappings, mappedScopes([bulk[0]])[0].mappings);
+  assert.deepEqual(first.mappings, [{ path: 'src/shared.js', id: 'OR-20' }]);
+  assert.deepEqual(second.mappings.map(row => row.id), bulkIds.slice(1));
+  assert.throws(() => mappedScopes([...bulk, 'src/orders.js=IN-01', 'src/absent.js=OR-20']), /src\/orders\.js=IN-01/);
 });
 
 test('ESM lint reports manifest, orphan, prefix and scenario tag errors', t => {
@@ -766,7 +814,7 @@ test('module impact and quality plans include both rename endpoints and staged-o
   function impact(ref, expectedGitCommands) {
     fs.writeFileSync(trace, '');
     const output = execFileSync(process.execPath, [cli, 'modules', '--base', ref], {
-      cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: trace },
+      cwd: path.join(repo, 'src'), encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: trace },
     });
     const starts = fs.readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
       .filter(event => event.event === 'start');
@@ -774,9 +822,9 @@ test('module impact and quality plans include both rename endpoints and staged-o
     assert.deepEqual(commands, expectedGitCommands);
     return JSON.parse(output);
   }
-  const current = impact('HEAD', ['rev-parse', 'rev-parse', 'status']);
+  const current = impact('HEAD', ['rev-parse', 'status']);
   assert.deepEqual(current.modules, [{ name: 'api/orders', files: [stagedPath] }]);
-  const modules = impact(base, ['rev-parse', 'rev-parse', 'rev-parse', 'diff', 'status']);
+  const modules = impact(base, ['rev-parse', 'rev-parse', 'diff', 'status']);
   assert.deepEqual(modules.modules, [{ name: 'api/news', files: [newPath] }, { name: 'api/orders', files: [oldPath, stagedPath] }]);
   const byPath = run('modules', '--path', 'SRC/ORDERS/nested/entry.js', '--path', newPath,
     '--path', '.bdd/42-run/REPORT.md', '--path', 'src/news/deep/entry.js', '--path', 'other.txt');
@@ -789,7 +837,7 @@ test('module impact and quality plans include both rename endpoints and staged-o
   fs.writeFileSync(path.join(repo, intent), 'draft');
   git('add', '-N', '--', intent);
   fs.unlinkSync(path.join(repo, intent));
-  assert.deepEqual(impact('HEAD', ['rev-parse', 'rev-parse', 'status', 'diff', 'diff', 'ls-files']), current);
+  assert.deepEqual(impact('HEAD', ['rev-parse', 'status', 'diff', 'diff', 'ls-files']), current);
 
   function assertRangeError(ref) {
     const failed = spawnSync(process.execPath, [cli, 'modules', '--base', ref], { cwd: repo, encoding: 'utf8' });

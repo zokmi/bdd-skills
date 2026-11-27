@@ -67,6 +67,8 @@ node "<skill 目錄>/scripts/bdd.mjs" modules --path "src/orders/list.ts" --path
 
 情境文件送審前執行 `modules --lint`。exit 1 會列出編號或前綴重複、編號前綴不符、缺單號或驗證手段標籤、重用已移除編號、缺 MODULE.md 或格式錯誤。修正後再送審。
 
+同檔有多筆問題時可用 `modules --lint --compact`。`problemCount` 是問題總數，`problemGroups` 按原順序將連續相同的 `module`、`file` 合為一組。各組的 `items` 保留每筆的 `rule`、`line`、`message`；將組上的 `module`、`file` 加回每筆即可還原完整診斷。通過時問題數為 0，群組為空陣列。
+
 ## 並行分支撞號
 
 兩分支新增相同編號時，依[並行分支撞號](module-maintenance.md#並行分支撞號)處理。

@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
@@ -88,36 +88,64 @@ test('an engineering-only batch binds its check, actual result, evidence and ver
   assert.equal(f.summarize(1, 'wrong-engineering-source').counts['not-run'], 1);
 });
 
+let seed;
+const removeFixture = dir => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+after(() => { if (seed) removeFixture(seed.repo); });
+
+function gitIn(repo, ...args) {
+  return execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trimEnd();
+}
+
+function commitIn(repo) {
+  gitIn(repo, 'add', '--', '.');
+  gitIn(repo, '-c', 'user.name=Fixture', '-c', 'user.email=bdd@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'change');
+}
+
+const readRevision = repo => JSON.parse(invoke(0, 'parallel-plan', '--revision', repo));
+
+function repositorySeed() {
+  if (seed) return seed;
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-plan-revision-seed-'));
+  try {
+    const { feature, id } = examples[0].scenarios[0];
+    fs.mkdirSync(path.dirname(path.join(repo, feature)), { recursive: true });
+    fs.writeFileSync(path.join(repo, feature), '@' + id + '\nScenario: Read amount\n');
+    fs.mkdirSync(path.join(repo, 'src'));
+    fs.writeFileSync(path.join(repo, 'src', 'amount.txt'), 'original\n');
+    gitIn(repo, 'init', '-q');
+    gitIn(repo, 'add', '-f', '--', feature);
+    commitIn(repo);
+    const revision = readRevision(repo);
+    assert.deepEqual(revision, { head: gitIn(repo, 'rev-parse', 'HEAD'), dirtySha256: null });
+    seed = { repo, revision };
+    return seed;
+  } catch (error) {
+    removeFixture(repo);
+    throw error;
+  }
+}
+
 function fixture(t) {
+  const baseline = repositorySeed();
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-plan-revision-'));
-  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  t.after(() => removeFixture(temp));
   const repo = path.join(temp, 'product');
+  fs.cpSync(baseline.repo, repo, { recursive: true, verbatimSymlinks: true });
   const workDir = path.join(repo, 'src');
   const source = path.join(workDir, 'amount.txt');
   const outputDir = path.join(temp, 'group');
   const coord = path.join(outputDir, 'coordination', 'attempt-1');
-  fs.mkdirSync(workDir, { recursive: true });
   fs.mkdirSync(coord, { recursive: true });
-  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trimEnd();
-  const commit = () => {
-    git('add', '--', '.');
-    git('-c', 'user.name=Fixture', '-c', 'user.email=bdd@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'change');
-  };
+  const git = (...args) => gitIn(repo, ...args);
+  const commit = () => commitIn(repo);
   const [a, r] = structuredClone(examples);
   const feature = a.scenarios[0].feature;
-  fs.mkdirSync(path.dirname(path.join(repo, feature)), { recursive: true });
-  fs.writeFileSync(path.join(repo, feature), '@' + a.scenarios[0].id + '\nScenario: Read amount\n');
-  fs.writeFileSync(source, 'original\n');
-  git('init', '-q');
-  git('add', '-f', '--', feature);
-  commit();
-  const revision = () => JSON.parse(invoke(0, 'parallel-plan', '--revision', repo));
+  const revision = () => readRevision(repo);
   const group = {
-    groupId: a.groupId, repo, revision: revision(), scenarios: a.scenarios.map(s => ({
+    groupId: a.groupId, repo, revision: { ...baseline.revision }, scenarios: a.scenarios.map(s => ({
       ...s, assertions: [{ requirement: 'Correct amount', action: 'Read amount', expected: 'Matches input', method: 'API', evidence: 'Response' }],
     })),
   };
-  assert.deepEqual(group.revision, { head: git('rev-parse', 'HEAD'), dirtySha256: null });
   const plan = { contractVersion: 3, scope: 'non-batch', runId: a.runId, groups: [group] };
   const planFile = path.join(temp, 'plan.json');
   const templateFile = path.join(temp, 'template.json');

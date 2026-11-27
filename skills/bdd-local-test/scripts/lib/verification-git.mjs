@@ -17,7 +17,7 @@ export function git(root, args, allowed = [0], input) {
   return result.status === 0 ? result.stdout : null;
 }
 
-export function checkoutMetadata(repo) {
+export function probeCheckoutMetadata(repo) {
   const args = ['rev-parse', '--revs-only', '--show-toplevel', 'HEAD^{commit}', '--symbolic-full-name', 'HEAD', '--'];
   const probe = spawnSync('git', command(repo, args), { encoding: 'utf8', windowsHide: true });
   if (probe.status === 0) {
@@ -28,6 +28,12 @@ export function checkoutMetadata(repo) {
       return { root: path.resolve(root), head, branch: ref === 'HEAD' ? '' : ref.slice('refs/heads/'.length).trim() };
     }
   }
+  return null;
+}
+
+export function checkoutMetadata(repo) {
+  const checkout = probeCheckoutMetadata(repo);
+  if (checkout) return checkout;
   // An ambiguous HEAD omits the symbolic ref. Unusual roots and repository errors
   // also need the individual commands' path handling and diagnostics.
   const root = repoRoot(repo);
