@@ -30,14 +30,14 @@
 1. 對每個受測 checkout 根目錄執行 `--revision`，將回傳的完整物件填入對應組別的 `revision`。`head` 為實際 commit，乾淨工作區的 `dirtySha256` 為 `null`；有異動時，此值涵蓋 Git 暫存區、工作樹變更與未被忽略的未追蹤檔。將本輪清單、派工檔及報告放在既有 Git 忽略的執行輸出目錄或 checkout 外，避免這些檔案本身改變受審內容。
 2. 以 `--report --output` 核對選測檔 SHA-256、批次、受測版本、Feature 路徑與情境 ID，將完整逐項表寫入本輪新檔。主代理用工具把該檔原文插入 `REPORT.md`〈預計驗證項目〉，交接用 JSON 回執中的 `reportPath` 與 `approvedPlan`。獨立審核者讀完整表格、清單原檔、選取理由與適用的工程檢查，記錄 PASS 對應的清單路徑及 SHA-256。候選版本、未提交內容或範圍變更時，重新擷取版本、另存新清單並複審。省略 `--output` 時，表格會印至 stdout。
 3. 依[派工輸入範例](parallel-contract-examples.md#派工輸入)準備各組的 `template.json`，填入實際環境、版本、資源、權限與 attempt，省略 `scenarios`、`engineeringChecks` 及 `approvedPlan`。多組派工使用 `--templates` 一次產生整份清單內的所有組別。單獨產生一組可建立該組本次 attempt 的目錄，再用 `--template` 輸出。
-4. 開始派工前，將本輪所有組的派工檔逐一以 `--assignment` 傳給 `parallel-plan`。此時再次核對工作區版本。清單雜湊與審核紀錄一致且整輪核對通過後，再按原先的依賴與批次交付派工。複測時選定每組採用的 attempt。
+4. 開始派工前，用 `parallel-plan --brief` 核對工作區版本，逐組以 `--assignment` 傳入本輪採用的派工檔。結束碼為 0、`issueCount` 為 0 且 `approvedPlan` 雜湊與審核紀錄一致後，再按原先的依賴與批次派工。結束碼為 1 時先看 `firstIssue`。要查全部問題，用同一指令移除 `--brief` 重跑，逐項查看 `issues`。複測時選定每組採用的 attempt。
 
 ```sh
 node "<skill 目錄>/scripts/bdd.mjs" parallel-plan --revision "<受測 checkout 根目錄>"
 node "<skill 目錄>/scripts/bdd.mjs" parallel-plan --plan "<本輪>/approved-plan.json" --report --output "<本輪>/review-table.md"
 node "<skill 目錄>/scripts/bdd.mjs" parallel-plan --plan "<本輪>/approved-plan.json" --templates "<本輪>/templates.json" --output-dir "<本輪>/dispatch-R1"
 node "<skill 目錄>/scripts/bdd.mjs" parallel-plan --plan "<本輪>/approved-plan.json" --template "<組>/template.json" --output "<組>/coordination/attempt-1/assignment.json"
-node "<skill 目錄>/scripts/bdd.mjs" parallel-plan --plan "<本輪>/approved-plan.json" --assignment "<A組>/coordination/attempt-1/assignment.json" --assignment "<B組>/coordination/attempt-1/assignment.json"
+node "<skill 目錄>/scripts/bdd.mjs" parallel-plan --brief --plan "<本輪>/approved-plan.json" --assignment "<A組>/coordination/attempt-1/assignment.json" --assignment "<B組>/coordination/attempt-1/assignment.json"
 ```
 
 `templates.json` 是每組模板檔路徑組成的 JSON 陣列，例如 `["templates/ui.json", "templates/api.json"]`。相對路徑從清單所在目錄解析。每個核准組別須出現一次，各模板的 `outputDir` 填寫新批次目錄下 `groups/<組目錄>` 的絕對路徑，例如 `C:/reports/5410/dispatch-R1/groups/ui`。保留新批次的目錄名稱供工具建立。

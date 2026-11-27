@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { isAncestor } from '../scripts/lib/verification-git.mjs';
 import { fixture } from './verification-fixture.mjs';
 
 test('records stable Git patch IDs, detects cherry-picks, rewrites, missing commits and dirty original tests', t => {
@@ -109,6 +110,27 @@ test('checks reachable commits in a batch and preserves order and duplicate expl
     .filter(row => row.event === 'start').map(row => row.argv);
   const historyCalls = starts.filter(argv => ['cat-file', 'merge-base', 'rev-list'].some(cmd => argv.includes(cmd)));
   assert.ok(historyCalls.length <= 2, JSON.stringify(historyCalls));
+});
+
+test('checks one distinct recorded commit in a single ancestry query and distinguishes missing objects', t => {
+  const { repo, output, git, base, run, args } = fixture(t);
+  run(0, '--record', '--commits', base + ',' + base);
+  git('commit', '--allow-empty', '-qm', 'later');
+  const trace = path.join(output, 'ancestor.ndjson');
+  const checked = spawnSync(process.execPath, args('--check'), {
+    cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: trace },
+  });
+  assert.equal(checked.status, 0, checked.stderr + checked.stdout);
+  const result = JSON.parse(checked.stdout);
+  assert.equal(result.verdict, 'still-valid');
+  assert.deepEqual(result.commits.map(c => [c.source, c.status]), [[base, 'same'], [base, 'same']]);
+  const commands = fs.readFileSync(trace, 'utf8').trim().split(/\r?\n/).map(row => JSON.parse(row))
+    .filter(row => row.event === 'start').map(row => row.argv);
+  assert.equal(commands.filter(argv => ['cat-file', 'merge-base', 'rev-list'].some(cmd => argv.includes(cmd))).length, 1);
+  const missing = '0'.repeat(base.length);
+  assert.equal(isAncestor(repo, missing, base), false);
+  assert.equal(isAncestor(repo, git('rev-parse', 'HEAD:readme'), base), false);
+  assert.throws(() => isAncestor(repo, base, missing));
 });
 
 test('unreachable commits without patch IDs use subjects and only mixed patches need history diffs', t => {

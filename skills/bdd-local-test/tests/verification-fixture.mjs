@@ -23,7 +23,8 @@ function repositorySeed() {
   if (seed) return seed;
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-verify-seed-'));
   try {
-    gitIn(repo, 'init', '-q', '-b', 'main');
+    // Every case copies this repo. Skip Git's unused sample hooks and template files.
+    gitIn(repo, 'init', '-q', '--template=', '-b', 'main');
     gitIn(repo, 'config', 'user.name', 'fixture');
     gitIn(repo, 'config', 'user.email', 'fixture@example.invalid');
     gitIn(repo, 'config', 'commit.gpgsign', 'false');

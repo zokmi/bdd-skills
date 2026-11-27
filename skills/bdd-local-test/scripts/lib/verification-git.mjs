@@ -152,8 +152,13 @@ export function dirtyPaths(root, paths) {
 
 export function isAncestor(root, source, head) {
   if (!fullCommitId.test(source)) throw new Error('紀錄的 commit SHA 無效');
-  if (git(root, ['cat-file', '-e', source + '^{commit}'], [0, 1, 128]) === null) return false;
-  return git(root, ['merge-base', '--is-ancestor', source, head], [0, 1]) !== null;
+  try {
+    return git(root, ['merge-base', '--is-ancestor', source, head], [0, 1]) !== null;
+  } catch (error) {
+    // A recorded commit can disappear after a rewrite. Keep other Git errors visible.
+    if (git(root, ['cat-file', '-e', source + '^{commit}'], [0, 1, 128]) === null) return false;
+    throw error;
+  }
 }
 
 function reachableCommits(root, head, commits) {
@@ -161,6 +166,10 @@ function reachableCommits(root, head, commits) {
   const requested = [...new Set(commits.map(entry => entry.sha))].filter(sha => sha !== head);
   if (!requested.length) return reachable;
   if (!requested.every(sha => typeof sha === 'string' && fullCommitId.test(sha))) throw new Error('紀錄的 commit SHA 無效');
+  if (requested.length === 1) {
+    if (isAncestor(root, requested[0], head)) reachable.add(requested[0]);
+    return reachable;
+  }
   const objects = git(root, ['cat-file', '--batch-check=%(objectname) %(objecttype)'], [0],
     requested.map(sha => sha + '^{commit}').join('\n') + '\n').trimEnd().split(/\r?\n/);
   const peeled = new Map();

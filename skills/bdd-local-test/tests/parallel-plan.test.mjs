@@ -361,6 +361,27 @@ test('normal CLI emits approved assignments and report rows and prevents partial
   assert.deepEqual(JSON.parse(whole.stdout).issues, []);
   const reference = JSON.parse(whole.stdout).approvedPlan;
   assert.deepEqual(reference, loadApprovedPlan(file).reference);
+  const briefPass = run('--brief', '--assignment', files[1], '--assignment', files[0]);
+  assert.equal(briefPass.status, 0, briefPass.stderr);
+  assert.deepEqual(JSON.parse(briefPass.stdout), { runId: plan.runId, approvedPlan: reference, issueCount: 0 });
+
+  const drifted = JSON.parse(fs.readFileSync(files[0]));
+  const driftedFile = path.join(dir, 'drifted.json');
+  const first = drifted.scenarios[0];
+  for (let i = 0; i < 24; i++) drifted.scenarios.push({ ...first, id: 'OR-' + (10 + i) });
+  writeJson(driftedFile, drifted);
+  const driftedArgs = ['--assignment', driftedFile, '--assignment', files[1]];
+  const detailed = run(...driftedArgs);
+  const briefFail = run('--brief', ...driftedArgs);
+  assert.equal(detailed.status, 1, detailed.stderr);
+  assert.equal(briefFail.status, 1, briefFail.stderr);
+  const { issues } = JSON.parse(detailed.stdout);
+  assert.equal(issues.length, 24);
+  assert.deepEqual(JSON.parse(briefFail.stdout), { runId: plan.runId, approvedPlan: reference, issueCount: issues.length, firstIssue: issues[0] });
+  assert.ok(Buffer.byteLength(detailed.stdout) - Buffer.byteLength(briefFail.stdout) > 1000);
+  const unsupported = run('--report', '--brief');
+  assert.equal(unsupported.status, 2);
+  assert.match(unsupported.stderr, /--brief requires --assignment/);
   const missing = run('--assignment', files[0]);
   assert.equal(missing.status, 1);
   assert.match(JSON.parse(missing.stdout).issues.join('\n'), /Missing approved group: B/);

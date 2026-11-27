@@ -322,6 +322,7 @@ export function parallelPlan(args) {
     const { values } = parseArgs({ args, options: {
       plan: { type: 'string' }, revision: { type: 'string' }, template: { type: 'string' }, report: { type: 'boolean' },
       templates: { type: 'string' }, 'output-dir': { type: 'string' }, assignment: { type: 'string', multiple: true }, output: { type: 'string' },
+      brief: { type: 'boolean' },
     } });
     if (values.revision !== undefined) {
       if (!values.revision || Object.keys(values).length !== 1) throw new Error('Use --revision <checkout root> on its own.');
@@ -331,6 +332,7 @@ export function parallelPlan(args) {
     if (!values.plan || [values.template, values.templates, values.report, values.assignment].filter(Boolean).length !== 1) {
       throw new Error('Expected --plan and one of --template, --templates, --report, or --assignment.');
     }
+    if (values.brief && !values.assignment) throw new Error('--brief requires --assignment.');
     if (values.output !== undefined && (!values.output || !(values.template || values.report))) {
       throw new Error('--output requires --template or --report and a new file path');
     }
@@ -358,7 +360,8 @@ export function parallelPlan(args) {
     } else {
       const records = values.assignment.map(file => readContract(file, 'assignment'));
       const issues = compareApprovedPlan(plan, records).concat(liveRevisionIssues(plan.groups, records));
-      console.log(JSON.stringify({ runId: plan.runId, approvedPlan: plan.reference, issues }));
+      const details = values.brief ? { issueCount: issues.length, firstIssue: issues[0] } : { issues };
+      console.log(JSON.stringify({ runId: plan.runId, approvedPlan: plan.reference, ...details }));
       if (issues.length) return 1;
     }
     return 0;
