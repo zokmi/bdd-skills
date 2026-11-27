@@ -174,7 +174,9 @@ function publishFile(item) {
   return false;
 }
 
-export async function expandArchive({ archive, to, evidenceZip = false, maxEntries = entryLimit, maxOutputBytes = byteLimit }) {
+export async function expandArchive({
+  archive, to, evidenceZip = false, maxEntries = entryLimit, maxOutputBytes = byteLimit, summaryOnly = false,
+}) {
   if (!archive || !to) throw new Error('請指定 --archive 與 --to');
   if (!Number.isSafeInteger(maxEntries) || maxEntries < 1 || maxEntries > entryLimit ||
       !Number.isSafeInteger(maxOutputBytes) || maxOutputBytes < 1 || maxOutputBytes > byteLimit) {
@@ -257,9 +259,13 @@ export async function expandArchive({ archive, to, evidenceZip = false, maxEntri
       if (item.original) restoredAliases++; else written++;
     }
     complete = true;
-    return {
+    const summary = {
       archive: archivePath, destination, folder, hasManifest: manifest !== null,
-      written, restoredAliases, skippedIdentical, verifiedFiles, manifest,
+      written, restoredAliases, skippedIdentical, verifiedFiles,
+    };
+    if (summaryOnly) return summary;
+    return {
+      ...summary, manifest,
       hashes: Object.fromEntries(Array.from(files.values(), item => [item.file, item.hash])),
       writtenPaths: published.map(p => p.file),
     };
@@ -292,7 +298,7 @@ export async function expandArchive({ archive, to, evidenceZip = false, maxEntri
 
 export async function extractCommand(args) {
   const { values } = parseArgs({ args, options: { archive: { type: 'string' }, to: { type: 'string' } } });
-  const { hashes, writtenPaths, manifest, ...summary } = await expandArchive(values);
+  const summary = await expandArchive({ ...values, summaryOnly: true });
   console.log(JSON.stringify(summary));
   return 0;
 }

@@ -6,7 +6,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { addSnapshots } from '../scripts/lib/archive-pack.mjs';
@@ -21,29 +21,44 @@ const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
 const git = (repo, ...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', windowsHide: true }).trim();
 const bluePng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAN0lEQVR4nO3RMQ0AMAzEQLf8OacQ3CWbD8BHcg4Mm+7qOh340A9UiVSJVIlUiVSJVIlUiVSJVIlUiVSJMA+hxgE/8m7SpQAAAABJRU5ErkJggg==', 'base64');
 
-async function fixture(t) {
-  const base = await realpath(await mkdtemp(path.join(os.tmpdir(), 'bdd-native-archive-')));
-  t.after(() => rm(base, { recursive: true, force: true }));
-  const repo = path.join(base, 'repo');
-  const dir = path.join(repo, '.bdd', '123-中文');
-  const root = path.join(base, 'store');
+const topic = '123-中文';
+let seed;
+after(() => { if (seed) return rm(seed.repo, { recursive: true, force: true, maxRetries: 3 }); });
+
+async function prepareSeed(repo) {
+  const dir = path.join(repo, '.bdd', topic);
   const evidence = path.join(dir, 'evidence');
   await mkdir(evidence, { recursive: true });
-  git(repo, 'init', '-q');
+  git(repo, 'init', '-q', '--template=');
   git(repo, 'config', 'core.autocrlf', 'false');
   const scenario = '.bdd/modules/reports/01.feature';
   await mkdir(path.dirname(path.join(repo, scenario)), { recursive: true });
   const feature = Buffer.from('Feature: 訂單匯出\n');
   await writeFile(path.join(repo, scenario), feature);
   git(repo, 'add', '--', scenario);
-  git(repo, '-c', 'user.name=bdd-test', '-c', 'user.email=test@example.test', 'commit', '-qm', 'fixture');
-  const head = git(repo, 'rev-parse', 'HEAD');
-  const blob = git(repo, 'rev-parse', 'HEAD:' + scenario);
+  git(repo, '-c', 'user.name=bdd-test', '-c', 'user.email=test@example.test', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'fixture');
+  const [head, blob] = git(repo, 'rev-parse', 'HEAD', 'HEAD:' + scenario).split(/\r?\n/);
   await writeFile(path.join(repo, scenario), 'working tree has diverged');
   await writeFile(path.join(dir, 'verification.json'), JSON.stringify({ rounds: [{ head, scenarios: [{ path: scenario, blob, role: 'changed' }] }] }));
   await writeFile(path.join(dir, 'REPORT.md'), '報告');
   await writeFile(path.join(evidence, '輪次.txt'), 'same evidence');
   await writeFile(path.join(evidence, '輪次-2.txt'), 'same evidence');
+  return { head, feature };
+}
+
+async function fixture(t) {
+  if (!seed) {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-native-archive-seed-'));
+    seed = { repo, ready: prepareSeed(repo) };
+  }
+  const { head, feature } = await seed.ready;
+  const base = await realpath(await mkdtemp(path.join(os.tmpdir(), 'bdd-native-archive-')));
+  t.after(() => rm(base, { recursive: true, force: true, maxRetries: 3 }));
+  const repo = path.join(base, 'repo');
+  await cp(seed.repo, repo, { recursive: true, verbatimSymlinks: true });
+  const dir = path.join(repo, '.bdd', topic);
+  const root = path.join(base, 'store');
+  const evidence = path.join(dir, 'evidence');
   const command = async (...args) => {
     const { stdout } = await exec(process.execPath, [cli, 'archive', '--dir', dir, '--archive-root', root, ...args],
       { windowsHide: true, env: { ...process.env, BDD_WEBP_ENCODER: 'none' } });

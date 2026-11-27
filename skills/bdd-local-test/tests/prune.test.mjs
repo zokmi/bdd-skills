@@ -180,6 +180,8 @@ test('prune groups one index replay by topic with platform casing and keeps arch
     return archive;
   }
   const upper = addCopy('upper.zip', 'BATCH-1');
+  const corrupt = addCopy('corrupt.zip', 'batch-1');
+  fs.writeFileSync(corrupt, 'changed after registration');
   const last = addCopy('also-valid.zip', 'batch-1');
   addCopy('wrong-path.zip', 'nested/../batch-1');
   addCopy('other-repo.zip', 'batch-1', unrelatedRepo);
@@ -195,6 +197,9 @@ test('prune groups one index replay by topic with platform casing and keeps arch
   const matched = summary.items.find(item => item.topic === 'batch-1');
   assert.deepEqual(matched.coveredBy, process.platform === 'win32' ? [original, upper, last] : [original, last]);
   assert.ok(repoComparisons <= 1, 'an unrelated repository was checked again for each topic');
+  await pruneCommand([...f.args, '--topic', 'batch-1', '--apply']);
+  assert.equal(summary.items[0].action, 'pruned');
+  assert.deepEqual(summary.items[0].coveredBy, matched.coveredBy);
 });
 
 test('a scoped prune and its locked replay allocate candidate lists only for requested topics', async t => {

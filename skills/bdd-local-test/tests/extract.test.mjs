@@ -34,7 +34,10 @@ test('restores historical topic and independent alias files, skipping identical 
   const copy = path.join(restored.folder, 'copy.txt');
   assert.equal(restored.hashes[copy], hash);
   assert.equal(fs.existsSync(path.join(restored.folder, 'bdd-manifest.json')), false);
-  assert.equal((await expandArchive(opts)).skippedIdentical, 2);
+  assert.deepEqual(await expandArchive({ ...opts, summaryOnly: true }), {
+    archive: opts.archive, destination: opts.to, folder: restored.folder, hasManifest: true,
+    written: 0, restoredAliases: 0, skippedIdentical: 2, verifiedFiles: 2,
+  });
   fs.writeFileSync(copy, 'edited');
   await assert.rejects(expandArchive(opts), /不覆蓋/);
   assert.deepEqual(fs.readFileSync(source), data);

@@ -12,7 +12,7 @@
 
 ## 結果回傳
 
-在受測工作區記錄本輪報告與 `verification.json`。v3 核准清單使用 `verification --record --brief --capture-revision`。工程組另加 `--engineering-assignment <本組 assignment.json>`，每個派工 ID 各傳一次 `--engineering-check <id>`，包含阻塞與未執行項目。`--passed`、`--failed`、`--blocked`、`--not-run` 合計情境與工程檢查。[報告與驗證紀錄](reporting.md)
+在受測工作區記錄本輪報告與 `verification.json`。v3 核准清單使用 `verification --record --brief --capture-revision`。工程組另加 `--engineering-assignment <本組 assignment.json>`，每個派工 ID 各傳一次 `--engineering-check <id>`，包含阻塞與未執行項目。`--passed`、`--failed`、`--blocked`、`--not-run` 合計情境與工程檢查。[驗證紀錄命令與回執](verification-record.md) · [報告欄位與證據](reporting.md)
 
 完成或停止本次 attempt 時，寫入 `outputDir/coordination/attempt-<N>/result.json`（v1、UTF-8）。重測使用新的 attempt，這些本機輸出不加入 Git。空集合填 `[]`；未知或不適用的值填 `null` 並說明原因。首次填寫時可查[結果範例](parallel-contract-examples.md#結果輸出)及[result Schema](../schemas/result.schema.json)。
 

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { readArchiveStates, withIndexLock } from './archive-index.mjs';
+import { archiveKey, readArchiveStates, withIndexLock } from './archive-index.mjs';
 import { sequentialReadOptions } from './archive-limits.mjs';
 import { git, hashStream } from './archive-pack.mjs';
 import { outsideWorktrees, repository, resolveArchiveRoot } from './archive-store.mjs';
@@ -288,8 +288,16 @@ async function assess(item, roots, context, preflight) {
 const maxBatchTopics = 4;
 
 function applyVerifiedTopic({ item, roots, before, covered }, latest, repo) {
-  for (const { state, version } of covered) {
-    if (!sameProof(state, latest.find(s => samePath(s.archive, state.archive))) ||
+  let byArchive;
+  for (const [i, { state, version }] of covered.entries()) {
+    let current = latest[i];
+    // The two replays usually have the same order. An ineligible or changed
+    // entry can shift positions, so resolve mismatches by archive identity.
+    if (current?.archive !== state.archive) {
+      byArchive ??= new Map(latest.map(s => [archiveKey(s.archive), s]));
+      current = byArchive.get(archiveKey(state.archive));
+    }
+    if (!sameProof(state, current) ||
         !sameVersion(version, stat(state.archive))) throw new Error('封存檔或索引狀態已變動，請重試');
     checkPhysical(state.archive);
   }
