@@ -563,8 +563,8 @@ test('compact quality plans round-trip and previews keep the full plan and block
   git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'baseline');
   fs.writeFileSync(path.join(repo, 'unmapped.js'), 'new');
   const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
-  const run = (...flags) => spawnSync(process.execPath, [cli, 'quality-plan', '--base', 'HEAD', '--full',
-    '--static-passed', '--review-reason', 'full review', ...flags], { cwd: repo, encoding: 'utf8' });
+  const planArgs = ['--base', 'HEAD', '--full', '--static-passed', '--review-reason', 'full review'];
+  const run = (...flags) => spawnSync(process.execPath, [cli, 'quality-plan', ...planArgs, ...flags], { cwd: repo, encoding: 'utf8' });
   const plan = (...flags) => {
     const result = run(...flags);
     assert.equal(result.status, 0, result.stderr);
@@ -596,39 +596,52 @@ test('compact quality plans round-trip and previews keep the full plan and block
   assert.deepEqual(receipt.features, [feature]);
   assert.deepEqual(receipt.requiresFullFeature, [feature]);
   assert.equal(receipt.counts.indexedScenarios, 1);
-  const trace = path.join(repo, 'plans', 'read-preview.trace');
-  const read = (...flags) => spawnSync(process.execPath, [cli, 'quality-plan', '--read-preview', output, ...flags], {
-    cwd: os.tmpdir(), encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: trace },
-  });
-  const inspect = (...flags) => {
-    const result = read('--sha256', receipt.sha256, ...flags);
-    assert.equal(result.status, 0, result.stderr);
-    return JSON.parse(result.stdout);
-  };
-  assert.deepEqual(inspect('--feature', feature), full.selected[0]);
-  assert.deepEqual(inspect('--feature', feature, '--compact'), compactPreview);
-  const diagnostics = { bddStatus: 'BLOCKED', staticPassed: true, lint: full.lint, unmatched: full.unmatched, blockers: [] };
-  assert.deepEqual(inspect(), diagnostics);
-  assert.deepEqual(inspect('--section', 'engineering'), { ...diagnostics, engineeringChecks: [] });
-  for (const [flags, message] of [
-    [[], /--sha256/],
-    [['--sha256', '0'.repeat(64), '--section', 'engineering'], /SHA-256/],
-    [['--sha256', receipt.sha256, '--repo', '.'], /單獨使用/],
-    [['--sha256', receipt.sha256, '--feature', 'other.feature', '--feature', feature], /未選入/],
-  ]) {
-    const rejected = read(...flags);
-    assert.notEqual(rejected.status, 0);
-    assert.match(rejected.stderr, message);
-    assert.equal(rejected.stdout, '');
-  }
-  assert.equal(fs.existsSync(trace), false);
   assert.match(run('--preview-output', output).stderr, /EEXIST/);
   assert.deepEqual(fs.readFileSync(output), bytes);
   assert.match(run('--preview-output', 'visible.json').stderr, /Git 忽略/);
   assert.equal(fs.existsSync(path.join(repo, 'visible.json')), false);
-  for (const flags of [['--compact', '--preview-output', output], ['--compact', '--run-id', 'r'], ['--preview-output', output, '--output', output]]) {
-    assert.notEqual(run(...flags).status, 0);
+
+  const trace = path.join(repo, 'plans', 'read-preview.trace');
+  const previousTrace = process.env.GIT_TRACE2_EVENT;
+  process.env.GIT_TRACE2_EVENT = trace;
+  t.after(() => {
+    if (previousTrace === undefined) delete process.env.GIT_TRACE2_EVENT;
+    else process.env.GIT_TRACE2_EVENT = previousTrace;
+  });
+  const readArgs = ['--read-preview', output];
+  const verifiedArgs = [...readArgs, '--sha256', receipt.sha256];
+  const readCli = args => spawnSync(process.execPath, [cli, 'quality-plan', ...args], { cwd: os.tmpdir(), encoding: 'utf8' });
+  const selected = readCli([...verifiedArgs, '--feature', feature]);
+  assert.equal(selected.status, 0, selected.stderr);
+  assert.deepEqual(JSON.parse(selected.stdout), full.selected[0]);
+  const rejected = readCli(readArgs);
+  assert.equal(rejected.status, 1);
+  assert.match(rejected.stderr, /--sha256/);
+  assert.equal(rejected.stdout, '');
+
+  const printed = [];
+  t.mock.method(console, 'log', value => printed.push(JSON.parse(value)));
+  const diagnostics = { bddStatus: 'BLOCKED', staticPassed: true, lint: full.lint, unmatched: full.unmatched, blockers: [] };
+  for (const [flags, expected] of [
+    [['--feature', feature, '--compact'], compactPreview],
+    [[], diagnostics],
+    [['--section', 'engineering'], { ...diagnostics, engineeringChecks: [] }],
+  ]) {
+    assert.equal(qualityPlan([...verifiedArgs, ...flags]), 0);
+    assert.deepEqual(printed.splice(0), [expected]);
   }
+  for (const [flags, message] of [
+    [['--sha256', '0'.repeat(64), '--section', 'engineering'], /SHA-256/],
+    [['--sha256', receipt.sha256, '--repo', '.'], /單獨使用/],
+    [['--sha256', receipt.sha256, '--feature', 'other.feature', '--feature', feature], /未選入/],
+  ]) {
+    assert.throws(() => qualityPlan([...readArgs, ...flags]), message);
+  }
+  for (const flags of [['--compact', '--preview-output', output], ['--compact', '--run-id', 'r'], ['--preview-output', output, '--output', output]]) {
+    assert.throws(() => qualityPlan([...planArgs, ...flags]), /須分開使用/);
+  }
+  assert.deepEqual(printed, []);
+  assert.equal(fs.existsSync(trace), false);
 });
 
 test('stored preview reads requested Features in order once and returns engineering details independently', t => {
@@ -909,10 +922,28 @@ test('module impact skips the index when the resolved paths contain only BDD art
     assert.deepEqual(result, { repo, modules: [], unmatched: [] });
     assert.equal(visits, 0);
   }
+  assert.equal(run('--base', 'HEAD', '--brief'), 0);
+  assert.deepEqual(result, { repo, modules: [], unmatched: [] });
+  assert.equal(visits, 0);
+  for (const mode of ['--lint', '--next-id']) {
+    assert.throws(() => run(mode, '--brief'), /--brief.*--base.*--path/);
+  }
   assert.throws(() => run('--base', 'missing-commit', '--path', '.bdd/artifact'));
   assert.equal(run('--path', '.bdd/run', '--path', './src/order.js', '--path', '.BDD/case'), 0);
   assert.deepEqual(result, { repo, modules: [{ name: 'orders', files: ['src/order.js'] }], unmatched: ['.BDD/case'] });
   assert.ok(visits > 0);
+  const shared = path.join(repo, '.bdd/modules/shared');
+  fs.mkdirSync(shared);
+  fs.writeFileSync(path.join(shared, 'MODULE.md'), '---\nprefix: SH\npaths:\n  - src/shared.*\n---\n');
+  fs.mkdirSync(path.join(repo, 'src'));
+  fs.writeFileSync(path.join(repo, 'src', 'shared.js'), '');
+  const paths = ['--path', 'src/shared.js', '--path', './src/shared.js', '--path', 'src/order.js',
+    '--path', 'unknown.js', '--path', 'notes.md'];
+  for (const args of [paths, ['--base', 'HEAD', ...paths]]) {
+    assert.equal(run(...args, '--brief'), 0);
+    assert.deepEqual(result, { repo, modules: [{ name: 'orders', fileCount: 2 }, { name: 'shared', fileCount: 1 }],
+      unmatched: ['notes.md', 'unknown.js'] });
+  }
 });
 
 test('next-id reads only the requested module and preserves removed and reserved IDs', t => {
@@ -969,7 +1000,9 @@ test('native module queries and quality plans share the same scenario index', t 
   run(2, 'modules');
   run(2, 'modules', '--next-id', '--module', 'missing');
   assert.equal(run(0, 'modules', '--next-id', '--module', 'api/shared/orders').next, 'OR-10');
-  assert.deepEqual(run(0, 'modules', '--path', 'src/訂單1.js', '--path', 'new file').unmatched, ['new file']);
+  const brief = run(0, 'modules', '--path', 'src/訂單1.js', '--path', 'new file', '--brief');
+  assert.deepEqual(brief.modules, [{ name: 'api/shared/orders', fileCount: 1 }]);
+  assert.deepEqual(brief.unmatched, ['new file']);
   const readme = path.join(repo, 'README.md');
   fs.writeFileSync(readme, 'documentation only');
   const fast = run(0, 'quality-plan', '--base', 'HEAD', '--review-risk', 'LOW', '--review-reason', 'docs only', '--static-passed');

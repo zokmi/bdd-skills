@@ -9,19 +9,10 @@ import { byteLimit } from './archive-limits.mjs';
 const bufferedBlobLimit = 64 * 1024;
 const bufferedBatchLimit = 1024 * 1024;
 
-// Resolve every path at the recorded revision, even when several paths claim the same blob.
-function checkedBlobs(repo, commit, snapshots) {
-  const paths = [...new Set(snapshots.map(s => s.scenarioPath))];
-  // The path components have already been validated. Keep revisions on one protocol line too.
-  if (/[\r\n\0]/.test(commit)) throw new Error('受測 commit 含無效字元');
-  const input = paths.map(name => commit + ':' + name).join('\n') + '\n';
-  const result = spawnSync('git', ['-C', repo, 'cat-file', '--batch-check'], {
-    input, encoding: 'utf8', windowsHide: true,
-    maxBuffer: Buffer.byteLength(input) + paths.length * 100,
-  });
-  if (result.error) throw result.error;
-  const lines = result.stdout.split('\n');
-  if (result.status !== 0 || lines.pop() !== '' || lines.length !== paths.length) {
+// Verify every path at the recorded revision before requesting any blob contents.
+function checkedBlobs(paths, commit, snapshots, output) {
+  const lines = output.split('\n');
+  if (lines.pop() !== '' || lines.length !== paths.length) {
     throw new Error(`無法核對受測 commit ${commit} 的情境版本`);
   }
   const records = new Map(paths.map((name, index) => [name, lines[index]]));
@@ -36,6 +27,20 @@ function checkedBlobs(repo, commit, snapshots) {
     blobs.set(blob, size);
   }
   return blobs;
+}
+
+async function readInfo(stdout, count, maxBytes) {
+  const chunks = [];
+  let bytes = 0, lines = 0;
+  // The same pipe carries binary frames after the info response has been validated.
+  for await (const chunk of stdout.iterator({ destroyOnReturn: false })) {
+    bytes += chunk.length;
+    if (bytes > maxBytes) throw new Error('Git 情境版本批次回應超出預期');
+    chunks.push(chunk);
+    for (let i = chunk.indexOf(10); i !== -1; i = chunk.indexOf(10, i + 1)) lines++;
+    if (lines >= count) break;
+  }
+  return Buffer.concat(chunks, bytes).toString('utf8');
 }
 
 // Git frames each response as a header, an exact number of binary bytes and a newline.
@@ -101,20 +106,62 @@ async function stageBatch(stdout, blobs, staging, privateStaging) {
   return staged;
 }
 
-export async function stageSnapshots(repo, commit, snapshots, staging, { privateStaging = false } = {}) {
-  const blobs = checkedBlobs(repo, commit, snapshots);
-  const child = spawn('git', ['-C', repo, 'cat-file', '--batch'], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
-  const tasks = [stageBatch(child.stdout, blobs, staging, privateStaging), once(child, 'close'),
-    pipeline([[...blobs.keys()].join('\n') + '\n'], child.stdin)];
+async function withCatFile(repo, args, exchange) {
+  const child = spawn('git', ['-C', repo, 'cat-file', ...args], {
+    env: { ...process.env, LC_ALL: 'C' }, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  let diagnostic = '';
+  child.stderr.setEncoding('utf8').on('data', chunk => {
+    if (diagnostic.length < 4096) diagnostic += chunk.slice(0, 4096 - diagnostic.length);
+  });
+  const closed = once(child, 'close');
+  const streams = [];
+  function transfer(response, input, end = true) {
+    const writing = pipeline([input], child.stdin, { end });
+    streams.push(response, writing);
+    return Promise.all([response, writing]).then(([result]) => result);
+  }
+  const work = exchange(child.stdout, transfer);
   try {
-    const [staged, [status]] = await Promise.all(tasks);
+    const [staged, [status]] = await Promise.all([work, closed]);
     if (status !== 0) throw new Error('無法取出受測情境的 Git blob');
     return staged;
   } catch (error) {
-    child.stdout.destroy();
+    // An unsupported option can close the pipes before Git reports its exit status.
+    const closing = child.stdout.readableEnded || error.code === 'EPIPE';
     child.stdin.destroy();
-    child.kill();
-    await Promise.allSettled(tasks);
+    child.stdout.destroy();
+    if (!closing) child.kill();
+    const [exit] = await Promise.allSettled([closed, work, ...streams]);
+    if (args.includes('--batch-command') && !child.stdout.readableDidRead && exit.status === 'fulfilled' && exit.value[0] === 129 &&
+        /unknown option [`']batch-command'/.test(diagnostic)) return null;
     throw error;
   }
+}
+
+export async function stageSnapshots(repo, commit, snapshots, staging, { privateStaging = false } = {}) {
+  // The path components have already been validated. Keep revisions on one protocol line too.
+  if (/[\r\n\0]/.test(commit)) throw new Error('受測 commit 含無效字元');
+  const paths = [...new Set(snapshots.map(s => s.scenarioPath))];
+  if (!paths.length) return new Map();
+  const specs = paths.map(name => commit + ':' + name);
+  const maxBytes = specs.reduce((size, spec) => size + Buffer.byteLength(spec) + 101, 0);
+  const staged = await withCatFile(repo, ['--batch-command', '--buffer'], async (stdout, transfer) => {
+    const input = specs.map(spec => 'info ' + spec).join('\n') + '\nflush\n';
+    const output = await transfer(readInfo(stdout, paths.length, maxBytes), input, false);
+    const blobs = checkedBlobs(paths, commit, snapshots, output);
+    const requests = [...blobs.keys()].map(oid => 'contents ' + oid).join('\n') + '\nflush\n';
+    return transfer(stageBatch(stdout, blobs, staging, privateStaging), requests);
+  });
+  if (staged) return staged;
+
+  // Older Git releases split metadata and contents across two batch processes.
+  const checked = spawnSync('git', ['-C', repo, 'cat-file', '--batch-check'], {
+    input: specs.join('\n') + '\n', encoding: 'utf8', windowsHide: true, maxBuffer: maxBytes,
+  });
+  if (checked.error) throw checked.error;
+  if (checked.status !== 0) throw new Error(`無法核對受測 commit ${commit} 的情境版本`);
+  const blobs = checkedBlobs(paths, commit, snapshots, checked.stdout);
+  return withCatFile(repo, ['--batch'], (stdout, transfer) =>
+    transfer(stageBatch(stdout, blobs, staging, privateStaging), [...blobs.keys()].join('\n') + '\n'));
 }

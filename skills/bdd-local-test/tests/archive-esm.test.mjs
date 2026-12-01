@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFile, execFileSync, spawnSync } from 'node:child_process';
+import childProcess, { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
@@ -558,9 +558,12 @@ test('archive batches Git lookups and restores exact bytes and roles for paths s
   const { stdout } = await exec(process.execPath, [cli, 'archive', '--dir', f.dir, '--archive-root', f.root], {
     windowsHide: true, env: { ...process.env, GIT_TRACE2_EVENT: trace },
   });
-  const calls = (await readFile(trace, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
-    .filter(event => event.event === 'start').map(event => event.argv);
-  assert.equal(calls.filter(args => args.includes('cat-file')).length, 2);
+  const events = (await readFile(trace, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  const calls = events.filter(event => event.event === 'start').map(event => event.argv);
+  const batchCommand = events.find(event => event.event === 'start' && event.argv.includes('--batch-command'));
+  const oldGit = events.some(event => event.sid === batchCommand?.sid && event.event === 'exit' && event.code === 129);
+  assert.deepEqual(calls.filter(args => args.includes('cat-file')).map(args => args.slice(args.indexOf('cat-file'))),
+    [['cat-file', '--batch-command', '--buffer'], ...(oldGit ? [['cat-file', '--batch-check'], ['cat-file', '--batch']] : [])]);
   assert.equal(calls.filter(args => args.includes('rev-parse') && args.includes('--verify')).length, 0);
   const { manifest, folder } = await expandArchive({ archive: JSON.parse(stdout).archive, to: path.join(f.base, 'restore-batch') });
   for (const { path: feature, blob, role } of scenarios) {
@@ -587,6 +590,61 @@ test('archive batches Git lookups and restores exact bytes and roles for paths s
   await save();
   await assert.rejects(f.command('--destination', path.join(f.root, 'wrong.zip')), /z-empty\.feature/);
   assert.equal((await readdir(f.root)).includes('wrong.zip'), false);
+});
+
+test('archive falls back for an unknown batch command and rejects truncated blob responses', async t => {
+  const f = await fixture(t);
+  const { rounds } = JSON.parse(await readFile(path.join(f.dir, 'verification.json')));
+  const { scenarios } = rounds[0];
+  const spawn = childProcess.spawn;
+  let script = 'process.stderr.write("error: unknown option \'batch-command\'\\n"); process.exitCode = 129';
+  const modes = [];
+  const mock = t.mock.method(childProcess, 'spawn', (file, args, options) => {
+    modes.push(args.slice(args.indexOf('cat-file') + 1));
+    if (args.includes('--batch-command')) return spawn(process.execPath, ['-e', script], options);
+    return spawn(file, args, options);
+  });
+  syncBuiltinESMExports();
+  try {
+    const entries = [];
+    await addSnapshots(entries, f.repo, f.head, scenarios, f.base, { privateStaging: true });
+    assert.deepEqual(entries[0].data, f.feature);
+    assert.deepEqual(modes, [['--batch-command', '--buffer'], ['--batch']]);
+    modes.length = 0;
+    const header = JSON.stringify(scenarios[0].blob + ' blob ' + f.feature.length + '\n');
+    script = `const input = require('node:readline').createInterface({ input: process.stdin });
+      input.on('line', line => {
+        if (line.startsWith('info ')) process.stdout.write(${header});
+        if (line.startsWith('contents ')) { process.stdout.write(${header} + 'x'); process.exitCode = 1; }
+      });`;
+    await assert.rejects(addSnapshots([], f.repo, f.head, scenarios, f.base, { privateStaging: true }), /Git blob 資料提前結束/);
+    assert.deepEqual(modes, [['--batch-command', '--buffer']]);
+    modes.length = 0;
+    script = 'process.stderr.write("error: unknown option \'other\'\\n"); process.exitCode = 129';
+    await assert.rejects(addSnapshots([], f.repo, f.head, scenarios, f.base), /無法核對受測 commit/);
+    assert.deepEqual(modes, [['--batch-command', '--buffer']]);
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test('archive checks all paths across multiple pipe buffers before staging a shared blob', async t => {
+  const f = await fixture(t);
+  const blob = git(f.repo, 'rev-parse', f.head + ':.bdd/modules/reports/01.feature');
+  const scenarios = Array.from({ length: 1600 }, (_, i) => ({ path: 'shared-scenario-' + i + '.feature', blob }));
+  const tree = execFileSync('git', ['mktree'], { cwd: f.repo, encoding: 'utf8',
+    input: scenarios.map(s => '100644 blob ' + blob + '\t' + s.path + '\n').join('') }).trim();
+  const commit = git(f.repo, '-c', 'user.name=fixture', '-c', 'user.email=test@example.test',
+    '-c', 'commit.gpgsign=false', 'commit-tree', tree, '-m', 'many shared paths');
+  const entries = [];
+  await addSnapshots(entries, f.repo, commit, scenarios, f.base, { privateStaging: true });
+  assert.equal(entries.length, scenarios.length);
+  assert.deepEqual(entries[0].data, f.feature);
+  assert.ok(entries.every(entry => entry.data === entries[0].data));
+  scenarios.at(-1).blob = '0'.repeat(blob.length);
+  await assert.rejects(addSnapshots([], f.repo, commit, scenarios, f.base), /shared-scenario-1599\.feature/);
+  assert.ok(!fs.existsSync(path.join(f.base, 'snapshot-' + blob)), 'no earlier blob was staged');
 });
 
 test('archive writes small Git blobs directly to ZIP within a shared budget and stages only the overflow', async t => {

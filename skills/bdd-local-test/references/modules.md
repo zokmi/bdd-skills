@@ -62,8 +62,10 @@ front matter 之後的正文寫給人看：入口、範圍、注意事項。
 
 ```bash
 node "<skill 目錄>/scripts/bdd.mjs" modules --lint
-node "<skill 目錄>/scripts/bdd.mjs" modules --path "src/orders/list.ts" --path "src/orders/detail.ts"
+node "<skill 目錄>/scripts/bdd.mjs" modules --path "src/orders/list.ts" --path "src/orders/detail.ts" --brief
 ```
+
+`modules --base` 和 `--path` 可加 `--brief` 查看命中的模組名稱及各自的 `fileCount`。`unmatched` 保留全部未對應路徑。需要查看各模組的完整 `files` 清單時，省略 `--brief`。
 
 情境文件送審前執行 `modules --lint`。exit 1 會列出編號或前綴重複、編號前綴不符、缺單號或驗證手段標籤、重用已移除編號、缺 MODULE.md 或格式錯誤。修正後再送審。
 

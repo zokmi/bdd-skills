@@ -24,8 +24,7 @@ function isOutput(name, records) {
     !(name.startsWith('.bdd/modules/') && /\/(?:[^/]+\.feature|module\.md)$/i.test(name));
 }
 
-function productStatus(repo, head, records) {
-  const status = readStatus(repo);
+function productStatus(repo, head, records, status = readStatus(repo)) {
   if (status.head !== head) throw changed();
   const files = new Map(), removed = new Set(), additions = [], trackedOutputs = [];
   for (const row of status.entries) {
@@ -63,7 +62,7 @@ function productStatus(repo, head, records) {
 
 // Build from HEAD with a private index. Only paths visible to Git in the tested
 // worktree are staged, and BDD outputs are removed even when previously tracked.
-function worktreeTree(root, head, dir) {
+function worktreeTree(root, head, dir, checkout) {
   const repo = fs.realpathSync.native(root);
   const records = recordPaths(dir);
   // status intentionally hides these paths. A clean tree shortcut could otherwise
@@ -74,12 +73,16 @@ function worktreeTree(root, head, dir) {
     if (isOutput(name, records)) exclusions.add(name);
     else if (/^[a-zS] /.test(row)) throw new Error('工作樹含有 assume-unchanged 或 skip-worktree 路徑，無法完整保存受測內容：' + name);
   }
-  const { files, removed, additions, trackedOutputs } = productStatus(repo, head, records);
+  // Untracked report artifacts do not contribute to the tree. For product edits,
+  // sample status and filesystem metadata together immediately before staging.
+  const cleanStatus = checkout?.status?.entries.every(row => row.startsWith('? ') && isOutput(row.slice(2), records))
+    ? checkout.status : undefined;
+  const { files, removed, additions, trackedOutputs } = productStatus(repo, head, records, cleanStatus);
   // Also exclude HEAD outputs that a staged deletion has removed from the real index.
   for (const name of trackedOutputs) exclusions.add(name);
   let tree;
   if (!files.size && !removed.size && !exclusions.size) {
-    tree = git(repo, ['rev-parse', head + '^{tree}']).trim();
+    tree = checkout?.tree ?? git(repo, ['rev-parse', head + '^{tree}']).trim();
   } else {
     const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-worktree-index-'));
     const env = { ...process.env, GIT_INDEX_FILE: path.join(temporary, 'index') };
@@ -101,6 +104,7 @@ function worktreeTree(root, head, dir) {
   }
   const after = productStatus(repo, head, records);
   if (files.size !== after.files.size || removed.size !== after.removed.size ||
+      after.trackedOutputs.some(name => !exclusions.has(name)) ||
       [...files].some(([name, value]) => after.files.get(name) !== value) ||
       [...removed].some(name => !after.removed.has(name))) throw changed();
   return tree;
@@ -115,12 +119,12 @@ function issueFromPath(file) {
   return file.split(/[\\/]/).join('/').match(/(?:^|\/)\.bdd\/(\d+)(?=[/-]|$)/)?.[1] ?? null;
 }
 
-export function captureWorktreeSnapshot(repo, head, file, explicitIssue) {
+export function captureWorktreeSnapshot(repo, head, file, explicitIssue, checkout) {
   const relative = path.relative(fs.realpathSync.native(repo), fs.realpathSync.native(path.dirname(file))).split(path.sep).join('/');
   const outputDir = relative === '..' || relative.startsWith('../') || path.isAbsolute(relative) ? null : relative;
   const inferred = issueFromPath(path.resolve(file));
   if (explicitIssue && inferred && explicitIssue !== inferred) throw new Error('受測單號與輸出目錄的單號不同');
-  const snapshot = { head, tree: worktreeTree(repo, head, outputDir), outputDir, issue: explicitIssue ?? inferred };
+  const snapshot = { head, tree: worktreeTree(repo, head, outputDir, checkout), outputDir, issue: explicitIssue ?? inferred };
   snapshot.ref = snapshotRef(snapshot);
   return snapshot;
 }

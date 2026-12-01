@@ -166,7 +166,8 @@ async function record(file, opts) {
     if (count < 0) throw new Error('--' + name + ' 必須為非負整數');
     return [name === 'not-run' ? 'notRun' : name, count];
   }));
-  const { root, head: currentHead, branch } = checkoutMetadata('.');
+  const checkout = checkoutMetadata('.', { forWorktreeSnapshot: !opts.head || opts.head === 'HEAD' });
+  const { root, head: currentHead, branch } = checkout;
   const resolveCommit = ref => ref === 'HEAD' ? currentHead : commit(root, ref);
   const head = resolveCommit(opts.head || 'HEAD');
   const sources = opts['engineering-assignment']
@@ -197,7 +198,7 @@ async function record(file, opts) {
   if (sources.length) round.engineeringSources = sources;
   if (revision) round.revision = revision;
   if (head === currentHead) {
-    round.worktreeSnapshot = captureWorktreeSnapshot(root, head, file, opts.issue);
+    round.worktreeSnapshot = captureWorktreeSnapshot(root, head, file, opts.issue, checkout);
     if (revision) {
       const actual = captureApprovedRevision(root);
       if (actual.head !== revision.head || actual.dirtySha256 !== revision.dirtySha256) {

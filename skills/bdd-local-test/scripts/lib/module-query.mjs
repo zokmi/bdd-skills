@@ -37,10 +37,13 @@ function moduleChanges(repo, ref, head) {
 
 export function modulesCommand(args) {
   const { values: v } = parseArgs({ args, options: {
-    repo: repoOption, lint: boolean, compact: boolean, 'next-id': boolean, module: string, path: { type: 'string', multiple: true }, base: string,
+    repo: repoOption, lint: boolean, compact: boolean, 'next-id': boolean, module: string,
+    path: { type: 'string', multiple: true }, base: string, brief: boolean,
   } });
+  const impact = v.path !== undefined || v.base !== undefined;
+  if (v.brief && !impact) throw new Error('--brief 須搭配 --base 或 --path');
   if (v.compact && !v.lint) throw new Error('--compact 須搭配 --lint');
-  if ([v.lint, v['next-id'], v.path !== undefined || v.base !== undefined].filter(Boolean).length !== 1) {
+  if ([v.lint, v['next-id'], impact].filter(Boolean).length !== 1) {
     throw new Error('請擇一指定 --lint、--next-id 或 --path／--base');
   }
   const checkout = v.base ? probeCheckoutMetadata(v.repo) : null;
@@ -60,7 +63,7 @@ export function modulesCommand(args) {
     console.log(JSON.stringify({ module: m.name, prefix: m.prefix, next: nextId(m) }));
   } else {
     const paths = (v.path || []).concat(v.base ? moduleChanges(repo, v.base, checkout?.head) : []);
-    console.log(JSON.stringify({ repo, ...repositoryImpact(repo, paths) }));
+    console.log(JSON.stringify({ repo, ...repositoryImpact(repo, paths, { brief: v.brief }) }));
   }
   return 0;
 }

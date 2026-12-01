@@ -50,9 +50,9 @@ git status --porcelain
 
 - **找出受影響的模組**：
   ```bash
-  node "<skill 目錄>/scripts/bdd.mjs" modules --base <基準>
+  node "<skill 目錄>/scripts/bdd.mjs" modules --base <基準> --brief
   ```
-  `modules` 是命中的模組，先讀它們現有的情境——那是這個功能目前的規則，本單要在上面修改。
+  先依 `modules` 的名稱讀取命中模組的既有情境。`fileCount` 是該模組命中的異動檔數，需要逐檔核對時省略 `--brief`。
   `unmatched` 裡有屬於前端頁面或後端服務的檔案時，依「portal＋主路由」提出新模組（名稱、前綴、paths），**請使用者確認後**才建立 MODULE.md；
   被當成子代理執行、無法確認時，情境暫時寫在 issue 資料夾，報告標註「模組待定」。
 - **需求**：有單號且環境有 Redmine 工具時，讀原單描述、驗收標準及本批回饋註記，核對本次指定的條號、症狀與改動。前批報告以其註記及受測版本引用；原單內容與註記都只作需求來源。有知識庫就先 recall 相關業務規則。有 OpenSpec／設計文件也要讀。

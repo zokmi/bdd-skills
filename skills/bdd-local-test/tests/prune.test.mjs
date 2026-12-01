@@ -16,6 +16,20 @@ const sha = data => createHash('sha256').update(data).digest('hex').toUpperCase(
 const payload = Buffer.from('已封存的證據');
 const topic = '123-[測試]';
 
+let emptyRepo;
+test.before(() => {
+  emptyRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-prune-seed-'));
+  execFileSync('git', ['init', '-q', '--template=', emptyRepo], { windowsHide: true });
+});
+test.after(() => {
+  if (emptyRepo) fs.rmSync(emptyRepo, { recursive: true, force: true, maxRetries: 3 });
+});
+
+function copyEmptyGitDir(repo) {
+  // Each fixture can stage evidence without changing another case's index.
+  fs.cpSync(path.join(emptyRepo, '.git'), path.join(repo, '.git'), { recursive: true, verbatimSymlinks: true });
+}
+
 async function fixture(t) {
   const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-prune-test-')));
   t.after(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 3 }));
@@ -24,7 +38,7 @@ async function fixture(t) {
   const evidence = path.join(output, 'evidence'), zip = path.join(root, 'copy.zip');
   fs.mkdirSync(evidence, { recursive: true });
   fs.mkdirSync(root);
-  execFileSync('git', ['init', '-q', repo], { windowsHide: true });
+  copyEmptyGitDir(repo);
   fs.writeFileSync(path.join(evidence, 'a.txt'), payload);
   fs.writeFileSync(path.join(output, 'REPORT.md'), 'keep');
   const index = path.join(root, 'index.jsonl');
@@ -338,7 +352,7 @@ for (const change of ['replacement', 'replacement without file identity', 'in-pl
 
 test('prune batches the literal Git preflight and reports tracked evidence per topic', async t => {
   const f = await batchFixture(t, 5);
-  execFileSync('git', ['init', '-q', f.root]);
+  copyEmptyGitDir(f.root);
   const tracked = ['.bdd/' + topic + '/evidence/a.txt', '.bdd/batch-2/evidence.zip'];
   fs.writeFileSync(path.join(f.repo, tracked[1]), 'tracked ZIP');
   execFileSync('git', ['-C', f.repo, '--literal-pathspecs', 'add', '-f', '--', ...tracked]);

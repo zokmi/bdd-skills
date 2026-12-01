@@ -211,7 +211,7 @@ function impactPaths(paths) {
   return [...new Set(normalized.filter(file => file && !file.startsWith('.bdd/')))].sort(compare);
 }
 
-function matchImpact(modules, files) {
+function matchImpact(modules, files, brief = false) {
   if (!files.length) return { modules: [], unmatched: [] };
   const hits = new Map();
   const unmatched = [];
@@ -220,21 +220,26 @@ function matchImpact(modules, files) {
     const matching = matches(file);
     if (!matching.length) unmatched.push(file);
     for (const { name } of matching) {
-      if (!hits.has(name)) hits.set(name, []);
-      hits.get(name).push(file);
+      let hit = hits.get(name);
+      if (!hit) {
+        hit = brief ? { name, fileCount: 0 } : { name, files: [] };
+        hits.set(name, hit);
+      }
+      if (brief) hit.fileCount++;
+      else hit.files.push(file);
     }
   }
-  return { modules: [...hits.keys()].sort(compare).map(name => ({ name, files: hits.get(name) })), unmatched };
+  return { modules: [...hits.values()].sort((a, b) => compare(a.name, b.name)), unmatched };
 }
 
 function findImpact(modules, paths) {
   return matchImpact(modules, impactPaths(paths));
 }
 
-export function repositoryImpact(repo, paths) {
+export function repositoryImpact(repo, paths, { brief = false } = {}) {
   const files = impactPaths(paths);
   const modules = files.length ? moduleIndex(repo).modules : [];
-  return matchImpact(modules, files);
+  return matchImpact(modules, files, brief);
 }
 
 export { moduleIndex, findImpact, nextId, readFeature };

@@ -1,11 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile, execFileSync, spawnSync } from 'node:child_process';
+import childProcess, { execFile, execFileSync, spawnSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { promisify } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
-import { changedPaths } from '../scripts/lib/git-changes.mjs';
+import { changedPaths, readStatus } from '../scripts/lib/git-changes.mjs';
 import { verificationCommand } from '../scripts/lib/verification.mjs';
+import { captureWorktreeSnapshot } from '../scripts/lib/worktree-snapshot.mjs';
 import { cli, fixture } from './verification-fixture.mjs';
 
 const runAsync = promisify(execFile);
@@ -15,6 +17,10 @@ test('verification reads checkout metadata once per command and preserves detach
   const nested = path.join(repo, 'child');
   fs.mkdirSync(nested);
   fs.writeFileSync(path.join(nested, 'HEAD'), 'file with the same name as the revision');
+  fs.mkdirSync(path.join(repo, '.git', 'info'), { recursive: true });
+  fs.appendFileSync(path.join(repo, '.git', 'info', 'exclude'), '\n/child/HEAD\n');
+  fs.mkdirSync(path.join(repo, '.bdd', 'run'), { recursive: true });
+  fs.writeFileSync(path.join(repo, '.bdd', 'run', 'REPORT.md'), 'untracked evidence');
   git('switch', '-qc', 'topic/metadata');
   const trace = path.join(output, 'checkout.jsonl');
   const fromChild = (...options) => JSON.parse(execFileSync(process.execPath, args(...options), {
@@ -23,18 +29,25 @@ test('verification reads checkout metadata once per command and preserves detach
   const round = fromChild('--record', '--base', 'HEAD');
   assert.equal(round.branch, 'topic/metadata');
   assert.equal(round.head, base);
+  assert.equal(round.worktreeSnapshot.tree, git('rev-parse', base + '^{tree}'));
   const { current } = fromChild('--check', '--brief');
   assert.deepEqual(current, { repo: round.repo, branch: round.branch, head: base });
   const commands = fs.readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
     .filter(event => event.event === 'start').map(event => event.argv);
   const metadata = commands.filter(argv => argv.includes('--show-toplevel') || argv.includes('HEAD^{commit}') || argv.includes('--show-current'));
   assert.equal(metadata.length, 2, JSON.stringify(metadata));
+  assert.ok(metadata[0].includes(base + '^{tree}'));
+  assert.equal(commands.filter(argv => argv.includes(base + '^{tree}')).length, 1, 'read the pinned tree with the checkout metadata');
+  assert.ok(!commands.some(argv => argv.includes('HEAD^{tree}')));
+  assert.equal(commands.filter(argv => argv.includes('--porcelain=v2')).length, 2, 'check worktree status before and after');
 
-  git('commit', '--allow-empty', '-qm', 'later');
+  fs.writeFileSync(path.join(repo, 'readme'), 'different tree\n');
+  git('commit', '-qam', 'later');
   const later = git('rev-parse', 'HEAD');
   git('update-ref', 'refs/tags/HEAD', base);
   git('config', 'core.warnAmbiguousRefs', 'true');
   assert.deepEqual(run(0, '--check').current, { ...current, head: later });
+  assert.equal(run(0, '--record', '--base', 'HEAD').worktreeSnapshot.tree, git('rev-parse', later + '^{tree}'));
   const historical = run(0, '--record', '--head', base, '--base', 'HEAD');
   assert.equal(historical.head, base);
   assert.equal(historical.base, later);
@@ -47,6 +60,60 @@ test('verification reads checkout metadata once per command and preserves detach
   const invalid = spawnSync(process.execPath, args('--check'), { cwd: nested, encoding: 'utf8' });
   assert.equal(invalid.status, 2);
   assert.match(invalid.stderr, /refs\/heads/);
+});
+
+test('a checkout change between the first status and metadata cannot pair the new HEAD with the old tree', async t => {
+  const { repo, output, git, base } = fixture(t);
+  git('switch', '-qc', 'next');
+  fs.writeFileSync(path.join(repo, 'readme'), 'new checkout\n');
+  git('commit', '-qam', 'next tree');
+  const [next, tree] = git('rev-parse', 'HEAD', 'HEAD^{tree}').split(/\r?\n/);
+  assert.notEqual(tree, git('rev-parse', base + '^{tree}'));
+  git('switch', '-q', 'main');
+
+  const originalSpawn = childProcess.spawnSync;
+  let switched = false;
+  const hook = t.mock.method(childProcess, 'spawnSync', (program, args, options) => {
+    if (!switched && program === 'git' && args.includes('--show-toplevel') && args.includes(base + '^{tree}')) {
+      git('switch', '-q', 'next');
+      switched = true;
+    }
+    return originalSpawn(program, args, options);
+  });
+  t.mock.method(console, 'log', () => {});
+  const cwd = process.cwd();
+  syncBuiltinESMExports();
+  try {
+    process.chdir(repo);
+    assert.equal(await verificationCommand(['--record', '--base', 'HEAD', '--dir', output]), 0);
+  } finally {
+    process.chdir(cwd);
+    hook.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.equal(switched, true);
+  const [round] = JSON.parse(fs.readFileSync(path.join(output, 'verification.json'))).rounds;
+  assert.equal(round.head, next);
+  assert.equal(round.worktreeSnapshot.head, next);
+  assert.equal(round.worktreeSnapshot.tree, tree);
+  assert.equal(git('rev-parse', round.worktreeSnapshot.ref), tree);
+});
+
+test('a tracked report removed from the index after the first status cannot enter a clean snapshot', t => {
+  const { repo, output, git } = fixture(t);
+  const report = '.bdd/run/REPORT.md';
+  fs.mkdirSync(path.join(repo, '.bdd', 'run'), { recursive: true });
+  fs.writeFileSync(path.join(repo, report), 'generated output\n');
+  git('add', '-f', '--', report);
+  git('commit', '-qm', 'tracked report');
+  const status = readStatus(repo);
+  assert.deepEqual(status.entries, []);
+  const tree = git('rev-parse', status.head + '^{tree}');
+  git('rm', '--cached', '--', report);
+  const file = path.join(output, 'verification.json');
+  assert.throws(() => captureWorktreeSnapshot(repo, status.head, file, undefined, { status, tree }), /工作樹在快照擷取期間變更/);
+  const retry = captureWorktreeSnapshot(repo, status.head, file);
+  assert.equal(git('ls-tree', '-r', '--name-only', retry.tree, '--', report), '');
 });
 
 test('recorded worktrees retain rollback, untracked and scenario deltas across same-HEAD feedback', t => {

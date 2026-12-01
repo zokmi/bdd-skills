@@ -2,7 +2,7 @@ import path from 'node:path';
 import { readFileSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { pipeline } from 'node:stream/promises';
-import { commit, fullCommitId, repoRoot } from './git-changes.mjs';
+import { commit, fullCommitId, readStatus, repoRoot } from './git-changes.mjs';
 
 function command(root, args) {
   return ['-C', root, '--no-optional-locks', '--literal-pathspecs', '-c', 'core.quotepath=false', ...args];
@@ -17,23 +17,32 @@ export function git(root, args, allowed = [0], input) {
   return result.status === 0 ? result.stdout : null;
 }
 
-export function probeCheckoutMetadata(repo) {
-  const args = ['rev-parse', '--revs-only', '--show-toplevel', 'HEAD^{commit}', '--symbolic-full-name', 'HEAD', '--'];
+export function probeCheckoutMetadata(repo, treeCommit) {
+  const args = ['rev-parse', '--revs-only', '--show-toplevel', 'HEAD^{commit}',
+    ...(treeCommit ? [treeCommit + '^{tree}'] : []), '--symbolic-full-name', 'HEAD', '--'];
   const probe = spawnSync('git', command(repo, args), { encoding: 'utf8', windowsHide: true });
   if (probe.status === 0) {
     const fields = probe.stdout.trimEnd().split(/\r?\n/);
-    const [root, head, ref] = fields;
-    if (fields.length === 3 && path.isAbsolute(root) && fullCommitId.test(head) &&
+    const ref = fields.pop();
+    const [root, head, tree] = fields;
+    if (fields.length === (treeCommit ? 3 : 2) && path.isAbsolute(root) && fullCommitId.test(head) &&
+        (!treeCommit || fullCommitId.test(tree)) &&
         (ref === 'HEAD' || ref.startsWith('refs/heads/'))) {
-      return { root: path.resolve(root), head, branch: ref === 'HEAD' ? '' : ref.slice('refs/heads/'.length).trim() };
+      return { root: path.resolve(root), head, branch: ref === 'HEAD' ? '' : ref.slice('refs/heads/'.length).trim(),
+        ...(treeCommit === head && { tree }) };
     }
   }
   return null;
 }
 
-export function checkoutMetadata(repo) {
-  const checkout = probeCheckoutMetadata(repo);
-  if (checkout) return checkout;
+export function checkoutMetadata(repo, { forWorktreeSnapshot = false } = {}) {
+  let status;
+  if (forWorktreeSnapshot) {
+    // Resolve the tree from the immutable status OID, even if HEAD moves during rev-parse.
+    try { status = readStatus(repo); } catch { /* Keep the ordinary checkout and snapshot diagnostics. */ }
+  }
+  const checkout = probeCheckoutMetadata(repo, status?.head);
+  if (checkout) return checkout.tree ? { ...checkout, status } : checkout;
   // An ambiguous HEAD omits the symbolic ref. Unusual roots and repository errors
   // also need the individual commands' path handling and diagnostics.
   const root = repoRoot(repo);
