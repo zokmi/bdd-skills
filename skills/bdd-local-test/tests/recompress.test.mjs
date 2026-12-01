@@ -146,7 +146,7 @@ test('verification without source images rejects corrupt payloads and mismatched
       await writeFile(f.index, events);
     }
     const index = await readFile(f.index);
-    await assert.rejects(f.run(), failure === 'CRC32' ? /CRC32/ : /內容不符.*copy.webp/);
+    await assert.rejects(recompressCommand(['--archive', f.archive]), failure === 'CRC32' ? /CRC32/ : /內容不符.*copy.webp/);
     assert.deepEqual(await readFile(f.index), index);
     assert.deepEqual(await readFile(f.archive), expected);
   }
@@ -171,7 +171,7 @@ test('stale backups, an unavailable encoder and invalid aliases leave the archiv
   const originalIndex = await readFile(f.index);
   for (const [suffix, message] of [['.bak', /備份/], ['.recompress.zip', /暫存檔/]]) {
     await writeFile(f.archive + suffix, 'preserve');
-    await assert.rejects(f.run(), message);
+    await assert.rejects(recompressCommand(['--archive', f.archive]), message);
     assert.equal(await readFile(f.archive + suffix, 'utf8'), 'preserve');
     await rm(f.archive + suffix);
   }
@@ -184,7 +184,7 @@ test('stale backups, an unavailable encoder and invalid aliases leave the archiv
     const bad = await fixture(t, [{ name: '歷史/source.bmp', data },
       { name: '歷史/bdd-manifest.json', data: Buffer.from(JSON.stringify(manifest)) }]);
     const index = await readFile(bad.index);
-    await assert.rejects(bad.run(), /不安全|alias|內容不符/);
+    await assert.rejects(recompressCommand(['--archive', bad.archive]), /不安全|alias|內容不符/);
     assert.deepEqual(await readFile(bad.archive), bad.original);
     assert.deepEqual(await readFile(bad.index), index);
     assert.deepEqual((await readdir(bad.root)).sort(), ['index.jsonl', '歷史.zip']);

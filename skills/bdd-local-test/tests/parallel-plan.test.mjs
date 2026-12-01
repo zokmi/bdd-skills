@@ -513,6 +513,57 @@ test('a concurrent Git status cannot see report staging files in a linked worktr
   assert.ok(stagedNames.every(file => !fs.existsSync(file)));
 });
 
+test('batch comparison shares repeated paths and rechecks a retargeted directory link', t => {
+  const { dir, repo, file, plan: document, template } = fixture(t);
+  const group = document.groups[0];
+  document.groups = Array.from({ length: 8 }, (_, i) => ({
+    ...group, groupId: 'G' + i, scenarios: [{ ...group.scenarios[0], id: 'OR-' + (10 + i) }],
+  }));
+  writeJson(file, document);
+  const plan = loadApprovedPlan(file);
+  const groups = plan.groups;
+  const records = groups.map(({ groupId, scenarios }) => ({
+    ...template, groupId, scenarios, target: { ...template.target }, approvedPlan: plan.reference,
+  }));
+  const realpath = fs.realpathSync.native;
+  let lookups = 0;
+  const measured = t.mock.method(fs.realpathSync, 'native', value => {
+    lookups++;
+    return realpath(value);
+  });
+  assert.deepEqual(compareApprovedPlan(plan, records), []);
+  assert.equal(lookups, 4, 'sample the checkout and plan once, then recheck both');
+  measured.mock.restore();
+
+  const missing = path.join(dir, 'missing');
+  groups[0].repo = records[0].target.repo = missing;
+  assert.deepEqual(compareApprovedPlan(plan, records), []);
+  records[0].target.repo = missing + '-other';
+  assert.match(compareApprovedPlan(plan, records).join('\n'), /repo mismatch: G0/);
+
+  const alias = path.join(dir, 'checkout-alias');
+  const other = path.join(dir, 'other-checkout');
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  fs.mkdirSync(other);
+  fs.symlinkSync(repo, alias, linkType);
+  for (const record of records) record.target.repo = alias;
+  groups[0].repo = repo;
+  groups.at(-1).repo = records.at(-1).target.repo = other;
+  let moved = false;
+  t.mock.method(fs.realpathSync, 'native', value => {
+    if (value === other && !moved) {
+      moved = true;
+      fs.unlinkSync(alias);
+      fs.symlinkSync(other, alias, linkType);
+    }
+    return realpath(value);
+  });
+  const issues = compareApprovedPlan(plan, records);
+  assert.ok(moved);
+  assert.ok(issues.some(issue => issue.includes(alias)), issues.join('\n'));
+  assert.match(compareApprovedPlan(plan, records).join('\n'), /repo mismatch: G0/);
+});
+
 test('bound assignments reject drift in scope, owner, assertions and the reviewed plan bytes', t => {
   const { dir, file, plan, template } = fixture(t);
   const approved = loadApprovedPlan(file);

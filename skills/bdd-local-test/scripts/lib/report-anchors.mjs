@@ -99,6 +99,7 @@ function attachmentCollector() {
     if (name && (image || evidenceFile || /^(?:\.\/)*evidence\//i.test(name))) attachments.add(path.posix.normalize(name));
   }
   function scan(markup) {
+    if (!markup.includes('[') && !markup.includes('<')) return true;
     const def = /^ {0,3}\[([^\]]+)\]:\s*(?:<([^>]+)>|(\S+))/.exec(markup);
     if (def) {
       const key = labelKey(def[1]);

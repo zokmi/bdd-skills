@@ -56,16 +56,16 @@ async function allSessions(tasks) {
     await allSessions(connected.map(async client => {
       const { service } = client;
       const navigation = await client.run('goto', uiOrigin + '/');
-      await client.run('run-code', `async page => {
+      const evidence = await client.run('run-code', `async page => {
         await page.getByText('"port":${apiPort}', { exact: false }).waitFor();
-      }`);
-      const evidence = await client.run('eval', `async () => {
-        const api = await fetch('${apiOrigin}/api/recheck').then(r=>r.json());
-        if (window.identity.ui !== ${JSON.stringify(service.id)} || api.id !== ${JSON.stringify(service.id)}) throw new Error('cross-routed identity');
-        if (api.port !== ${apiPort} || api.ip !== ${JSON.stringify(service.ip)}) throw new Error('API IP/port changed');
-        localStorage.setItem('instance', ${JSON.stringify(service.id)});
-        document.cookie='instance=${service.id}; SameSite=Lax';
-        return {url: location.href, identity: window.identity, api, userAgent: navigator.userAgent};
+        return page.evaluate(async () => {
+          const api = await fetch('${apiOrigin}/api/recheck').then(r => r.json());
+          if (window.identity.ui !== ${JSON.stringify(service.id)} || api.id !== ${JSON.stringify(service.id)}) throw new Error('cross-routed identity');
+          if (api.port !== ${apiPort} || api.ip !== ${JSON.stringify(service.ip)}) throw new Error('API IP/port changed');
+          localStorage.setItem('instance', ${JSON.stringify(service.id)});
+          document.cookie = 'instance=${service.id}; SameSite=Lax';
+          return { url: location.href, identity: window.identity, api, userAgent: navigator.userAgent };
+        });
       }`);
       fs.writeFileSync(path.join(manifest.outputDir, service.id, 'navigation.json'), JSON.stringify(navigation, null, 2));
       fs.writeFileSync(path.join(manifest.outputDir, service.id, 'browser-evidence.json'), JSON.stringify(evidence, null, 2));

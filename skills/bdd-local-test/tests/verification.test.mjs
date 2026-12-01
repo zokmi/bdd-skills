@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import childProcess, { execFile, execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { syncBuiltinESMExports } from 'node:module';
 import { promisify } from 'node:util';
 import fs from 'node:fs';
@@ -316,7 +317,7 @@ test('records concurrent rounds without losing BOM-prefixed legacy data or top-l
   assert.deepEqual(fs.readdirSync(output), ['verification.json']);
 });
 
-test('brief checks retain the recorded outcome and return full diagnostics when verification must rerun', t => {
+test('brief checks retain the recorded outcome and return full diagnostics when verification must rerun', async t => {
   const { repo, git, base, output, run } = fixture(t);
   const verificationPath = path.join(output, 'verification.json');
   const check = (code, ...flags) => run(code, '--check', ...flags);
@@ -324,6 +325,8 @@ test('brief checks retain the recorded outcome and return full diagnostics when 
   assert.equal(absent.verdict, 'no-record');
   assert.ok(absent.reasons[0].includes(verificationPath));
   assert.deepEqual(check(2, '--brief-rerun'), absent);
+  assert.deepEqual(check(2, '--compact-rerun'), absent);
+  await assert.rejects(verificationCommand(['--dir', output, '--record', '--compact-rerun']), /--compact-rerun.*--check/);
   assert.equal(run(2, '--record', '--brief-rerun'), '');
   const source = path.join(repo, 'amount');
   fs.writeFileSync(source, 'first');
@@ -341,6 +344,7 @@ test('brief checks retain the recorded outcome and return full diagnostics when 
     const brief = { verdict, recorded: full.recorded, current: full.current, sameCommitCount: 2 };
     assert.deepEqual(briefCheck(full, false, verificationPath, 0), brief);
     assert.deepEqual(briefCheck(full, true, verificationPath, 0), brief);
+    assert.deepEqual(briefCheck(full, false, verificationPath, 0, round), brief);
     if (verdict === 'current') assert.deepEqual(check(0, '--brief'), brief);
   }
   fs.appendFileSync(source, 'edited');
@@ -372,9 +376,27 @@ test('brief checks retain the recorded outcome and return full diagnostics when 
   const restored = saved.commits.map(({ sha, subject }) => ({ source: sha, target: sha, subject, status: 'same' }));
   for (const { index, ...mapping } of compact.commitExceptions) restored[index] = mapping;
   assert.deepEqual(restored, all);
-  fs.writeFileSync(verificationPath, JSON.stringify({ rounds: [{ ...round, commits: exceptions }] }));
+  const { commitMatches, roundSha256, ...compactDiagnostics } = check(1, '--compact-rerun', '--brief-rerun', '--brief');
+  assert.deepEqual(compactDiagnostics, { ...details, verificationPath, roundIndex: 1 });
+  assert.deepEqual(commitMatches, { missing: [4], patch: [[1, all[1].target]], subject: [[3, all[3].target]] });
+  const digest = round => createHash('sha256').update(JSON.stringify(round)).digest('hex');
+  assert.equal(roundSha256, digest(saved));
+  assert.notEqual(roundSha256, digest({ ...saved, commits: [...saved.commits].reverse() }));
+  const rebuilt = saved.commits.map(({ sha, subject }) => ({ source: sha, target: sha, status: 'same', subject }));
+  for (const index of commitMatches.missing) Object.assign(rebuilt[index], { status: 'missing', target: null });
+  for (const status of ['patch', 'subject']) {
+    for (const [index, target] of commitMatches[status]) Object.assign(rebuilt[index], { status, target });
+  }
+  assert.deepEqual(rebuilt, all);
+  const exceptionsRound = { ...round, commits: exceptions };
+  fs.writeFileSync(verificationPath, JSON.stringify({ rounds: [exceptionsRound] }));
   const exceptionsOnly = check(1);
   assert.deepEqual(briefCheck(structuredClone(exceptionsOnly), true, verificationPath, 0), exceptionsOnly);
+  const indexed = briefCheck(exceptionsOnly, false, verificationPath, 0, exceptionsRound);
+  assert.deepEqual(indexed.commitMatches, {
+    missing: [2], patch: [[0, all[1].target]], subject: [[1, all[3].target]],
+  });
+  assert.equal(indexed.roundSha256, digest(exceptionsRound));
 });
 
 test('records scoped scenario IDs and tracks dirty, new and changed features from any repository directory', t => {

@@ -28,9 +28,9 @@ export function approvedRepoKey(repo) {
   return fs.existsSync(repo) ? fs.realpathSync.native(repo) : path.resolve(repo);
 }
 
-export function matchesPlanReference(plan, actual) {
+export function matchesPlanReference(plan, actual, resolveKey = approvedRepoKey) {
   return actual.approvedPlan?.sha256 === plan.reference.sha256 &&
-    approvedRepoKey(actual.approvedPlan.path) === approvedRepoKey(plan.reference.path);
+    resolveKey(actual.approvedPlan.path) === resolveKey(plan.reference.path);
 }
 
 export function matchesApprovedTarget(revision, target) {
@@ -102,12 +102,12 @@ export function loadApprovedPlan(file) {
   return { ...plan, batchEvidence, reference: { path: path.resolve(file), sha256: createHash('sha256').update(bytes).digest('hex') } };
 }
 
-function compareGroup(plan, group, actual, issues) {
+function compareGroup(plan, group, actual, issues, resolveKey = approvedRepoKey) {
   if (actual.runId !== plan.runId) issues.push('Approved runId mismatch: ' + group.groupId);
-  if (approvedRepoKey(actual.target.repo) !== approvedRepoKey(group.repo)) {
+  if (resolveKey(actual.target.repo) !== resolveKey(group.repo)) {
     issues.push('Approved repo mismatch: ' + group.groupId);
   }
-  if (!matchesPlanReference(plan, actual)) issues.push('Approved plan reference mismatch: ' + group.groupId);
+  if (!matchesPlanReference(plan, actual, resolveKey)) issues.push('Approved plan reference mismatch: ' + group.groupId);
   if (!matchesApprovedTarget(group.revision, actual.target)) {
     issues.push('Assignment HEAD or dirty state differs from the approved revision for group ' + group.groupId);
   }
@@ -130,14 +130,24 @@ function compareGroup(plan, group, actual, issues) {
 
 export function compareApprovedPlan(plan, assignments) {
   const issues = [];
+  const resolvedPaths = new Map();
+  function cachedPath(value) {
+    if (!resolvedPaths.has(value)) resolvedPaths.set(value, approvedRepoKey(value));
+    return resolvedPaths.get(value);
+  }
+  const resolveKey = assignments.length > 1 ? cachedPath : approvedRepoKey;
   const remaining = new Map(plan.groups.map(group => [group.groupId, group]));
   for (const actual of assignments) {
     const group = remaining.get(actual.groupId);
-    if (group) compareGroup(plan, group, actual, issues);
+    if (group) compareGroup(plan, group, actual, issues, resolveKey);
     else issues.push('Unexpected or duplicate assignment group: ' + actual.groupId);
     remaining.delete(actual.groupId);
   }
   for (const groupId of remaining.keys()) issues.push('Missing approved group: ' + groupId);
+  // A junction can move while other groups are checked. Revisit each original spelling.
+  for (const [value, key] of resolvedPaths) {
+    if (approvedRepoKey(value) !== key) issues.push('Approved path changed during comparison: ' + value);
+  }
   return issues;
 }
 

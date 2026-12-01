@@ -639,8 +639,15 @@ test('Markdown evidence fragments must identify a report heading or explicit anc
   }
 });
 
-test('report-only evidence requires section contents and collects referenced local attachments', async () => {
+test('report-only evidence requires section contents and collects referenced local attachments', async t => {
   const { reportEvidence } = await import('../scripts/lib/report-anchors.mjs');
+  const plainLine = 'Actual response contained three rows.';
+  const matchAll = String.prototype.matchAll;
+  let attachmentScans = 0;
+  t.mock.method(String.prototype, 'matchAll', function(pattern) {
+    if (String(this) === plainLine && pattern.source.startsWith('<(a|img)')) attachmentScans++;
+    return matchAll.call(this, pattern);
+  });
   const { populated, attachments } = reportEvidence([
     '# Run', '## Empty', '<!-- nothing yet -->', '## SS-1', '### Response',
     '```json', '{"count": 3, "example": "![x](ignore.png)"}', '```',
@@ -650,9 +657,10 @@ test('report-only evidence requires section contents and collects referenced loc
     '[screen]: <./evidence/Result page.png> "result"', '[unused]: evidence/unused.png',
     '[online](https://example.org/evidence/external.json)', '<!-- ![x](comment.png) -->',
     '[API response](trace.json)', '![截圖 [詳情]](evidence/details.png)',
-    '## Last', '| --- | :---: |', '<填寫該情境的實際操作與觀察結果。>',
+    '## Plain', plainLine, '## Last', '| --- | :---: |', '<填寫該情境的實際操作與觀察結果。>',
   ].join('\n'));
-  assert.deepEqual([...populated].sort(), ['run', 'ss-1', 'response', 'scenario-2', 'observed-count'].sort());
+  assert.deepEqual([...populated].sort(), ['run', 'ss-1', 'response', 'scenario-2', 'observed-count', 'plain'].sort());
   assert.deepEqual([...attachments].sort(), ['evidence/測試.json', 'evidence/Result page.png', 'evidence/details.png', 'output.png', 'trace.json'].sort());
+  assert.equal(attachmentScans, 0);
   assert.throws(() => reportEvidence('## IC-01\n![screen](data:image/png;base64,AA==)'), /遮罩/);
 });

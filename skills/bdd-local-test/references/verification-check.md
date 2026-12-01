@@ -15,6 +15,8 @@ node "<skill 目錄>/scripts/bdd.mjs" verification --check --brief-rerun --dir "
 
 `--brief-rerun` 與 `--brief` 可併用，在 `current`／`still-valid` 都回傳兩端版本、原輪結果與 `sameCommitCount`。遇到 `rerun` 時，`--brief-rerun` 保留全部原因與異動路徑，有同 SHA 的項目才將 `commits` 縮成 `sameCommitCount` 和 `commitExceptions`。需還原對照時，依回執[選讀該輪的 commit 清單](verification-round.md)，照原順序套用每筆例外的零起算 `index`。其餘項目沿用原 `subject`，`source` 與 `target` 均為原 `sha`，狀態為 `same`。只用 `--brief` 時，`rerun` 仍列出完整對照。
 
+大量 commit 經 cherry-pick、只對上標題或缺少對應，且接手者能讀取原輪次時，可用 `verification --check --compact-rerun --dir "<輸出資料夾>"`。它保留完整重測原因、路徑和兩端版本，以原輪次的零起算索引回傳 `commitMatches`。此選項可單獨搭配 `--check`，與 `--brief` 或 `--brief-rerun` 併用時優先採此格式。`current`／`still-valid` 的回執與 `--brief` 相同。需要逐筆對照時，保存 UTF-8 JSON 回執，依[還原精簡比對](verification-round.md#還原精簡比對)核對原輪次並展開。接手者無法讀取原件時可直接用 `--check` 取得完整對照。
+
 依 stdout 的 `verdict` 處理。exit 0 對應 `current` 或 `still-valid`，exit 1 對應 `rerun`。exit 2 時，stdout 有 `no-record` 代表缺少紀錄；若是 stderr 的 `error`，先排除命令或紀錄錯誤。需重測時直接依下表執行。
 
 | verdict | 意義 | 處理 |

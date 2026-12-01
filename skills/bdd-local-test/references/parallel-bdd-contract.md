@@ -1,6 +1,6 @@
 # 並行 BDD 結構化輸入輸出
 
-主代理用本契約準備派工、核對停止要求與採納結果。已取得本組 `assignment.json` 的實測子代理直接使用[實測組指引](parallel-worker.md)。獨立審核者取得本輪清單、版本與逐項斷言表，依本次受派的[情境審核](scenario-review.md#子代理指示範本)或[實測範圍審核](execution-workflow.md#實測範圍審核)查核。需要建立或核對 JSON 格式時再讀[契約範例](parallel-contract-examples.md)。
+主代理用本契約準備派工、核對停止要求與採納結果。已取得本組 `assignment.json` 的實測子代理直接使用[實測組指引](parallel-worker.md)。獨立審核者取得本輪清單、版本與逐項斷言表，依本次受派的[情境審核者指引](scenario-reviewer.md)或[實測範圍審核](execution-workflow.md#實測範圍審核)查核。需要建立或核對 JSON 格式時再讀[契約範例](parallel-contract-examples.md)。
 
 派工、結果及停止確認使用 v1 UTF-8 JSON，新核准清單使用 v3。空集合用 `[]`，未知或不適用的值用 `null` 並說明原因。憑證僅提供已授權的取得位置，檔案中不得包含密碼、token、完整連線字串或個資。
 
