@@ -114,6 +114,31 @@ test('brief listings round-trip root-relative and external archive paths to indi
   assert.deepEqual(await run(...list, '--entry', 'missing.zip'), empty);
 });
 
+test('issue and topic replay preserves first creation order and handles re-registered archives', async t => {
+  const { root, index, run } = await fixture(t);
+  await mkdir(root);
+  const names = ['first', 'second', 'removed', 'newer'].map(name => path.join(root, name + '.zip'));
+  const [first, second, removed, newer] = names;
+  const create = (archive, issue, topic, at) => ({ event: 'created', archive, issue, topic, at });
+  const events = [
+    create(first, '1', 'old', '1'), create(second, 42, 'UI', '2'), create(removed, '42', 'UI', '3'),
+    { event: 'status', archive: first, status: 'uploaded', attachments: ['old'] },
+    { event: 'status', archive: second, status: 'uploaded-verified', attachments: ['keep'] },
+    { ...create(first, '', 'ui', '4'), sourceDir: path.join(root, '.bdd', '42-task', 'groups', 'ui') },
+    create(removed, '42', 'api', '5'), create(newer, '43', 'ui', '6'),
+    { event: 'status', archive: second, status: 'superseded', by: newer, at: '6' },
+  ];
+  await writeFile(index, events.map(row => JSON.stringify(row)).join('\n'));
+  const full = await readArchiveStates(index);
+  const selected = await readArchiveStates(index, { issue: '42', topic: 'Ui' });
+  assert.deepEqual(selected, full.filter(s => s.issue === '42' && s.topic.toLowerCase() === 'ui'));
+  assert.deepEqual(selected.map(s => [s.archive, s.status, s.attachments]), [
+    [first, 'local-only', []], [second, 'uploaded-verified', ['keep']],
+  ]);
+  const brief = await run('--list', '--archive-root', root, '--brief', '--issue', '42', '--topic', 'Ui');
+  assert.deepEqual(brief.archives.map(s => s.archive), [first, second].map(name => path.relative(root, name)));
+});
+
 test('archive list options reject writes and surface index errors without partial output', async t => {
   const { index, root, importArgs, run } = await fixture(t);
   await assert.rejects(run(...importArgs, '--brief'), /--list/);
@@ -122,7 +147,7 @@ test('archive list options reject writes and surface index errors without partia
   await mkdir(root);
   const row = JSON.stringify({ event: 'created', archive: path.join(root, 'older.zip') });
   await writeFile(index, row + '\n{');
-  for (const args of [['--brief'], ['--entry', 'older.zip']]) {
+  for (const args of [['--brief'], ['--entry', 'older.zip'], ['--issue', 'missing']]) {
     await assert.rejects(run('--list', '--archive-root', root, ...args), error =>
       error.code === 1 && error.stdout === '' && Boolean(JSON.parse(error.stderr).error));
   }
@@ -204,12 +229,60 @@ test('a second archive can be marked while the first archive is being hashed', a
   assert.deepEqual(states.map(s => s.status), ['uploaded', 'uploaded']);
 });
 
+test('mark checks the current index contents when both lock acquisitions see identical metadata', async t => {
+  const { root, index, source } = await fixture(t);
+  await mkdir(root);
+  const sha256 = createHash('sha256').update(await readFile(source)).digest('hex');
+  const created = { event: 'created', archive: source, sha256 };
+  const initial = JSON.stringify(created) + '\n';
+  const revised = JSON.stringify({ ...created, sha256: '0'.repeat(64) }) + '\n';
+  assert.equal(Buffer.byteLength(initial), Buffer.byteLength(revised));
+  await writeFile(index, initial);
+  const lstat = fs.promises.lstat;
+  const first = await lstat(index, { bigint: true });
+  const metadata = t.mock.method(fs.promises, 'lstat', async (file, options) => {
+    const stat = await lstat(file, options);
+    if (file === index && options?.bigint) {
+      stat.mtimeNs = first.mtimeNs;
+      stat.ctimeNs = first.ctimeNs;
+    }
+    return stat;
+  });
+  const open = fs.promises.open;
+  let locks = 0;
+  const lock = t.mock.method(fs.promises, 'open', async (file, ...args) => {
+    if (file === index + '.lock' && ++locks === 2) {
+      assert.equal(fs.existsSync(file), false);
+      await writeFile(index, revised);
+    }
+    return open(file, ...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(archiveIndexCommand(['--mark', '--archive-root', root, '--archive', source,
+      '--status', 'local-only']), /SHA-256/);
+    assert.equal(locks, 2);
+    assert.equal(await readFile(index, 'utf8'), revised);
+  } finally {
+    metadata.mock.restore();
+    lock.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
 test('mark reads only registered files and replays an unchanged index once', async t => {
   const { root, source, index, importArgs, run } = await fixture(t);
   const { archive } = await run(...importArgs);
   const mark = file => archiveIndexCommand(['--mark', '--archive-root', root, '--archive', file, '--status', 'local-only']);
   const original = fs.createReadStream;
   const reads = [];
+  const parse = JSON.parse;
+  let createdEvents = 0;
+  t.mock.method(JSON, 'parse', (...args) => {
+    const value = parse(...args);
+    if (value?.event === 'created') createdEvents++;
+    return value;
+  });
   const hook = t.mock.method(fs, 'createReadStream', (file, options) => {
     reads.push(file);
     return original(file, options);
@@ -220,8 +293,10 @@ test('mark reads only registered files and replays an unchanged index once', asy
     await assert.rejects(mark(source), /索引裡沒有/);
     assert.deepEqual(reads, [index]);
     reads.length = 0;
+    createdEvents = 0;
     await mark(archive);
-    assert.deepEqual(reads, [index, archive]);
+    assert.deepEqual(reads, [index, archive, index]);
+    assert.equal(createdEvents, 1);
   } finally {
     output.mock.restore();
     hook.mock.restore();

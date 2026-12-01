@@ -92,7 +92,7 @@
    ```bash
    node "<skill 目錄>/scripts/bdd.mjs" mask-evidence --dir <輸出資料夾> --apply
    ```
-4. **檢查**：`node "<skill 目錄>/scripts/bdd.mjs" mask-evidence --dir <輸出資料夾> --status` 列出每張圖是 `masked`、`unmasked` 或 `stale`（登記後又被改）。上傳 issue 與封存前都要是全部 `masked`。
+4. 上傳 issue 或封存前執行 `node "<skill 目錄>/scripts/bdd.mjs" mask-evidence --dir <輸出資料夾> --status --brief`。`total` 是圖片總數，`masked` 是核對通過的張數。`problems` 列出未登記（`unmasked`）或登記後又變更（`stale`）的圖片，應逐一處理至清單為空。需要每張圖的狀態與遮罩方式時使用 `--status`。
 
 不要用 exempt 規避遮罩；看不出畫面有沒有個資時，當作有。
 

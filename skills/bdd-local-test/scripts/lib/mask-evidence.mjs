@@ -34,6 +34,21 @@ function state(dir, relative, record) {
   return typeof record.sha256 === 'string' && record.sha256.toUpperCase() === sha256File(evidenceFile(dir, relative)) ? 'masked' : 'stale';
 }
 
+function maskStatus(dir, brief) {
+  const ledger = readMaskLedger(dir);
+  const images = listImages(dir);
+  const files = [];
+  const problems = [];
+  for (const file of images) {
+    const record = maskRecord(ledger, file);
+    const status = state(dir, file, record);
+    if (!brief) files.push({ file, state: status, method: record?.method ?? null });
+    if (status !== 'masked') problems.push(brief ? { file, state: status } : file);
+  }
+  const counts = { dir, total: images.length, masked: images.length - problems.length };
+  return brief ? { ...counts, problems } : { ...counts, unmasked: problems, files };
+}
+
 function matches(pattern, relative) {
   return pattern.test(path.posix.basename(relative)) || pattern.test(relative);
 }
@@ -109,25 +124,20 @@ async function apply(dir, images, ledger, opts, at) {
 export async function maskCommand(args) {
   const str = { type: 'string' }, flag = { type: 'boolean' };
   const { values: opts } = parseArgs({ args, options: {
-    dir: str, status: flag, mark: flag, apply: flag, force: flag,
+    dir: str, status: flag, brief: flag, mark: flag, apply: flag, force: flag,
     pattern: { type: 'string', default: '*' }, method: str, note: { type: 'string', default: '' },
   } });
   if (!opts.dir || [opts.mark, opts.apply, opts.status].filter(Boolean).length !== 1) {
     throw new Error('請指定 --dir，並擇一指定 --status、--apply 或 --mark');
   }
+  if (opts.brief && !opts.status) throw new Error('--brief 須搭配 --status');
   const dir = path.resolve(opts.dir);
   if (!fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) throw new Error('BDD 輸出目錄不存在或是連結：' + dir);
   const method = opts.method?.toLowerCase();
   if (opts.method !== undefined && !['css', 'exempt'].includes(method)) throw new Error('--method 僅接受 css 或 exempt');
   let result;
   if (opts.status) {
-    const ledger = readMaskLedger(dir);
-    const files = listImages(dir).map(file => {
-      const record = maskRecord(ledger, file);
-      return { file, state: state(dir, file, record), method: record?.method ?? null };
-    });
-    const unmasked = files.filter(row => row.state !== 'masked').map(row => row.file);
-    result = { dir, total: files.length, masked: files.length - unmasked.length, unmasked, files };
+    result = maskStatus(dir, opts.brief);
   } else {
     if (opts.mark && !method) throw new Error('--mark 需要 --method css 或 exempt');
     if (opts.mark && method === 'exempt' && !opts.note.trim()) throw new Error('exempt 必須以 --note 寫明為何不需遮罩');

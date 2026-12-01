@@ -95,15 +95,23 @@ export function archiveIssue({ issue, sourceDir, topic }, { includeBatchDirector
   return topic?.match(/^(\d+)-/)?.[1] ?? '';
 }
 
-export async function readArchiveStates(index, { archive, includeVerifiedOriginals = false, digest } = {}) {
+export async function readArchiveStates(index, { archive, issue, topic, includeVerifiedOriginals = false, digest } = {}) {
   const states = new Map();
   const wanted = archive && archiveKey(archive);
+  const wantedIssue = issue?.toLowerCase(), wantedTopic = topic?.toLowerCase();
   for await (const event of indexEvents(index, await indexStat(index), key => states.get(key)?.issue, digest)) {
     const key = archiveKey(event.archive);
     if (wanted && wanted !== key) continue;
     if (event.event === 'created') {
+      const eventIssue = archiveIssue(event) || (event.issue ?? null);
+      if ((wantedIssue && String(eventIssue ?? '').toLowerCase() !== wantedIssue) ||
+          (wantedTopic && String(event.topic ?? '').toLowerCase() !== wantedTopic)) {
+        // Keep the original position if a later creation at this path matches the filters.
+        states.set(key, null);
+        continue;
+      }
       states.set(key, {
-        archive: event.archive, name: event.name ?? null, issue: archiveIssue(event) || (event.issue ?? null), topic: event.topic ?? null,
+        archive: event.archive, name: event.name ?? null, issue: eventIssue, topic: event.topic ?? null,
         commit: event.commit ?? null, sha256: event.sha256, bytes: event.bytes, repo: event.repo ?? null,
         createdAt: event.at, status: 'local-only', attachments: [], statusAt: event.at,
         legacy: Boolean(event.legacy), recompressed: false, issueCopySha256: null,
@@ -132,9 +140,11 @@ export async function readArchiveStates(index, { archive, includeVerifiedOrigina
       state.recompressed = true;
     }
   }
-  const result = [...states.values()];
-  if (includeVerifiedOriginals) {
-    for (const state of result) state.verifiedOriginalSha256 = Array.from(state.verifiedOriginalSha256 ?? []);
+  const result = [];
+  for (const state of states.values()) {
+    if (!state) continue;
+    if (includeVerifiedOriginals) state.verifiedOriginalSha256 = Array.from(state.verifiedOriginalSha256 ?? []);
+    result.push(state);
   }
   return result;
 }

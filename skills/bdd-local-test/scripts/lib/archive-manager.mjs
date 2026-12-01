@@ -1,4 +1,5 @@
 import { constants, createReadStream } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { access, copyFile, link, lstat, mkdir, mkdtemp, open, realpath, rename, rmdir, unlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -35,8 +36,7 @@ function briefArchive(root, { archive, issue, topic, status, exists, attachments
 async function listArchives(index, opts) {
   const root = path.dirname(index);
   const archive = opts.entry && path.resolve(root, opts.entry);
-  const matches = (value, filter) => !filter || String(value ?? '').toLowerCase() === filter.toLowerCase();
-  const archives = (await readArchiveStates(index, { archive })).filter(s => matches(s.issue, opts.issue) && matches(s.topic, opts.topic));
+  const archives = await readArchiveStates(index, { archive, issue: opts.issue, topic: opts.topic });
   for (let start = 0; start < archives.length; start += 32) {
     const batch = archives.slice(start, start + 32);
     await Promise.all(batch.map(async state => { state.exists = await exists(state.archive); }));
@@ -82,19 +82,30 @@ async function markArchive(index, opts) {
   if (status.startsWith('uploaded') && !attachments.length) throw new Error(status + ' 必須以 --attachment 指定 issue 附件 ID 或網址');
   const archive = opts.archive;
   if (!(await exists(index))) throw new Error(`索引裡沒有這個封存檔：${archive}`);
-  const registeredState = async () => {
-    const [state] = await readArchiveStates(index, { archive });
+  const registeredState = async digest => {
+    const [state] = await readArchiveStates(index, { archive, digest });
     if (!state) throw new Error(`索引裡沒有這個封存檔：${archive}`);
     return state;
   };
-  // Check membership before reading the archive. Reuse this replay only if the
-  // append-only index is still the same version after the unlocked hash.
-  const initial = await withIndexLock(index, async () => ({
-    version: await archiveStat(index), state: await registeredState(),
-  }));
+  const initial = await withIndexLock(index, async () => {
+    const digest = createHash('sha256');
+    const version = await archiveStat(index);
+    const state = await registeredState(digest);
+    return { version, state, sha256: digest.digest('hex').toUpperCase() };
+  });
   const { sha256, stat: verified } = await checkedHash(archive);
   return withIndexLock(index, async stat => {
-    const state = stat && sameVersion(initial.version, await archiveStat(index)) ? initial.state : await registeredState();
+    if (!stat) throw new Error(`索引裡沒有這個封存檔：${archive}`);
+    const version = await archiveStat(index);
+    // Equal timestamps can hide an in-place edit while the ZIP was being hashed.
+    let state;
+    if (sameVersion(initial.version, version)) {
+      const digest = await hashStream(createReadStream(index, sequentialReadOptions(stat.size)));
+      if (digest === initial.sha256) state = initial.state;
+    }
+    state ??= await registeredState();
+    const after = await archiveStat(index);
+    if (after.nlink !== 1n || !sameVersion(version, after)) throw new Error('封存索引已變動，請重試');
     assertArchiveVersion(archive, verified, await archiveStat(archive));
     if (sha256 !== String(state.sha256).toUpperCase()) throw new Error(`封存檔 SHA-256 與建立時不同（建立 ${state.sha256}、目前 ${sha256}），拒絕登記`);
     await appendIndexEvents(index, stat, [{ event: 'status', archive: state.archive, status, attachments,

@@ -61,6 +61,28 @@ test('an exemption requires a reason and applying a mask requires configured rec
   assert.equal(fs.readFileSync(file, 'utf8'), 'original');
 });
 
+test('brief masking status lists only changed and unregistered images with their original spelling', async t => {
+  const { dir, ledger, run } = fixture(t);
+  const first = 'evidence/舊圖.PNG';
+  const second = 'evidence/Z.GIF';
+  fs.writeFileSync(path.join(dir, first), 'original');
+  fs.writeFileSync(ledger, JSON.stringify({ files: {
+    [first]: { sha256: sha256File(path.join(dir, first)), method: 'css' },
+  } }));
+  assert.deepEqual(await run('--status', '--brief'), { dir, total: 1, masked: 1, problems: [] });
+
+  fs.writeFileSync(path.join(dir, first), 'modified');
+  fs.writeFileSync(path.join(dir, second), 'new');
+  assert.deepEqual(await run('--status', '--brief'), { dir, total: 2, masked: 0, problems: [
+    { file: second, state: 'unmasked' }, { file: first, state: 'stale' },
+  ] });
+  const saved = fs.readFileSync(ledger);
+  for (const args of [['--mark', '--method', 'css'], ['--apply']]) {
+    await assert.rejects(maskCommand(['--dir', dir, '--brief', ...args]), /--brief.*--status/);
+  }
+  assert.deepEqual(fs.readFileSync(ledger), saved);
+});
+
 test('a restored Windows evidence directory retains its spelling for masking and summary verification', async t => {
   const { dir, images, ledger, run } = fixture(t);
   const restored = path.join(dir, 'EVIDENCE');

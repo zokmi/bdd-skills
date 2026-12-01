@@ -13,6 +13,16 @@ async function statIfPresent(file) {
   catch (error) { if (error.code !== 'ENOENT') throw error; return null; }
 }
 
+function gitOutput(dir, args) {
+  const result = git(dir, args);
+  if (result.status === 0 && !result.error) return result.stdout;
+  const command = 'git ' + args.join(' ');
+  if (result.error) throw new Error(`${command}（${dir}）：${result.error.message}`, { cause: result.error });
+  const reason = result.signal ? 'signal ' + result.signal : 'exit ' + result.status;
+  const detail = result.stderr?.trim().slice(0, 512);
+  throw new Error(`${command}（${dir}，${reason}）${detail ? '：' + detail : ''}`);
+}
+
 export function repository(source) {
   let dir = path.resolve(source);
   while (!statSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
@@ -20,12 +30,11 @@ export function repository(source) {
     if (parent === dir) throw new Error(`找不到存在的上層目錄：${source}`);
     dir = parent;
   }
-  const top = git(dir, ['rev-parse', '--show-toplevel']);
-  if (top.status !== 0) throw new Error(`不在 git 工作區內：${source}`);
-  const list = git(dir, ['worktree', 'list', '--porcelain', '-z']);
-  const worktrees = list.stdout?.split('\0').filter(s => s.startsWith('worktree ')).map(s => path.resolve(s.slice(9)));
-  if (list.status !== 0 || !worktrees.length) throw new Error(`無法取得 worktree 清單：${source}`);
-  return { repo: path.resolve(top.stdout.trimEnd()), worktrees };
+  const top = gitOutput(dir, ['rev-parse', '--show-toplevel']);
+  const list = gitOutput(dir, ['worktree', 'list', '--porcelain', '-z']);
+  const worktrees = list.split('\0').filter(s => s.startsWith('worktree ')).map(s => path.resolve(s.slice(9)));
+  if (!worktrees.length) throw new Error(`git worktree list 沒有回傳工作樹：${dir}`);
+  return { repo: path.resolve(top.trimEnd()), worktrees };
 }
 
 export async function outsideWorktrees(target, worktrees, warnings) {

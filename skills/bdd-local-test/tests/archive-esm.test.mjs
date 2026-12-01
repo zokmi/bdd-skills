@@ -9,7 +9,7 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { addSnapshots } from '../scripts/lib/archive-pack.mjs';
+import { addSnapshots, fileEntry, sourceFiles } from '../scripts/lib/archive-pack.mjs';
 import { archiveCommand } from '../scripts/lib/archive.mjs';
 import { verifyReportEvidence } from '../scripts/lib/archive-report.mjs';
 import { repository, resolveArchiveRoot } from '../scripts/lib/archive-store.mjs';
@@ -178,20 +178,26 @@ test('dispatch text evidence binds custom report anchors and all referenced file
   const coord = path.join(f.dir, 'coordination', 'attempt-1');
   await mkdir(coord, { recursive: true });
   const persist = () => writeFile(path.join(coord, 'result.json'), JSON.stringify(result));
+  async function verifyEvidence() {
+    const files = await sourceFiles(f.dir);
+    const entries = await Promise.all(files.map(({ name, path }) => fileEntry(name, path)));
+    const { rounds } = JSON.parse(await readFile(file, 'utf8'));
+    await verifyReportEvidence(entries, { files: {} }, rounds);
+  }
   await persist();
   await writeFile(path.join(f.dir, 'REPORT.md'), '### 金額\n送出訂單後顯示 42。\n');
   assert.equal((await f.command('--destination', path.join(f.root, 'scenario.zip'))).masked, true);
   result.scenarios[0].evidence.push('evidence/lost.log');
   await persist();
-  await assert.rejects(f.command(), /lost\.log/);
+  await assert.rejects(verifyEvidence(), /lost\.log/);
   result.scenarios[0].evidence.pop();
   result.artifacts.masking = 'masking.json';
   await persist();
-  await assert.rejects(f.command(), /masking\.json/);
+  await assert.rejects(verifyEvidence(), /masking\.json/);
   result.artifacts.masking = null;
   result.verification.roundIndex = 1;
   await persist();
-  await assert.rejects(f.command(), /輪次|round/i);
+  await assert.rejects(verifyEvidence(), /輪次|round/i);
 
   history.rounds[0].engineeringChecks = ['build-matrix'];
   history.rounds[0].scenarios = [];
@@ -213,11 +219,11 @@ test('dispatch text evidence binds custom report anchors and all referenced file
   assert.equal((await f.command('--destination', path.join(f.root, 'engineering-root.zip'))).masked, true);
   assignment.engineeringChecks[0].evidence = 'evidence/build.log';
   await writeFile(assigned, JSON.stringify(assignment));
-  await assert.rejects(f.command(), /build\.log/);
+  await assert.rejects(verifyEvidence(), /build\.log/);
   assignment.engineeringChecks[0].evidence = 'REPORT.md#jobs';
   assignment.groupId = 'other-group';
   await writeFile(assigned, JSON.stringify(assignment));
-  await assert.rejects(f.command(), /identity|身分/);
+  await assert.rejects(verifyEvidence(), /identity|身分/);
   await rm(assigned);
   const next = path.join(f.dir, 'coordination', 'attempt-2');
   await mkdir(next);
@@ -225,7 +231,7 @@ test('dispatch text evidence binds custom report anchors and all referenced file
     ...result, attempt: 2, taskStatus: 'blocked', verification: null,
     blockers: [{ reason: 'No environment', scenarioIds: [], resolution: null }],
   }));
-  await assert.rejects(f.command(), /最新派工未指向最後驗證輪次/);
+  await assert.rejects(verifyEvidence(), /最新派工未指向最後驗證輪次/);
 });
 
 test('text evidence respects explicit screenshot retention and conditional or external evidence', async () => {
@@ -545,6 +551,25 @@ test('archive batches Git lookups and restores exact bytes and roles for paths s
   await save();
   await assert.rejects(f.command('--destination', path.join(f.root, 'wrong.zip')), /z-empty\.feature/);
   assert.equal((await readdir(f.root)).includes('wrong.zip'), false);
+});
+
+test('archive reports Git exit diagnostics separately from a missing Git executable', async t => {
+  const { base, repo } = await fixture(t);
+  const env = { ...process.env, LC_ALL: 'C', GIT_CEILING_DIRECTORIES: path.dirname(base) };
+  async function diagnostic(dir, environment, expected) {
+    await assert.rejects(exec(process.execPath, [cli, 'archive', '--dir', dir], { cwd: base, env: environment }), error => {
+      assert.equal(error.code, 1);
+      assert.equal(error.stdout, '');
+      const message = JSON.parse(error.stderr).error;
+      assert.ok(message.includes(dir));
+      assert.match(message, /git rev-parse/);
+      assert.match(message, expected);
+      return true;
+    });
+  }
+  await diagnostic(base, env, /128[\s\S]*not a git repository/i);
+  const withoutGit = Object.fromEntries(Object.entries(env).filter(([key]) => key.toLowerCase() !== 'path'));
+  await diagnostic(repo, { ...withoutGit, PATH: base }, /ENOENT/);
 });
 
 test('archive flattens evidence.zip without replacing loose files that have different content', async t => {
