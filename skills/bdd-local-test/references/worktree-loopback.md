@@ -51,7 +51,7 @@ playwright-cli -s="<isolationId>" snapshot
 
 並行 UI 組各自使用具名 session，先驗證彼此的登入與儲存狀態獨立。若多組共用本輪同一個已確認版本的服務與埠對應，可複製本輪 CLI 設定、保留 resolver，將各組 `outputDir` 設為各自暫存目錄的絕對路徑。各組以不同的 `-s=<組別唯一名稱>` 執行 `open --config="<該組設定檔>"`，並為每個實際操作的 session 分別完成下方探測。共用 session 時依序操作；切換 worktree 或重啟瀏覽器後，重新以該 worktree 的設定開啟並探測。
 
-符合[服務停止條件](closeout.md#服務停止)時，由管理者以 `playwright-cli -s=<名稱> close` 關閉本輪具名 session，確認關閉後再停止本輪自有服務。臨時設定在使用程序退出後清理，保留共用分配鎖檔。
+符合[服務停止條件](service-stop.md)時，由管理者以 `playwright-cli -s=<名稱> close` 關閉本輪具名 session，確認關閉後再停止本輪自有服務。臨時設定在使用程序退出後清理，保留共用分配鎖檔。
 
 ### 手動驗證 CLI session 的 localhost 路由
 

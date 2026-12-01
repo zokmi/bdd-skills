@@ -85,7 +85,7 @@ test('a checkout change between the first status and metadata cannot pair the ne
   syncBuiltinESMExports();
   try {
     process.chdir(repo);
-    assert.equal(await verificationCommand(['--record', '--base', 'HEAD', '--dir', output]), 0);
+    assert.equal(await verificationCommand(['--record', '--capture-revision', '--base', 'HEAD', '--dir', output]), 0);
   } finally {
     process.chdir(cwd);
     hook.mock.restore();
@@ -94,9 +94,38 @@ test('a checkout change between the first status and metadata cannot pair the ne
   assert.equal(switched, true);
   const [round] = JSON.parse(fs.readFileSync(path.join(output, 'verification.json'))).rounds;
   assert.equal(round.head, next);
+  assert.deepEqual(round.revision, { head: next, dirtySha256: null });
   assert.equal(round.worktreeSnapshot.head, next);
   assert.equal(round.worktreeSnapshot.tree, tree);
   assert.equal(git('rev-parse', round.worktreeSnapshot.ref), tree);
+});
+
+test('clean revision capture reuses the pinned status and independently checks for edits after the snapshot', async t => {
+  const { repo, output } = fixture(t);
+  const originalSpawn = childProcess.spawnSync;
+  const captures = [];
+  let snapshotStarted = false;
+  const hook = t.mock.method(childProcess, 'spawnSync', (program, args, options) => {
+    if (program === 'git' && args.includes('ls-files') && args.includes('-v')) snapshotStarted = true;
+    if (program === 'git' && args.includes('--show-prefix')) {
+      captures.push(snapshotStarted);
+      if (snapshotStarted) fs.appendFileSync(path.join(repo, 'readme'), 'late edit\n');
+    }
+    return originalSpawn(program, args, options);
+  });
+  const cwd = process.cwd();
+  syncBuiltinESMExports();
+  try {
+    process.chdir(repo);
+    await assert.rejects(verificationCommand(['--record', '--capture-revision', '--base', 'HEAD', '--dir', output]),
+      /受測版本在工作樹快照擷取期間變更/);
+  } finally {
+    process.chdir(cwd);
+    hook.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(captures, [true], 'only the final capture should need its own checkout lookup');
+  assert.equal(fs.existsSync(path.join(output, 'verification.json')), false);
 });
 
 test('a tracked report removed from the index after the first status cannot enter a clean snapshot', t => {

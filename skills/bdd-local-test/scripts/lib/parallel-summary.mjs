@@ -3,7 +3,7 @@ import path from 'node:path';
 import { EOL } from 'node:os';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { hasEngineeringCoverage } from './engineering-checks.mjs';
-import { commit, repoRoot } from './git-changes.mjs';
+import { commit, fullCommitId, repoRoot } from './git-changes.mjs';
 import { readGitBlobs } from './git-blobs.mjs';
 import { checkScenarioIds, declaredScenarioIds, parseFeature } from './module-index.mjs';
 import { git, repoIdentity, treeEntriesAt } from './verification-git.mjs';
@@ -35,6 +35,22 @@ function checkoutIdentity(target) {
 
 function summaryGitQueries() {
   const observations = new Map();
+  // Share one Git response for adjacent root/commit reads. Their observations
+  // stay independent when groups share just the directory or just the commit.
+  let pair;
+  function matchesCheckout(dir, repo, sha) {
+    if (path.relative(repo, dir) || !fullCommitId.test(sha)) return false;
+    if (pair?.dir === dir && pair.repo === repo && pair.sha === sha) return pair.matches;
+    let matches = false;
+    try {
+      const output = git(dir, ['rev-parse', '--revs-only', '--show-toplevel', sha + '^{commit}', '--']);
+      const parts = output.split(process.platform === 'win32' ? /\r?\n/ : '\n');
+      matches = parts.length === 3 && parts[2] === '' && parts[1] === sha &&
+        path.isAbsolute(parts[0]) && path.resolve(parts[0].trimEnd()) === repo;
+    } catch { /* Use the individual lookups for their original diagnostics. */ }
+    pair = { dir, repo, sha, matches };
+    return matches;
+  }
   function lookup(parts, read) {
     const key = JSON.stringify(parts);
     const previous = observations.get(key);
@@ -47,10 +63,11 @@ function summaryGitQueries() {
     return value;
   }
   return {
-    workDir: dir => lookup(['workDir', dir], () => repoRoot(dir)),
-    head: (repo, sha) => lookup(['commit', repo, sha], () => commit(repo, sha)),
+    workDir: (dir, repo, sha) => lookup(['workDir', dir], () => matchesCheckout(dir, repo, sha) ? repo : repoRoot(dir)),
+    head: (repo, sha, dir) => lookup(['commit', repo, sha], () => matchesCheckout(dir, repo, sha) ? sha : commit(repo, sha)),
     identity: repo => lookup(['repo identity', repo], () => repoIdentity(repo)),
     recheck() {
+      pair = undefined;
       const issues = [];
       // Bound the cost per shared query while catching a checkout moved, reconfigured
       // or removed during evidence processing. A later summary starts from scratch.
@@ -95,10 +112,10 @@ function verificationRound(root, a, r, repo, approvedRevision, queries) {
   }
   if (!repo) throw new Error('Cannot verify assignment repo identity');
   let workDir;
-  try { workDir = queries.workDir(a.target.workDir); } catch { throw new Error('Assignment workDir differs from repo'); }
+  try { workDir = queries.workDir(a.target.workDir, repo, round.head); } catch { throw new Error('Assignment workDir differs from repo'); }
   if (approvedRepoKey(repo) !== approvedRepoKey(workDir)) throw new Error('Assignment workDir differs from repo');
   let head;
-  try { head = queries.head(repo, round.head); } catch { throw new Error('Recorded HEAD is not an existing full commit SHA'); }
+  try { head = queries.head(repo, round.head, a.target.workDir); } catch { throw new Error('Recorded HEAD is not an existing full commit SHA'); }
   if (head !== round.head) throw new Error('Recorded HEAD is not an existing full commit SHA');
   const identity = queries.identity(repo);
   if (identity.name !== round.repo.name || identity.url !== round.repo.url) throw new Error('Verification repo differs from assignment');

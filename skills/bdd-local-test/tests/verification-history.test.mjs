@@ -55,12 +55,10 @@ test('records stable Git patch IDs, detects cherry-picks, rewrites, missing comm
   assert.deepEqual(rec().dirtyPaths, ['資料.txt']);
   git('restore', '--', '資料.txt');
   assert.equal(run(1, '--check').verdict, 'rerun');
-  rec();
-  // Historical snapshots can contain enough deleted paths to exceed Win32 argv limits.
+  // Reuse the first clean round to exercise historical snapshots that exceed Win32 argv limits.
   const recordFile = path.join(output, 'verification.json');
-  const doc = JSON.parse(fs.readFileSync(recordFile));
-  for (let i = 0; i < 520; i++) doc.rounds.at(-1).files['removed/' + 'x'.repeat(64) + i] = null;
-  fs.writeFileSync(recordFile, JSON.stringify(doc));
+  for (let i = 0; i < 520; i++) round.files['removed/' + 'x'.repeat(64) + i] = null;
+  fs.writeFileSync(recordFile, JSON.stringify({ rounds: [round] }));
   git('switch', '-qc', 'target', base);
   fs.writeFileSync(path.join(repo, 'other'), 'unrelated\n');
   git('add', '.');

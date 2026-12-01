@@ -62,7 +62,7 @@
 
 合併收尾在執行下列封存命令前，必須先完成 [已授權的 BDD 驗收回寫](closeout.md#已授權的-bdd-驗收回寫)。主代理回讀修正註記，將各項實測值對應到本輪受測 SHA、情境與結果。核准交付的圖片逐檔核對附件識別、連結及可讀性；多項引用同一張圖時核對各項可見細節。將來源與核對結果寫入報告〈issue 交付核對〉。
 
-主代理將從 issue 回讀的實際註記和附件或替代證據交獨立子代理執行「Issue 回覆內容審核」。最終交付取得 `PASS` 後才依[服務停止](closeout.md#服務停止)與證據清理條件收尾。註記、附件、回讀或審核仍有缺漏時，保留本輪服務、`evidence/`、報告、驗證紀錄及 worktree，補正後重新回讀並送審。交付阻塞時回報待處理項目，暫停最終封存、`bdd.mjs prune --apply` 與 worktree 移除。
+主代理將從 issue 回讀的實際註記和附件或替代證據交獨立子代理執行「Issue 回覆內容審核」。最終交付取得 `PASS` 後才依[服務停止](service-stop.md)與證據清理條件收尾。註記、附件、回讀或審核仍有缺漏時，保留本輪服務、`evidence/`、報告、驗證紀錄及 worktree，補正後重新回讀並送審。交付阻塞時回報待處理項目，暫停最終封存、`bdd.mjs prune --apply` 與 worktree 移除。
 
 使用者明確只要報告／本機封存，或要求遷移舊資料時，依該限定範圍處理並記錄不適用原因；不擴張成 issue 更新或自動移除 worktree 的授權。進行中的交付不得套用舊資料遷移的 `--allow-local-only` 例外。
 
@@ -149,6 +149,8 @@ node "<skill 目錄>/scripts/bdd.mjs" archive-index --list --repo . --entry "<ar
 node "<skill 目錄>/scripts/bdd.mjs" prune --repo . --topic "5410-orders"
 node "<skill 目錄>/scripts/bdd.mjs" prune --repo . --topic "5410-orders" --apply
 ```
+
+預覽多個主題時可用 `prune --repo . --compact`。每筆保留 `topic`、`action`、`bytes`，以 `reasons[item.reasonIndex]` 讀取完整原因（索引從 0 起）。主題路徑為 `repo/.bdd/<topic>`。`coveredBy` 按原順序列出封存路徑，省略時代表空陣列。核對計畫後，`--apply --compact` 也會以相同格式回報實際清理結果。
 
 清理工具核對同一 repo、同主題且已登記為 `uploaded-verified` 的 ZIP，讀取封存中的實際內容並驗證 SHA-256。只有 `evidence/` 每個檔案與 `evidence.zip` 每個項目的內容都有對應副本，才可清理。對匯入後轉成 WebP 的原圖，還須有本工具逐像素驗證後寫入索引的來源雜湊。舊匯入缺少該紀錄時，保留無法以相同內容核對的原圖。
 

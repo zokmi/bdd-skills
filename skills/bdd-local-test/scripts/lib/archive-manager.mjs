@@ -183,6 +183,11 @@ async function importArchive(root, index, opts, repoInfo) {
   const verified = await checkedHash(source);
   const dir = await legacyDirectory(root, issue);
   if (within(await realpath(root), await realpath(source))) throw new Error('來源已在封存庫內，不需要匯入：' + source);
+  async function requireUnregistered() {
+    const [state] = await readArchiveStates(index, { archive: target });
+    if (state) throw new Error('索引已有這個封存檔：' + target);
+  }
+  if (await exists(target)) await withIndexLock(index, requireUnregistered);
   const stageDir = await mkdtemp(path.join(dir, '.bdd-import-'));
   const staged = path.join(stageDir, 'archive');
   let movedSource = false;
@@ -191,8 +196,7 @@ async function importArchive(root, index, opts, repoInfo) {
     const stagedHash = await checkedHash(staged);
     if (stagedHash.sha256 !== verified.sha256) throw new Error('複製後 SHA-256 不符，保留來源：' + source);
     await withIndexLock(index, async stat => {
-      const [state] = await readArchiveStates(index, { archive: target });
-      if (state) throw new Error('索引已有這個封存檔：' + target);
+      await requireUnregistered();
       let published;
       try {
         let linked = false;

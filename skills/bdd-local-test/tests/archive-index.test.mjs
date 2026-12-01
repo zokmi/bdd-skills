@@ -372,8 +372,22 @@ test('concurrent imports publish one event and retain the source until a request
   assert.match(attempts.find(a => a.status === 'rejected').reason.stderr, /已有/);
   assert.equal((await readFile(index, 'utf8')).trim().split('\n').length, 1);
   assert.equal(await readFile(source, 'utf8'), 'original');
+  const registeredIndex = await readFile(index);
+  const stage = t.mock.method(fs.promises, 'mkdtemp', () => assert.fail('duplicate import allocated staging'));
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(archiveIndexCommand(['--import', '--archive-root', root, '--issue', '42',
+      '--topic', '42-test', '--archive', source, '--move']), /索引已有這個封存檔/);
+  } finally {
+    stage.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(await readFile(index), registeredIndex);
+  assert.equal(await readFile(source, 'utf8'), 'original');
   const next = path.join(path.dirname(source), '另一份.zip');
   await writeFile(next, 'another');
+  // An identical destination that predates the index can still be adopted.
+  await writeFile(path.join(root, '42', 'legacy', path.basename(next)), 'another');
   const moved = await run('--import', '--archive-root', root, '--issue', '42', '--topic', '42-test', '--archive', next, '--move');
   assert.equal(moved.movedSource, true);
   assert.equal(await readFile(moved.archive, 'utf8'), 'another');

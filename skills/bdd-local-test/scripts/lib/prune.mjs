@@ -366,10 +366,21 @@ async function applyBatch(pending, context) {
   pending.length = 0;
 }
 
+function compactSummary(summary) {
+  const reasonIndexes = new Map();
+  const items = summary.items.map(({ topic, action, bytes, reason, coveredBy }) => {
+    if (!reasonIndexes.has(reason)) reasonIndexes.set(reason, reasonIndexes.size);
+    const item = { topic, action, bytes, reasonIndex: reasonIndexes.get(reason) };
+    if (coveredBy.length) item.coveredBy = coveredBy;
+    return item;
+  });
+  return { ...summary, reasons: [...reasonIndexes.keys()], items };
+}
+
 export async function pruneCommand(args) {
   const { values } = parseArgs({ args, options: {
     repo: { type: 'string' }, 'archive-root': { type: 'string' }, apply: { type: 'boolean' }, 'allow-local-only': { type: 'boolean' },
-    topic: { type: 'string', multiple: true },
+    topic: { type: 'string', multiple: true }, compact: { type: 'boolean' },
   } });
   if (!values.repo) throw new Error('請以 --repo 指定工作區');
   if (values.topic?.length > 1) throw new Error('--topic 只能指定一個主題目錄');
@@ -424,6 +435,6 @@ export async function pruneCommand(args) {
     await applyBatch(pending, context);
     for (const item of summary.items) if (item.action !== 'keep') summary.prunableBytes += item.bytes;
   }
-  console.log(JSON.stringify(summary));
+  console.log(JSON.stringify(values.compact ? compactSummary(summary) : summary));
   return 0;
 }

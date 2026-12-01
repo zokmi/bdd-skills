@@ -172,8 +172,13 @@ async function record(file, opts) {
   const head = resolveCommit(opts.head || 'HEAD');
   const sources = opts['engineering-assignment']
     ? assignedSources(opts['engineering-assignment'], opts['engineering-check'], root, currentHead, head) : [];
-  const revision = opts['capture-revision'] ? captureApprovedRevision(root) : null;
-  if (revision && revision.head !== head) throw new Error('記錄受測快照時，指定的 HEAD 須與實際 checkout 相同');
+  let revision;
+  if (opts['capture-revision']) {
+    // A clean status pinned to this HEAD already describes the initial revision.
+    revision = checkout.status?.head === head && checkout.status.entries.length === 0
+      ? { head, dirtySha256: null } : captureApprovedRevision(root);
+    if (revision.head !== head) throw new Error('記錄受測快照時，指定的 HEAD 須與實際 checkout 相同');
+  }
   const base = opts.base ? resolveCommit(opts.base) : null;
   const refs = (opts.commits || []).flatMap(s => s.split(/[,\s]+/)).filter(Boolean);
   const changes = testedChanges(root, refs, base, head, { resolved: true });

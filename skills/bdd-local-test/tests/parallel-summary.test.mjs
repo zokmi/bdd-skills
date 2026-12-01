@@ -259,19 +259,46 @@ test('shared checkout queries stay bounded and a concurrent remote change preven
   });
   const destination = path.join(temp, 'summary');
   const trace = path.join(temp, 'trace.ndjson');
-  const run = spawnSync(process.execPath, [cli, 'parallel-summary', '--output-dir', destination,
-      ...files.flatMap(file => ['--assignment', file])], { encoding: 'utf8', env: {
-      ...process.env, GIT_TRACE2_EVENT: trace, GIT_CONFIG_GLOBAL: path.join(temp, 'empty.gitconfig'), GIT_CONFIG_NOSYSTEM: '1',
-    } });
-  assert.equal(run.status, 0, run.stderr || run.stdout);
-  assert.equal(JSON.parse(run.stdout).counts.passed, files.length);
-  const commands = fs.readFileSync(trace, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line))
-    .filter(event => event.event === 'start').map(event => event.argv);
+  function tracedSummary(assignments, code, output) {
+    fs.writeFileSync(trace, '');
+    const run = spawnSync(process.execPath, [cli, 'parallel-summary', '--output-dir', output,
+      ...assignments.flatMap(file => ['--assignment', file])], { encoding: 'utf8', env: {
+        ...process.env, GIT_TRACE2_EVENT: trace, GIT_CONFIG_GLOBAL: path.join(temp, 'empty.gitconfig'), GIT_CONFIG_NOSYSTEM: '1',
+      } });
+    assert.equal(run.status, code, run.stderr || run.stdout);
+    assert.equal(JSON.parse(run.stdout).counts.passed, assignments.length);
+    return fs.readFileSync(trace, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line))
+      .filter(event => event.event === 'start').map(event => event.argv);
+  }
+  const commands = tracedSummary(files, 0, destination);
   const calls = arg => commands.filter(argv => argv.includes(arg)).length;
-  assert.ok(calls(head + '^{commit}') <= 2, 'expected bounded commit resolution');
+  const commitReads = commands.filter(argv => argv.includes(head + '^{commit}'));
+  assert.equal(commitReads.length, 2, 'resolve the shared commit once per pass');
+  assert.ok(commitReads.every(argv => argv.includes('--show-toplevel')), 'resolve checkout and commit together');
   assert.equal(calls('--show-scope'), 2, 'read the shared repo identity once per pass');
   assert.equal(calls('remote'), 0, 'ordinary fetch URLs need no separate remote lookup');
   assert.ok(calls('--show-toplevel') <= 3, 'expected bounded checkout discovery');
+
+  // A and B share the root across two commits; B and C share a commit across two workDirs.
+  // Both shared facts must be read again after processing the groups' evidence.
+  git('-c', 'user.name=Fixture', '-c', 'user.email=bdd@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'second');
+  const second = git('rev-parse', 'HEAD');
+  const originals = new Map();
+  for (const [i, workDir] of [[1, temp], [2, path.dirname(files[2])]]) {
+    const roundFile = path.join(path.dirname(files[i]), 'verification.json');
+    originals.set(files[i], fs.readFileSync(files[i]));
+    originals.set(roundFile, fs.readFileSync(roundFile));
+    const assigned = JSON.parse(originals.get(files[i])), recorded = JSON.parse(originals.get(roundFile));
+    Object.assign(assigned.target, { head: second, workDir });
+    recorded.rounds[0].head = second;
+    write(files[i], assigned);
+    write(roundFile, recorded);
+  }
+  const mixedTrace = tracedSummary(files.slice(0, 3), 1, path.join(temp, 'mixed-summary'));
+  for (const sha of [head, second]) {
+    assert.equal(mixedTrace.filter(argv => argv.includes('--show-toplevel') && argv.includes(sha + '^{commit}')).length, 2);
+  }
+  for (const [file, bytes] of originals) fs.writeFileSync(file, bytes);
 
   const independent = path.join(temp, 'independent');
   fs.mkdirSync(independent);

@@ -164,8 +164,21 @@ test('an exact prune topic previews the same decision and applies only to the se
   const anotherFile = path.join(f.repo, '.bdd', 'batch-1', 'evidence', 'a.txt');
   const changedFile = path.join(f.repo, '.bdd', 'batch-2', 'evidence', 'a.txt');
   fs.writeFileSync(changedFile, 'updated after archiving');
+  const unarchived = path.join(f.repo, '.bdd', '待封存', 'evidence');
+  fs.mkdirSync(unarchived, { recursive: true });
+  fs.writeFileSync(path.join(unarchived, 'a.txt'), payload);
   const full = await f.command();
   assert.equal(full.items.find(item => item.topic === 'batch-1').action, 'prune');
+  const { reasons, items, ...header } = await f.command('--compact');
+  assert.deepEqual(reasons, [...new Set(full.items.map(item => item.reason))]);
+  assert.ok(reasons.length > 1 && reasons.length < items.length);
+  const restored = items.map(({ topic, action, bytes, reasonIndex, coveredBy, ...extra }) => {
+    assert.deepEqual(extra, {});
+    assert.ok(Number.isInteger(reasonIndex));
+    assert.ok(coveredBy === undefined || coveredBy.length > 0);
+    return { topic, path: path.join(header.repo, '.bdd', topic), action, bytes, reason: reasons[reasonIndex], coveredBy: coveredBy ?? [] };
+  });
+  assert.deepEqual({ ...header, items: restored }, full);
   const reads = t.mock.method(fs, 'createReadStream');
   let scoped;
   t.mock.method(console, 'log', text => { scoped = JSON.parse(text); });
@@ -179,14 +192,17 @@ test('an exact prune topic previews the same decision and applies only to the se
   const opened = reads.mock.calls.map(call => call.arguments[0]);
   assert.ok(!opened.includes(anotherFile) && !opened.includes(path.join(f.root, 'batch-1.zip')),
     'a scoped preview must not hash an unrelated topic or its archive');
-  const applied = await f.command('--topic', topic, '--apply');
+  const applied = await f.command('--topic', topic, '--apply', '--compact');
   assert.deepEqual(applied.items.map(item => [item.topic, item.action]), [[topic, 'pruned']]);
+  assert.equal(applied.applied, true);
+  assert.equal(applied.reasons[applied.items[0].reasonIndex], full.items.find(item => item.topic === topic).reason);
   assert.equal(applied.prunableBytes, payload.length);
   assert.deepEqual(fs.readdirSync(f.output), ['REPORT.md']);
   assert.deepEqual(fs.readFileSync(anotherFile), payload);
   assert.equal(fs.readFileSync(changedFile, 'utf8'), 'updated after archiving');
-  const clean = await f.command('--topic', topic);
+  const clean = await f.command('--topic', topic, '--compact');
   assert.deepEqual(clean.items, []);
+  assert.deepEqual(clean.reasons, []);
   assert.equal(clean.prunableBytes, 0);
 });
 
@@ -262,15 +278,17 @@ test('invalid prune topics fail without cleaning an eligible topic', async t => 
   const bdd = path.dirname(f.output);
   fs.mkdirSync(path.join(bdd, 'modules'));
   fs.writeFileSync(path.join(bdd, 'config.json'), '{}');
-  const rejects = (...flags) => assert.rejects(f.command(...flags, '--apply'), error =>
-    error.code > 0 && error.stdout === '' && Boolean(JSON.parse(error.stderr).error), JSON.stringify(flags));
-  for (const name of ['', '.', '..', 'missing', 'modules', 'config.json', '123-*', '../.bdd/' + topic, f.output]) {
-    await rejects('--topic', name);
+  const rejectsCli = (message, ...flags) => assert.rejects(f.command(...flags, '--apply'), error =>
+    error.code === 1 && error.stdout === '' && message.test(JSON.parse(error.stderr).error), JSON.stringify(flags));
+  const missing = /找不到 --topic 指定的 \.bdd 主題目錄/;
+  await rejectsCli(missing, '--topic', 'missing');
+  await rejectsCli(/--topic 只能指定一個主題目錄/, '--topic', 'missing', '--topic', topic);
+  for (const name of ['', '.', '..', 'modules', 'config.json', '123-*', '../.bdd/' + topic, f.output]) {
+    await assert.rejects(pruneCommand([...f.args, '--topic', name, '--apply']), missing, name);
   }
-  await rejects('--topic', 'missing', '--topic', topic);
   assert.deepEqual(fs.readFileSync(path.join(f.evidence, 'a.txt')), payload);
   fs.renameSync(bdd, path.join(f.repo, 'saved-bdd'));
-  await rejects('--topic', topic);
+  await assert.rejects(pruneCommand([...f.args, '--topic', topic, '--apply']), /找不到 \.bdd 目錄/);
 });
 
 function mockIndexStat(t, index, change) {
