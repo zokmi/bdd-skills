@@ -55,7 +55,7 @@ export function git(repo, args) {
   return spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', windowsHide: true });
 }
 
-export async function addSnapshots(entries, repo, commit, scenarios, staging) {
+export async function addSnapshots(entries, repo, commit, scenarios, staging, options) {
   if (!scenarios.length) return;
   const existing = new Map(entries.map(entry => [entry.name.toLowerCase(), entry]));
   const names = new Set(existing.keys());
@@ -69,7 +69,7 @@ export async function addSnapshots(entries, repo, commit, scenarios, staging) {
     if (names.size > entryLimit) throw new Error('封存超出還原項目數上限：' + entryLimit);
     return { name, scenarioPath, blob, extra: { scenarioPath: scenario.path, blob, role: role ?? null } };
   });
-  const staged = await stageSnapshots(repo, commit, snapshots, staging);
+  const staged = await stageSnapshots(repo, commit, snapshots, staging, options);
   for (const { name, blob, extra } of snapshots) {
     const snapshot = { ...staged.get(blob), name, extra };
     const prior = existing.get(name.toLowerCase());

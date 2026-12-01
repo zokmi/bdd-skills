@@ -37,7 +37,7 @@
 
 `@UI` 的前置套件為 Node.js 20 以上與 Microsoft 的 `@playwright/cli`。以 `npm install -g @playwright/cli@0.1.25` 安裝，再用 `playwright-cli --help` 確認命令可用。若 `open` 回報缺少瀏覽器，依錯誤訊息以 `playwright-cli install-browser <瀏覽器>` 安裝本輪設定使用的瀏覽器，再重試。[官方安裝與命令說明](https://github.com/microsoft/playwright-cli)
 
-**本輪需要 UI 時**，依 [worktree 隔離](worktree-loopback.md) 執行 `node bdd.mjs prepare-worktree-cli --ports <原埠清單> --output-dir .bdd/.playwright-cli/<本輪-組別>`，保存回傳的 `portMappings` 與 `effectivePorts`。一般單專案主 checkout 沿用專案的 localhost 流程。在本輪暫存目錄建立 CLI 設定 JSON，將 `outputDir` 設為該組暫存目錄的絕對路徑，從受測 checkout 執行 `playwright-cli -s=<名稱> open --config="<設定檔>"`。CLI 會自動保存可能含帳號或畫面內容的 snapshot 與日誌；各組使用 `.bdd/.playwright-cli/<本輪-組別>/` 或私有暫存目錄，與報告、`evidence/` 和封存來源分開。僅保留核准的遮罩證據，測試收尾時清理本輪 CLI 暫存檔。
+**本輪需要 UI 時**，依 [worktree 隔離](worktree-loopback.md) 執行 `prepare-worktree-cli`，用 `--manifest <本輪 prepared.json> --brief` 保存完整設定，依回執的 `portMappings` 與 `effectivePorts` 啟動服務。一般單專案主 checkout 沿用專案的 localhost 流程。在本輪暫存目錄建立 CLI 設定 JSON，將 `outputDir` 設為該組暫存目錄的絕對路徑，從受測 checkout 執行 `playwright-cli -s=<名稱> open --config="<設定檔>"`。CLI 會自動保存可能含帳號或畫面內容的 snapshot 與日誌；各組使用 `.bdd/.playwright-cli/<本輪-組別>/` 或私有暫存目錄，與報告、`evidence/` 和封存來源分開。僅保留核准的遮罩證據，測試收尾時清理本輪 CLI 暫存檔。
 
 - 依本輪有效埠啟動服務。需要前端時設定 API／proxy／SSR。隔離工作區的 UI 組使用[專用 CLI 工作階段](worktree-loopback.md#啟動專用-cli-工作階段)，在路由探測通過後以同一個具名 session 導覽應用頁面。
 - Node 專案若在 `npm run build` 時報埠號占用，檢查 `package.json` 的 `prebuild`、`build`、`postbuild` 及它們啟動的子程序。純建置可並行。啟動 dev server、preview 或 SSR 的命令須使用本輪有效埠；若流程可拆開，先完成 build，再以有效埠啟動提供建置產物的服務。建置時若會連到 API 或把 API URL 寫入產物，也要在建置程序中套用本輪 API 目標。

@@ -182,6 +182,7 @@ test('gitignore batches preserve Git negations, rule details, and index ordering
     path: '.bdd/run/報告 迴歸.txt', expectedIgnored: true, rule: ['.gitignore:2:!/.bdd/run/報告 迴歸.txt\t.bdd/run/報告 迴歸.txt'],
   }]);
   const starts = fs.readFileSync(env.GIT_TRACE2_EVENT, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line))
-    .filter(event => event.event === 'start' && event.argv.includes('check-ignore') && event.argv.includes('--stdin'));
-  assert.equal(starts.length, 1);
+    .filter(event => event.event === 'start').map(event => event.argv);
+  assert.equal(starts.filter(args => args.includes('check-ignore') && args.includes('--stdin')).length, 1);
+  assert.equal(starts.filter(args => args.includes('ls-files')).length, 1);
 });

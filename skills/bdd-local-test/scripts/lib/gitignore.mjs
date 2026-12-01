@@ -69,8 +69,8 @@ function* ignoreFieldBatches(repo, files) {
   }
 }
 
-function findFailures(repo) {
-  const files = [...new Set([...probes, ...listPaths(repo, '--cached', '--others')])].sort();
+function findFailures(repo, paths = listPaths(repo, '--cached', '--others')) {
+  const files = [...new Set([...probes, ...paths])].sort();
   const failures = [];
   for (const fields of ignoreFieldBatches(repo, files)) {
     for (let i = 0; i + 3 < fields.length; i += 4) {
@@ -91,12 +91,30 @@ function findFailures(repo) {
   return failures;
 }
 
+function preflight(repo) {
+  let rows;
+  try {
+    rows = listPaths(repo, '-t', '--cached', '--others');
+  } catch (error) {
+    // Status tags can push a formerly readable inventory past Git's output buffer.
+    if (error.code !== 'ENOBUFS') throw error;
+    return { trackedOutputs: listPaths(repo).filter(file => !isSource(file)), failures: findFailures(repo) };
+  }
+  const paths = [];
+  const trackedOutputs = [];
+  for (const row of rows) {
+    const file = row.slice(2);
+    paths.push(file);
+    if (row[0] !== '?' && !isSource(file)) trackedOutputs.push(file);
+  }
+  return { trackedOutputs, failures: findFailures(repo, paths) };
+}
+
 export function ensureGitignore(repo, check) {
   const top = git(repo, ['rev-parse', '--show-toplevel'], [0, 128]);
   if (top.status !== 0) throw new Error('Repo must be a Git working tree.');
   const root = top.stdout.replace(/\r?\n$/, '');
-  const trackedOutputs = listPaths(root).filter(file => !isSource(file));
-  const failures = findFailures(root);
+  const { trackedOutputs, failures } = preflight(root);
   if (check || !failures.length) return { repo: root, updated: false, failures, trackedOutputs };
 
   const ignore = path.join(root, '.gitignore');

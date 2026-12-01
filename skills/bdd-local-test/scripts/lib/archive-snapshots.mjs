@@ -6,6 +6,9 @@ import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { byteLimit } from './archive-limits.mjs';
 
+const bufferedBlobLimit = 64 * 1024;
+const bufferedBatchLimit = 1024 * 1024;
+
 // Resolve every path at the recorded revision, even when several paths claim the same blob.
 function checkedBlobs(repo, commit, snapshots) {
   const paths = [...new Set(snapshots.map(s => s.scenarioPath))];
@@ -37,9 +40,10 @@ function checkedBlobs(repo, commit, snapshots) {
 
 // Git frames each response as a header, an exact number of binary bytes and a newline.
 // Keep one stdout chunk between responses so a large feature never has to fit in memory.
-async function stageBatch(stdout, blobs, staging) {
+async function stageBatch(stdout, blobs, staging, privateStaging) {
   const stream = stdout[Symbol.asyncIterator]();
   let pending = Buffer.alloc(0);
+  let remaining = bufferedBatchLimit;
   async function* take(size) {
     while (size) {
       if (!pending.length) {
@@ -65,26 +69,42 @@ async function stageBatch(stdout, blobs, staging) {
   const staged = new Map();
   for (const [oid, size] of blobs) {
     await expect(oid + ' blob ' + size + '\n');
-    const file = path.join(staging, 'snapshot-' + oid);
     const hash = createHash('sha256');
-    async function* payload() {
+    let source;
+    // A caller-owned staging directory must still reject occupied snapshot paths via 'wx'.
+    if (privateStaging && size <= bufferedBlobLimit && size <= remaining) {
+      // An exact-sized backing store keeps retained memory within the shared budget.
+      const data = Buffer.allocUnsafeSlow(size);
+      let offset = 0;
       for await (const bytes of take(size)) {
-        hash.update(bytes);
-        yield bytes;
+        data.set(bytes, offset);
+        offset += bytes.length;
       }
+      hash.update(data);
+      remaining -= size;
+      source = { data, mtime: new Date() };
+    } else {
+      const file = path.join(staging, 'snapshot-' + oid);
+      async function* payload() {
+        for await (const bytes of take(size)) {
+          hash.update(bytes);
+          yield bytes;
+        }
+      }
+      await writeFile(file, payload(), { flag: 'wx' });
+      source = { path: file, mtime: (await stat(file)).mtime };
     }
-    await writeFile(file, payload(), { flag: 'wx' });
     await expect('\n');
-    staged.set(oid, { path: file, size, sha256: hash.digest('hex').toUpperCase(), mtime: (await stat(file)).mtime });
+    staged.set(oid, { ...source, size, sha256: hash.digest('hex').toUpperCase() });
   }
   if (pending.length || !(await stream.next()).done) throw new Error('Git blob 批次回應超出預期');
   return staged;
 }
 
-export async function stageSnapshots(repo, commit, snapshots, staging) {
+export async function stageSnapshots(repo, commit, snapshots, staging, { privateStaging = false } = {}) {
   const blobs = checkedBlobs(repo, commit, snapshots);
   const child = spawn('git', ['-C', repo, 'cat-file', '--batch'], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
-  const tasks = [stageBatch(child.stdout, blobs, staging), once(child, 'close'),
+  const tasks = [stageBatch(child.stdout, blobs, staging, privateStaging), once(child, 'close'),
     pipeline([[...blobs.keys()].join('\n') + '\n'], child.stdin)];
   try {
     const [staged, [status]] = await Promise.all(tasks);

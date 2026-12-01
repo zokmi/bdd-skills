@@ -3,8 +3,40 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { isAncestor } from '../scripts/lib/verification-git.mjs';
+import { isAncestor, repoIdentity } from '../scripts/lib/verification-git.mjs';
 import { fixture } from './verification-fixture.mjs';
+
+test('repository identity follows Git remote selection and fetch URL semantics', t => {
+  const { git, repo } = fixture(t);
+  const check = remote => assert.deepEqual(repoIdentity(repo), {
+    name: path.basename(repo), url: remote ? git('remote', 'get-url', '--', remote) : '',
+  });
+  check();
+  git('remote', 'add', 'z-last', 'fixture:last');
+  git('remote', 'add', 'alpha', 'fixture:first');
+  // A push URL can look like a complete extra remote in the line-oriented verbose listing.
+  git('config', 'remote.alpha.pushurl', 'push (push)\norigin\tspoof (fetch)\norigin\tspoof');
+  const legacy = path.join(repo, '.git', 'remotes');
+  fs.mkdirSync(legacy, { recursive: true });
+  fs.writeFileSync(path.join(legacy, 'origin'), 'URL: legacy:origin\n');
+  check('alpha');
+
+  git('config', 'remote.origin.url', 'fixture:fetch');
+  git('config', '--add', 'remote.origin.url', 'fixture:alternate');
+  git('config', 'remote.origin.pushurl', 'fixture:push');
+  check('origin');
+  git('config', 'url.https://example.invalid/.insteadOf', 'fixture:');
+  check('origin');
+
+  // An empty URL resets earlier entries. A later URL can contain literal line breaks.
+  git('config', '--add', 'remote.origin.url', '');
+  git('config', '--add', 'remote.origin.url', 'local:line one\nline two (fetch)');
+  check('origin');
+
+  git('config', '--replace-all', 'remote.origin.url', 'local:working');
+  git('config', 'remote.origin.fetch', 'invalid refspec');
+  assert.throws(() => repoIdentity(repo), /invalid refspec/i);
+});
 
 test('records stable Git patch IDs, detects cherry-picks, rewrites, missing commits and dirty original tests', t => {
   const { git, repo, base, output, run } = fixture(t);

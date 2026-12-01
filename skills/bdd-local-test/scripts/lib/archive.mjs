@@ -88,7 +88,7 @@ export async function archiveCommand(args) {
   const location = await archiveLocation({ options, settings, worktrees, topic, commit, issue, warnings });
   const staging = await mkdtemp(path.join(os.tmpdir(), 'bdd-archive-'));
   try {
-    await addSnapshots(entries, repo, commit, scenarios, staging);
+    await addSnapshots(entries, repo, commit, scenarios, staging, { privateStaging: true });
     const { webp, rewrittenLinks } = await optimizeImages(entries, ledger, setting, staging, warnings);
     const plan = deduplicate(entries);
     const masked = unmasked.length === 0;

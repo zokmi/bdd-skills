@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
 import { changedPaths } from '../scripts/lib/git-changes.mjs';
+import { verificationCommand } from '../scripts/lib/verification.mjs';
 import { cli, fixture } from './verification-fixture.mjs';
 
 const runAsync = promisify(execFile);
@@ -517,18 +518,22 @@ test('quality-plan retains the order of distinct paths with equal collation', t 
   assert.deepEqual(changedPaths(repo, head, head), [first, second]);
 });
 
-test('verification rejects invalid result counts before appending a round', t => {
+test('verification rejects invalid result counts before appending a round', async t => {
   const { repo, output, run, args, base } = fixture(t);
   const round = run(0, '--record', '--base', base, '--passed', '+3', '--failed', '1', '--blocked', '0');
   assert.deepEqual(round.result, { passed: 3, failed: 1, blocked: 0, notRun: 0 });
   const file = path.join(output, 'verification.json');
   const saved = fs.readFileSync(file);
-  for (const [name, value] of [['passed', '-1'], ['failed', '-1'], ['blocked', '-1'], ['not-run', '-1'],
-    ['passed', '1.5'], ['failed', '9007199254740992']]) {
-    const res = spawnSync(process.execPath, args('--record', '--base', base, '--' + name + '=' + value),
-      { cwd: repo, encoding: 'utf8' });
-    assert.equal(res.status, 2, res.stdout + res.stderr);
-    assert.ok(res.stderr.includes('--' + name), res.stderr);
+  const res = spawnSync(process.execPath, args('--record', '--base', base, '--not-run=-1'), { cwd: repo, encoding: 'utf8' });
+  assert.equal(res.status, 2, res.stdout + res.stderr);
+  assert.match(res.stderr, /--not-run 必須為非負整數/);
+  assert.deepEqual(fs.readFileSync(file), saved);
+  for (const [name, value, expected] of [
+    ['passed', '-1', '非負整數'], ['failed', '-1', '非負整數'], ['blocked', '-1', '非負整數'],
+    ['passed', '1.5', '整數'], ['failed', '9007199254740992', '整數'],
+  ]) {
+    await assert.rejects(verificationCommand(['--dir', output, '--record', '--base', base, '--' + name + '=' + value]),
+      { message: '--' + name + ' 必須為' + expected });
     assert.deepEqual(fs.readFileSync(file), saved);
   }
 });

@@ -129,7 +129,7 @@ async function rewriteReferences(entries, ledger, converted, rewrittenLinks) {
     } else {
       const result = /^coordination\/attempt-[1-9]\d*\/result\.json$/i.test(entry.name);
       if (!result && !entry.name.toLowerCase().endsWith('.md')) continue;
-      const bytes = await readFile(entry.path);
+      const bytes = entry.data ?? await readFile(entry.path);
       if (hashBytes(bytes) !== entry.sha256) throw new Error(`封存時來源已變動：${entry.name}`);
       const text = decodeArchiveText(bytes);
       const revised = result ? rewriteResult(text, convertedPaths) : rewriteMarkdown(text, pairs);

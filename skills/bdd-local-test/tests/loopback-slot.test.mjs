@@ -139,6 +139,8 @@ test('worktree preparation validates files, isolates sessions and uses a bindabl
   }
   const prepare = (checkout, ports, ...rest) =>
     fixture.bdd(checkout, 'prepare-worktree-cli', '--ports', ports, '--output-dir', output, ...rest);
+  await assert.rejects(prepare(a, '4200', '--brief'), /--brief requires --manifest/);
+  assert.equal(fs.existsSync(output), false);
   const manifest = path.join(output, 'prepared.json');
   const configured = await prepare(a, '4200,5000', '--storage-state', state, '--cli-path', installed, '--manifest', manifest);
   assert.deepEqual(JSON.parse(fs.readFileSync(manifest, 'utf8')), configured);
@@ -167,13 +169,24 @@ test('worktree preparation validates files, isolates sessions and uses a bindabl
   }
   const owner = await listen('0.0.0.0', 0);
   const port = owner.address().port;
-  const fallback = await prepare(a, String(port));
-  const [mapping] = fallback.portMappings;
+  const fallbackManifest = path.join(output, 'fallback.json');
+  const receipt = await prepare(a, String(port), '--brief', '--manifest', path.relative(a, fallbackManifest),
+    '--storage-state', state, '--cli-path', installed);
+  const fallback = JSON.parse(fs.readFileSync(fallbackManifest, 'utf8'));
+  assert.deepEqual(receipt, {
+    manifest: fallbackManifest, isolationId: fallback.isolationId, configPath: fallback.configPath,
+    status: 'configuration-only', isolated: true, ip: fallback.preflight.ip, occupied: fallback.preflight.occupied,
+    portMappings: fallback.portMappings, effectivePorts: fallback.effectivePorts,
+  });
+  assert.equal(fallback.storageState, state);
+  assert.equal(fallback.cliPath, installed);
+  assert.ok(receipt.occupied.some(listener => listener.port === port && listener.pid === process.pid));
+  const [mapping] = receipt.portMappings;
   assert.equal(mapping.originalPort, port);
   assert.notEqual(mapping.effectivePort, port);
-  assert.deepEqual(fallback.effectivePorts, [mapping.effectivePort]);
+  assert.deepEqual(receipt.effectivePorts, [mapping.effectivePort]);
   assert.ok(mapping.effectivePort > 0);
-  await listen(fallback.preflight.ip, mapping.effectivePort);
+  await listen(receipt.ip, mapping.effectivePort);
   const fixed = await fixture.bdd(a, 'loopback-slot', '--ports', String(port), '--keep-original-ports');
   assert.equal(fixed.portMappings[0].effectivePort, port);
   assert.equal(owner.address().port, port);

@@ -576,6 +576,10 @@ test('archive batches Git lookups and restores exact bytes and roles for paths s
   await writeFile(occupied, 'existing file');
   await assert.rejects(addSnapshots([], f.repo, head, scenarios, staging), { code: 'EEXIST' });
   assert.equal(await readFile(occupied, 'utf8'), 'existing file');
+  const occupiedSmall = path.join(staging, 'snapshot-' + scenarios[2].blob);
+  await writeFile(occupiedSmall, 'existing small file');
+  await assert.rejects(addSnapshots([], f.repo, head, [scenarios[2]], staging), { code: 'EEXIST' });
+  assert.equal(await readFile(occupiedSmall, 'utf8'), 'existing small file');
   for (const revision of ['absent-revision', head + '\n' + head, head + '\r' + head, head + '\0' + head]) {
     await assert.rejects(addSnapshots([], f.repo, revision, scenarios, staging), /受測 commit/);
   }
@@ -583,6 +587,56 @@ test('archive batches Git lookups and restores exact bytes and roles for paths s
   await save();
   await assert.rejects(f.command('--destination', path.join(f.root, 'wrong.zip')), /z-empty\.feature/);
   assert.equal((await readdir(f.root)).includes('wrong.zip'), false);
+});
+
+test('archive writes small Git blobs directly to ZIP within a shared budget and stages only the overflow', async t => {
+  const f = await fixture(t);
+  const limit = 64 * 1024;
+  const contents = new Map([['large', Buffer.alloc(limit + 1)]]);
+  for (let i = 0; i < 16; i++) {
+    const bytes = Buffer.alloc(limit, i);
+    contents.set('small-' + i, bytes);
+    if (i === 0) contents.set('duplicate', bytes);
+  }
+  contents.set('overflow', Buffer.from('x'));
+  const scenarios = [];
+  for (const [name, bytes] of contents) {
+    const feature = '.bdd/modules/reports/' + name + '.feature';
+    await writeFile(path.join(f.repo, feature), bytes);
+    scenarios.push({ path: feature, role: 'changed' });
+  }
+  git(f.repo, 'add', '--', ...scenarios.map(s => s.path));
+  git(f.repo, '-c', 'user.name=bdd-test', '-c', 'user.email=test@example.test', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'mixed size features');
+  const [head, ...blobs] = git(f.repo, 'rev-parse', 'HEAD', ...scenarios.map(s => 'HEAD:' + s.path)).split(/\r?\n/);
+  scenarios.forEach((scenario, i) => { scenario.blob = blobs[i]; });
+  await writeFile(path.join(f.dir, 'verification.json'), JSON.stringify({ rounds: [{ head, scenarios }] }));
+
+  const staged = [];
+  const write = fs.promises.writeFile;
+  const writer = t.mock.method(fs.promises, 'writeFile', (file, ...args) => {
+    if (path.basename(file).startsWith('snapshot-')) staged.push(path.basename(file));
+    return write(file, ...args);
+  });
+  const output = t.mock.method(console, 'log', () => {});
+  syncBuiltinESMExports();
+  try {
+    await archiveCommand(['--dir', f.dir, '--archive-root', f.root]);
+  } finally {
+    writer.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(staged, ['snapshot-' + blobs[0], 'snapshot-' + blobs.at(-1)]);
+  const { archive } = JSON.parse(output.mock.calls[0].arguments[0]);
+  const { folder, manifest } = await expandArchive({ archive, to: path.join(f.base, 'restored-budget') });
+  assert.equal(manifest.aliases['features/reports/small-0.feature'], 'features/reports/duplicate.feature');
+  for (const { path: feature, blob } of scenarios) {
+    const name = feature.replace('.bdd/modules/', 'features/');
+    const bytes = contents.get(path.basename(feature, '.feature'));
+    assert.equal(manifest.files[name].blob, blob);
+    assert.equal(manifest.files[name].size, bytes.length);
+    assert.equal(manifest.files[name].sha256, createHash('sha256').update(bytes).digest('hex').toUpperCase());
+    assert.deepEqual(await readFile(path.join(folder, name)), bytes);
+  }
 });
 
 test('archive reports Git exit diagnostics separately from a missing Git executable', async t => {

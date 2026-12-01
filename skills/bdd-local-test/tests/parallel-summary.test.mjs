@@ -260,14 +260,17 @@ test('shared checkout queries stay bounded and a concurrent remote change preven
   const destination = path.join(temp, 'summary');
   const trace = path.join(temp, 'trace.ndjson');
   const run = spawnSync(process.execPath, [cli, 'parallel-summary', '--output-dir', destination,
-    ...files.flatMap(file => ['--assignment', file])], { encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: trace } });
+      ...files.flatMap(file => ['--assignment', file])], { encoding: 'utf8', env: {
+      ...process.env, GIT_TRACE2_EVENT: trace, GIT_CONFIG_GLOBAL: path.join(temp, 'empty.gitconfig'), GIT_CONFIG_NOSYSTEM: '1',
+    } });
   assert.equal(run.status, 0, run.stderr || run.stdout);
   assert.equal(JSON.parse(run.stdout).counts.passed, files.length);
   const commands = fs.readFileSync(trace, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line))
     .filter(event => event.event === 'start').map(event => event.argv);
   const calls = arg => commands.filter(argv => argv.includes(arg)).length;
   assert.ok(calls(head + '^{commit}') <= 2, 'expected bounded commit resolution');
-  assert.ok(calls('get-url') <= 2, 'expected bounded remote resolution');
+  assert.equal(calls('--show-scope'), 2, 'read the shared repo identity once per pass');
+  assert.equal(calls('remote'), 0, 'ordinary fetch URLs need no separate remote lookup');
   assert.ok(calls('--show-toplevel') <= 3, 'expected bounded checkout discovery');
 
   const independent = path.join(temp, 'independent');

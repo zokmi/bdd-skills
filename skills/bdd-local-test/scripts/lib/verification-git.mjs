@@ -40,10 +40,57 @@ export function checkoutMetadata(repo) {
   return { root, head: commit(root, 'HEAD'), branch: git(root, ['branch', '--show-current']).trim() };
 }
 
+function configuredFetchUrl(root) {
+  // Use NUL-delimited values. The human-readable remote -v format is ambiguous for multiline URLs.
+  let config;
+  try {
+    config = git(root, ['config', '--null', '--show-scope', '--get-regexp',
+      '^(core\\.repositoryformatversion|remote\\..*|url\\..*\\.(push)?insteadof)$'], [0, 1, 128, 129]);
+  } catch (error) {
+    if (error.code !== 'ENOBUFS') throw error;
+  }
+  if (!config) return null;
+  const fields = config.split('\0');
+  const remotes = new Map();
+  const prefixes = [];
+  let localRepo = false;
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const scope = fields[i], entry = fields[i + 1];
+    const newline = entry.indexOf('\n');
+    if (newline < 0) return null;
+    const key = entry.slice(0, newline), value = entry.slice(newline + 1);
+    if (key === 'core.repositoryformatversion') {
+      if (scope === 'local') localRepo = true;
+    } else if (key.startsWith('url.')) {
+      if (key.endsWith('.insteadof')) prefixes.push(value);
+    } else {
+      const remote = /^remote\.([A-Za-z0-9_-]+(?:[./][A-Za-z0-9_-]+)*)\.(url|fetch|pushurl)$/.exec(key);
+      if (!remote || (scope !== 'local' && scope !== 'worktree')) return null;
+      const [, name, option] = remote;
+      // Delegate custom refspec validation to Git, including diagnostics for a broken ref.
+      if (option === 'fetch' && (value !== '+refs/heads/*:refs/remotes/' + name + '/*' || /\.lock(?:\/|$)/.test(name))) return null;
+      if (option === 'url' && !value) return null; // An empty URL resets the fetch URL list.
+      if (!remotes.has(name)) remotes.set(name, null);
+      // Git selects the first fetch URL even when there are additional fetch or push URLs.
+      if (option === 'url' && remotes.get(name) === null) remotes.set(name, value);
+    }
+  }
+  if (!localRepo) return null;
+  if (!remotes.size) return '';
+  const name = remotes.has('origin') ? 'origin' : [...remotes.keys()].sort()[0];
+  const url = remotes.get(name);
+  if (!url) return null;
+  return prefixes.some(prefix => url.startsWith(prefix)) ? git(root, ['remote', 'get-url', '--', name]).trim() : url.trim();
+}
+
 export function repoIdentity(root) {
+  const name = path.basename(root);
+  const url = configuredFetchUrl(root);
+  if (url !== null) return { name, url };
+  // Let Git resolve nonstandard remote settings and retain its diagnostics.
   const remotes = git(root, ['remote']).trim().split(/\r?\n/).filter(Boolean);
   const remote = remotes.includes('origin') ? 'origin' : remotes[0];
-  return { name: path.basename(root), url: remote ? git(root, ['remote', 'get-url', '--', remote]).trim() : '' };
+  return { name, url: remote ? git(root, ['remote', 'get-url', '--', remote]).trim() : '' };
 }
 
 // Feed complete commit diffs directly into Git. Large binary patches never enter JS memory.
