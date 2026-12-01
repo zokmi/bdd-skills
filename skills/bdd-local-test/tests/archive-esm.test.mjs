@@ -12,7 +12,7 @@ import { promisify } from 'node:util';
 import { addSnapshots, fileEntry, sourceFiles } from '../scripts/lib/archive-pack.mjs';
 import { archiveCommand } from '../scripts/lib/archive.mjs';
 import { verifyReportEvidence } from '../scripts/lib/archive-report.mjs';
-import { repository, resolveArchiveRoot } from '../scripts/lib/archive-store.mjs';
+import { archiveLocation, repository, resolveArchiveRoot } from '../scripts/lib/archive-store.mjs';
 import { expandArchive } from '../scripts/lib/extract.mjs';
 import { openZip, writeZip } from '../scripts/lib/zip-io.mjs';
 
@@ -416,6 +416,38 @@ test('a malformed index or unfinished mask operation leaves the archive unpublis
   await writeFile(path.join(f.dir, 'masking.json.lock'), 'pending');
   await assert.rejects(f.command('--destination', archive), /稍後重試/);
   assert.deepEqual(await readdir(f.root), ['index.jsonl']);
+});
+
+test('archive locations share Git discovery while checking each destination and junction', async t => {
+  const f = await fixture(t);
+  await mkdir(f.root);
+  git(f.root, 'init', '-q', '--template=');
+  await writeFile(path.join(f.root, '.gitignore'), '*.zip\n');
+  const trace = path.join(f.base, 'locations.jsonl');
+  const previous = process.env.GIT_TRACE2_EVENT;
+  process.env.GIT_TRACE2_EVENT = trace;
+  t.after(() => {
+    if (previous === undefined) delete process.env.GIT_TRACE2_EVENT;
+    else process.env.GIT_TRACE2_EVENT = previous;
+  });
+  const check = (destination, warnings = []) => archiveLocation({
+    options: { 'archive-root': f.root, destination }, worktrees: [f.repo], topic, commit: f.head, issue: '123', warnings,
+  });
+  const calls = async () => (await readFile(trace, 'utf8')).trim().split('\n')
+    .map(s => JSON.parse(s)).filter(e => e.event === 'start').map(e => e.argv);
+  const warnings = [];
+  const { target } = await check(undefined, warnings);
+  const first = await calls();
+  assert.equal(first.filter(args => args.includes('--show-toplevel')).length, 1);
+  assert.deepEqual(first.filter(args => args.includes('check-ignore')).map(args => path.resolve(args.at(-1))), [f.root, target]);
+  assert.equal(warnings.length, 1);
+
+  await mkdir(path.join(f.base, 'separate'));
+  await check(path.join(f.base, 'separate', 'custom.zip'));
+  assert.equal((await calls()).slice(first.length).filter(args => args.includes('--show-toplevel')).length, 2);
+  const alias = path.join(f.root, 'linked');
+  await fs.promises.symlink(f.repo, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(check(path.join(alias, 'custom.zip')), /worktree/);
 });
 
 test('archive honors root precedence, rejects every worktree and preserves existing destinations', async t => {

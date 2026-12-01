@@ -1,0 +1,60 @@
+# 截圖保留與遮罩
+
+## 保留哪些截圖
+
+依核准清單保留驗證截圖，同一張圖可由多個斷言共用。只為即時判讀而擷取的截圖放在本輪暫存位置，含個資時先遮罩再查看，判讀後立即刪除。issue 驗收明確需要的遮罩截圖才上傳 Redmine，回讀附件並將連結記入報告。本機保留非圖片紀錄與其餘核准的驗證截圖。交付後依[本機截圖清理](closeout.md)處理。
+
+## 遮罩設定
+
+以下範例在受測 worktree 的 `.bdd/config.json` 指定需遮蓋的元素與座標。
+
+```json
+{
+  "mask": {
+    "required": true,
+    "selectors": [".header-avatar", ".user-name", "[data-pii]"],
+    "rects": [
+      { "name": "header-avatar", "glob": "*_SB-10_*.png", "rect": [1220, 0, 1440, 80], "color": "#FFFFFF" }
+    ]
+  }
+}
+```
+
+`selectors` 填實際需遮蓋的 CSS 選擇器。`rects` 供 Windows 補救既有圖片，座標依序為左、上、右、下，單位是像素。`required` 預設為 `true`，缺少有效登記的圖片會被拒絕封存。
+
+## 截圖時遮罩
+
+建立本輪 `evidence/`，從受測 worktree 使用實際操作畫面的具名 Playwright CLI session。隔離測試先完成[路由探測](worktree-loopback.md#啟動專用-cli-工作階段)。
+
+```sh
+node "<skill 目錄>/scripts/bdd.mjs" cli-screenshot --session "<本輪 session 名稱>" --filename ".bdd/123-結帳/evidence/R2_IC-05_結帳結果.png" --target "#checkout-result"
+```
+
+至少一個遮罩 selector 匹配可見元素才會存檔。`--target` 截取指定區塊，省略時截取 viewport，也可用 `--full-page` 截取整頁。預設使用 CSS 像素，`--scale device` 可保存裝置解析度。CLI 不在 PATH 時，用 `--cli-path "<playwright-cli.js 絕對路徑>"` 指定。證據使用新的 PNG 或 WebP 檔名，需要座標補遮罩時使用 PNG。
+
+個別頁面缺少適用的共用 selector 時，在同一 session 用 `run-code` 於截圖當下遮蓋該頁所有個資欄位。以下選擇器與輸出路徑須換成本輪實值，Windows 路徑使用 `/`。
+
+```sh
+playwright-cli -s="<本輪 session 名稱>" run-code "async page => {
+  const fields = page.locator('.account-email:visible, .contact-phone:visible');
+  if (await fields.count() === 0) throw Error('找不到可見的遮罩欄位');
+  await page.screenshot({ path: '<本輪 evidence 絕對路徑>/R2_IC-05_結帳結果.png', mask: [fields], maskColor: '#000' });
+}"
+```
+
+## 登記與核對
+
+1. 逐張確認帳號名稱、頭像、Email、電話等均已遮蓋，再登記 `--method css`。`masking.json` 記錄當下的 SHA-256，檔案變動後須重新核對。同一批圖片可共用一次登記，但須使用相同方式，且 `--pattern` 只涵蓋該批檔名，例如 `'OR-07_R2_*'`。將回傳的 `marked` 清單與本批檔名核對。
+
+   ```sh
+   node "<skill 目錄>/scripts/bdd.mjs" mask-evidence --dir <輸出資料夾> --mark --pattern 'R2_*' --method css
+   ```
+
+2. 整張畫面確認沒有個資時，可用 `playwright-cli -s=<名稱> screenshot --filename="<本輪證據絕對路徑>.png"` 另存新檔，登記時使用 `--method exempt --note '<理由>'`。同批豁免的理由須適用於每張圖片。有疑慮時按含個資處理。
+3. Windows 上若已有未遮罩的截圖，使用 `mask.rects` 塗色並自動登記。
+
+   ```sh
+   node "<skill 目錄>/scripts/bdd.mjs" mask-evidence --dir <輸出資料夾> --apply
+   ```
+
+4. 上傳 issue 或封存前，執行 `node "<skill 目錄>/scripts/bdd.mjs" mask-evidence --dir <輸出資料夾> --status --brief`。`total` 是圖片總數，`masked` 是核對通過的張數。依 `problems` 處理未登記（`unmasked`）或登記後變更（`stale`）的圖片，直至清單為空。需要每張圖的狀態與遮罩方式時使用 `--status`。

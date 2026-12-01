@@ -242,9 +242,10 @@ function groupCandidates(states, main, accepted, topics) {
   return byTopic;
 }
 
-async function readCandidates(index, main, accepted, topics, version) {
+async function readCandidates(index, main, accepted, topics, version, requestedTopic) {
   const digest = reusableIndex(version) ? createHash('sha256') : null;
-  let states = await readArchiveStates(index, { includeVerifiedOriginals: true, digest });
+  const topic = requestedTopic ?? (topics.length === 1 ? topics[0].item.topic : undefined);
+  let states = await readArchiveStates(index, { includeVerifiedOriginals: true, digest, topic });
   let byTopic;
   function candidates(topic) {
     // Defer candidate validation to the per-topic checks that report a keep decision.
@@ -407,7 +408,7 @@ export async function pruneCommand(args) {
       summary.items.push(item);
     }
     const version = applied && topics.length ? indexVersion(index) : null;
-    const initial = await readCandidates(index, worktrees[0], accepted, topics, version);
+    const initial = await readCandidates(index, worktrees[0], accepted, topics, version, topicName);
     const indexCache = initial.sha256 && indexUnchanged(index, version) ? initial : null;
     const context = { repo, worktrees, candidates: initial.candidates, index, accepted, topics, indexCache };
     const preflight = trackedPreflight(repo, topics);

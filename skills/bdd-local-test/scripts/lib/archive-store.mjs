@@ -37,14 +37,15 @@ export function repository(source) {
   return { repo: path.resolve(top.trimEnd()), worktrees };
 }
 
-export async function outsideWorktrees(target, worktrees, warnings) {
+export async function outsideWorktrees(target, worktrees, warnings, probes) {
   let ancestor = target;
   while (!(await statIfPresent(ancestor))) {
     const parent = path.dirname(ancestor);
     if (parent === ancestor) throw new Error(`找不到存在的上層目錄：${target}`);
     ancestor = parent;
   }
-  const physical = path.resolve(await realpath(ancestor), path.relative(ancestor, target));
+  const resolved = await realpath(ancestor);
+  const physical = path.resolve(resolved, path.relative(ancestor, target));
   for (const tree of worktrees) {
     const ref = await statIfPresent(tree) ? await realpath(tree) : tree;
     const testPaths = [path.relative(ref, physical), path.relative(tree, target)];
@@ -54,11 +55,21 @@ export async function outsideWorktrees(target, worktrees, warnings) {
   }
   if (!warnings) return;
   const probe = (await lstat(ancestor)).isDirectory() ? ancestor : path.dirname(ancestor);
-  const other = git(probe, ['rev-parse', '--show-toplevel']);
+  // A junction can give the same Git working directory spelling a different physical location.
+  const physicalProbe = probe === ancestor ? resolved : await realpath(probe);
+  const previous = probes?.get(probe);
+  const other = previous?.physical === physicalProbe ? previous.result : git(probe, ['rev-parse', '--show-toplevel']);
+  if (!other.error && !other.signal) probes?.set(probe, { physical: physicalProbe, result: other });
   if (other.status === 0 && git(probe, ['check-ignore', '-q', '--', physical]).status !== 0) {
     const warning = `封存位置位於另一個 git 工作區 ${other.stdout.trim()}，且未被忽略`;
     if (!warnings.includes(warning)) warnings.push(warning);
   }
+}
+
+export async function checkArchiveLocations(root, target, worktrees, warnings) {
+  const probes = new Map();
+  await outsideWorktrees(root, worktrees, warnings, probes);
+  await outsideWorktrees(target, worktrees, warnings, probes);
 }
 
 export function resolveArchiveRoot({ archiveRoot, outputDir, worktrees, settings }) {
@@ -85,8 +96,7 @@ export async function archiveLocation({ options, settings, worktrees, topic, com
     path.join(root, safePathComponent(issue || '_unnumbered'), topic + '-' + safePathComponent(commit.slice(0, 7)) + '-' + stamp + '.zip');
   const index = path.join(root, 'index.jsonl');
   if ([index, index + '.lock'].some(file => path.relative(file, target) === '')) throw new Error('封存目的地不可與索引檔相同');
-  await outsideWorktrees(root, worktrees, warnings);
-  await outsideWorktrees(target, worktrees, warnings);
+  await checkArchiveLocations(root, target, worktrees, warnings);
   if (await statIfPresent(target)) throw new Error(`封存檔已存在，請使用新檔名：${target}`);
   return { root, rootSource, target, index };
 }

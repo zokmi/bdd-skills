@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { validateEngineeringChecks } from '../scripts/lib/engineering-checks.mjs';
 import { compareApprovedPlan, loadApprovedPlan, parallelPlan } from '../scripts/lib/parallel-plan.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
@@ -71,10 +72,14 @@ test('engineering-only feedback can be reviewed and assigned with its changed pa
   plan.groups[0].engineeringChecks = assigned.engineeringChecks;
   writeJson(file, plan);
   assert.notEqual(run('--report').status, 0);
-  for (const invalid of [[], [checks[0], checks[0]], [{ ...checks[0], action: ' ' }], [{ ...checks[0], path: 'unchanged.yml' }]]) {
-    writeJson(input, invalid);
-    assert.notEqual(quality().status, 0);
-  }
+  const validate = value => validateEngineeringChecks(value, selected.paths);
+  assert.throws(() => validate([]), /fewer than 1 item/);
+  assert.throws(() => validate([checks[0], checks[0]]), /duplicate engineering check ID: build-matrix/);
+  assert.throws(() => validate([{ ...checks[0], action: ' ' }]), /\/0\/action must match pattern/);
+  writeJson(input, [{ ...checks[0], path: 'unchanged.yml' }]);
+  const unchanged = quality();
+  assert.equal(unchanged.status, 1);
+  assert.match(unchanged.stderr, /changed non-Feature path in this batch: unchanged\.yml/);
   writeJson(input, checks);
   const orderSource = 'order-list.js';
   fs.writeFileSync(path.join(repo, orderSource), 'export const showOrders = true;\n');

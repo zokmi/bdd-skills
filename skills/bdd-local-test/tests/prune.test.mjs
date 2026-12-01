@@ -212,22 +212,34 @@ test('prune groups one index replay by topic with platform casing and keeps arch
   assert.deepEqual(summary.items[0].coveredBy, matched.coveredBy);
 });
 
-test('a scoped prune and its locked replay allocate candidate lists only for requested topics', async t => {
+test('a scoped prune builds only matching archive states in preview and locked replays', async t => {
   const f = await batchFixture(t, 3);
   const events = Array.from({ length: 80 }, (_, n) => JSON.stringify({
     event: 'created', archive: path.join(f.root, 'old-' + n + '.zip'), repo: f.repo, topic: 'old-' + n,
   }));
   fs.appendFileSync(f.index, events.join('\n') + '\n');
   const set = Map.prototype.set;
-  let unrelatedLists = 0, summary;
+  let fullStates = 0, unrelatedLists = 0, summary;
   t.mock.method(Map.prototype, 'set', function (key, value) {
+    if (value?.archive && value.verifiedOriginalSha256 !== undefined) fullStates++;
     if (typeof key === 'string' && /^old-\d+$/.test(path.basename(key)) && Array.isArray(value)) unrelatedLists++;
     return set.call(this, key, value);
   });
   t.mock.method(console, 'log', value => { summary = JSON.parse(value); });
-  await pruneCommand([...f.args, '--topic', topic, '--allow-local-only', '--apply']);
+  const args = [...f.args, '--topic', topic, '--allow-local-only'];
+  await pruneCommand(args);
+  assert.equal(summary.items[0].action, 'prune');
+  assert.equal(fullStates, 1);
+  mockIndexStat(t, f.index, stat => { stat.ino = 0n; });
+  fullStates = 0;
+  await pruneCommand([...args, '--apply']);
   assert.deepEqual(summary.items.map(item => item.action), ['pruned']);
+  assert.equal(fullStates, 2, 'the preflight and fresh locked replay each expand one archive');
   assert.equal(unrelatedLists, 0);
+  fullStates = 0;
+  fs.appendFileSync(f.index, '{');
+  await assert.rejects(pruneCommand(args), SyntaxError);
+  assert.equal(fullStates, 1, 'the selected topic stays scoped even after its evidence was removed');
 });
 
 test('invalid prune topics fail without cleaning an eligible topic', async t => {

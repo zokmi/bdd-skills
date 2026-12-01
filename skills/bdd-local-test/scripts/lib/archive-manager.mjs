@@ -7,7 +7,7 @@ import { parseArgs } from 'node:util';
 import { appendIndexEvents, findArchiveIndexRoot, readArchiveStates, withIndexLock } from './archive-index.mjs';
 import { safePathComponent, sequentialReadOptions } from './archive-limits.mjs';
 import { hashStream } from './archive-pack.mjs';
-import { outsideWorktrees, repository, resolveArchiveRoot } from './archive-store.mjs';
+import { checkArchiveLocations, repository, resolveArchiveRoot } from './archive-store.mjs';
 
 async function indexRoot(opts, repoInfo) {
   if (opts['archive-root']) return opts['archive-root'];
@@ -178,10 +178,7 @@ async function importArchive(root, index, opts, repoInfo) {
   const name = safePathComponent(path.basename(source));
   const warnings = [];
   const target = path.join(root, issue, 'legacy', name);
-  if (repoInfo) {
-    await outsideWorktrees(root, repoInfo.worktrees, warnings);
-    await outsideWorktrees(target, repoInfo.worktrees, warnings);
-  }
+  if (repoInfo) await checkArchiveLocations(root, target, repoInfo.worktrees, warnings);
   if (within(root, source)) throw new Error('來源已在封存庫內，不需要匯入：' + source);
   const verified = await checkedHash(source);
   const dir = await legacyDirectory(root, issue);
