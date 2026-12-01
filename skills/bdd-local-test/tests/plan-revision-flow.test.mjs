@@ -280,21 +280,24 @@ test('plan and recording reject scenario IDs absent from the tested feature', t 
   assert.match(f.usePlan(2, '--template', f.templateFile), /SS-99/);
   save(f.assignedFile, assigned);
   assert.match(f.usePlan(1, '--assignment', f.assignedFile), /SS-99/);
-  const recordArgs = ['verification', '--record', '--dir', f.template.outputDir, '--commits', head, '--regression-scenarios'];
-  assert.match(invokeFrom(f.repo, 2, ...recordArgs, scenario.feature + '::SS-99'), /SS-99/);
+  const record = (code, selection, scope = ['--base', 'HEAD']) => invokeFrom(f.repo, code,
+    'verification', '--record', '--dir', f.template.outputDir, '--regression-scenarios', selection, ...scope);
+  assert.match(record(2, scenario.feature + '::SS-99'), /SS-99/);
   assert.equal(fs.existsSync(path.join(f.template.outputDir, 'verification.json')), false);
   const file = path.join(f.repo, scenario.feature);
   fs.writeFileSync(file, '@SS-99\nDémonstration: legacy title\n@SS-77\nNotes: instructions\n@SS-78\nGiven data: one item\n@SS-79\n');
   f.commit();
-  assert.match(invokeFrom(f.repo, 2, ...recordArgs, scenario.feature + '::SS-99', '--head', head), /SS-99/);
-  assert.deepEqual(JSON.parse(invokeFrom(f.repo, 0, ...recordArgs, scenario.feature + '::SS-13', '--head', head)).scenarios[0].ids, ['SS-13']);
+  assert.match(record(2, scenario.feature + '::SS-99', ['--head', head, '--base', head]), /SS-99/);
+  const historical = JSON.parse(record(0, scenario.feature + '::SS-13', ['--head', head, '--commits', head]));
+  assert.deepEqual(historical.commits.map(commit => commit.sha), [head]);
+  assert.deepEqual(historical.scenarios[0].ids, ['SS-13']);
   f.group.revision = f.revision();
   save(f.planFile, f.plan);
   assert.match(f.usePlan(0, '--report'), /SS-99/);
-  assert.deepEqual(JSON.parse(invokeFrom(f.repo, 0, ...recordArgs, scenario.feature + '::SS-99')).scenarios[0].ids, ['SS-99']);
-  assert.deepEqual(JSON.parse(invokeFrom(f.repo, 0, ...recordArgs, scenario.feature)).scenarios[0].ids, ['SS-99']);
+  assert.deepEqual(JSON.parse(record(0, scenario.feature + '::SS-99')).scenarios[0].ids, ['SS-99']);
+  assert.deepEqual(JSON.parse(record(0, scenario.feature)).scenarios[0].ids, ['SS-99']);
   for (const id of ['SS-77', 'SS-78', 'SS-79']) {
-    assert.match(invokeFrom(f.repo, 2, ...recordArgs, scenario.feature + '::' + id), new RegExp(id));
+    assert.match(record(2, scenario.feature + '::' + id), new RegExp(id));
     scenario.id = id;
     save(f.planFile, f.plan);
     assert.match(f.usePlan(2, '--report'), new RegExp(id));

@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
 import { changedPaths, readStatus } from '../scripts/lib/git-changes.mjs';
-import { verificationCommand } from '../scripts/lib/verification.mjs';
+import { briefCheck, verificationCommand } from '../scripts/lib/verification.mjs';
 import { captureWorktreeSnapshot } from '../scripts/lib/worktree-snapshot.mjs';
 import { cli, fixture } from './verification-fixture.mjs';
 
@@ -289,9 +289,11 @@ test('records concurrent rounds without losing BOM-prefixed legacy data or top-l
 
 test('brief checks retain the recorded outcome and return full diagnostics when verification must rerun', t => {
   const { repo, git, base, output, run } = fixture(t);
+  const verificationPath = path.join(output, 'verification.json');
   const check = (code, ...flags) => run(code, '--check', ...flags);
-  const absent = check(2);
-  assert.deepEqual(check(2, '--brief'), absent);
+  const absent = check(2, '--brief');
+  assert.equal(absent.verdict, 'no-record');
+  assert.ok(absent.reasons[0].includes(verificationPath));
   assert.deepEqual(check(2, '--brief-rerun'), absent);
   assert.equal(run(2, '--record', '--brief-rerun'), '');
   const source = path.join(repo, 'amount');
@@ -308,15 +310,15 @@ test('brief checks retain the recorded outcome and return full diagnostics when 
     assert.deepEqual(full.commits.map(commit => commit.status), ['same', 'same']);
     assert.equal(full.recorded.result.failed, 1);
     const brief = { verdict, recorded: full.recorded, current: full.current, sameCommitCount: 2 };
-    assert.deepEqual(check(0, '--brief'), brief);
-    assert.deepEqual(check(0, '--brief-rerun'), brief);
+    assert.deepEqual(briefCheck(full, false, verificationPath, 0), brief);
+    assert.deepEqual(briefCheck(full, true, verificationPath, 0), brief);
+    if (verdict === 'current') assert.deepEqual(check(0, '--brief'), brief);
   }
   fs.appendFileSync(source, 'edited');
   const dirty = check(1);
   assert.deepEqual(dirty.dirtyPaths, ['amount']);
   assert.deepEqual(check(1, '--brief'), dirty);
   const { commits, ...diagnostics } = dirty;
-  const verificationPath = path.join(output, 'verification.json');
   assert.deepEqual(check(1, '--brief-rerun'), {
     ...diagnostics, verificationPath, roundIndex: 0, sameCommitCount: commits.length, commitExceptions: [],
   });
@@ -342,7 +344,8 @@ test('brief checks retain the recorded outcome and return full diagnostics when 
   for (const { index, ...mapping } of compact.commitExceptions) restored[index] = mapping;
   assert.deepEqual(restored, all);
   fs.writeFileSync(verificationPath, JSON.stringify({ rounds: [{ ...round, commits: exceptions }] }));
-  assert.deepEqual(check(1, '--brief-rerun'), check(1));
+  const exceptionsOnly = check(1);
+  assert.deepEqual(briefCheck(structuredClone(exceptionsOnly), true, verificationPath, 0), exceptionsOnly);
 });
 
 test('records scoped scenario IDs and tracks dirty, new and changed features from any repository directory', t => {

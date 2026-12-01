@@ -32,14 +32,15 @@ export function readStatus(repo) {
   return { head, entries: entries.filter(row => !row.startsWith('# ')) };
 }
 
-function worktreePaths(repo, head) {
+export function worktreePaths(repo, head, { stagedOnly = false } = {}) {
   let status;
   try { status = readStatus(repo); } catch { return null; }
   if (status.head !== head) return null;
-  const paths = [];
+  const tracked = [];
+  const untracked = [];
   for (const row of status.entries) {
     if (row.startsWith('? ')) {
-      paths.push(row.slice(2));
+      untracked.push(row.slice(2));
       continue;
     }
     // Preserve Git diff's configured submodule behavior, including gitlink type changes.
@@ -49,22 +50,25 @@ function worktreePaths(repo, head) {
     // Git reports a removed intent-to-add as an unstaged deletion of the empty
     // blob, even though both diffs against HEAD are empty.
     if (fields.xy === '.D' && emptyBlobIds.has(fields.headBlob)) return null;
-    paths.push(fields.path);
+    if (!stagedOnly || fields.xy[0] !== '.') tracked.push(fields.path);
   }
-  return paths;
+  return { tracked, untracked };
+}
+
+// Fall back to the original Git queries if their path order can affect the stable sort.
+export function hasCollationTies(sorted) {
+  return sorted.some((name, i) => i > 0 && name.localeCompare(sorted[i - 1]) === 0);
 }
 
 export function changedPaths(repo, baseline, head) {
   const options = ['--name-only', '--no-renames', '-z'];
   const pinned = fullCommitId.test(head);
   const history = baseline === head && pinned ? [] : git(repo, 'diff', ...options, baseline + '...' + head, '--').split('\0').filter(Boolean);
-  const merge = paths => [...new Set([...history, ...paths])].sort((a, b) => a.localeCompare(b));
+  const merge = (tracked, untracked = []) => [...new Set([...history, ...tracked, ...untracked])].sort((a, b) => a.localeCompare(b));
   const working = pinned ? worktreePaths(repo, head) : null;
   if (working) {
-    const merged = merge(working);
-    // The previous stable sort keeps Git's diff/staged/untracked order for
-    // distinct filenames that collate equally (e.g. NFC and NFD spellings).
-    if (merged.every((name, i) => i === 0 || name.localeCompare(merged[i - 1]) !== 0)) return merged;
+    const merged = merge(working.tracked, working.untracked);
+    if (!hasCollationTies(merged)) return merged;
   }
   return merge([
     git(repo, 'diff', ...options, head, '--'),

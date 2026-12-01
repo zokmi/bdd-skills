@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { constants, createReadStream } from 'node:fs';
 import { copyFile, readFile, unlink } from 'node:fs/promises';
 import { once } from 'node:events';
@@ -12,40 +12,46 @@ import { decodeArchiveText } from './archive-text.mjs';
 const helper = fileURLToPath(new URL('./bdd_webp.py', import.meta.url));
 export const isWebpCandidate = name => /^evidence\/.*\.(?:png|jpe?g|bmp)$/is.test(name);
 
-function findPillow() {
+async function findPillowBatch() {
   const wanted = (process.env.BDD_WEBP_ENCODER || 'auto').toLowerCase();
   if (wanted === 'none') return null;
   for (const [command, ...args] of [['python'], ['python3'], ['py', '-3']]) {
-    const probe = spawnSync(command, [...args, helper, 'check'], { encoding: 'utf8', windowsHide: true });
-    if (probe.status !== 0) continue;
-    try {
-      if (JSON.parse(probe.stdout).ok === true) return { command, args };
-    } catch { /* Try the next interpreter. */ }
+    const batch = await pillowBatch(command, args);
+    if (batch) return batch;
   }
   if (wanted === 'pillow') throw new Error('BDD_WEBP_ENCODER=pillow，但找不到支援 WebP 的 Python Pillow');
   return null;
 }
 
-function pillowBatch({ command, args }) {
-  const child = spawn(command, [...args, helper, 'batch'], {
+async function pillowBatch(command, args) {
+  const child = spawn(command, [...args, helper, 'batch', '--check'], {
     windowsHide: true, env: { ...process.env, PYTHONIOENCODING: 'utf-8' }, stdio: ['pipe', 'pipe', 'ignore'],
   });
   // A worker may exit between two requests. A rejected write or EOF keeps that image in its original format.
   const closed = once(child, 'close').catch(() => {});
   child.stdin.on('error', () => {});
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  async function readResponse() {
+    try { return JSON.parse((await lines.next()).value) ?? {}; }
+    catch { return {}; }
+  }
+  async function close() {
+    child.stdin.end();
+    await closed;
+  }
+  if ((await readResponse()).ok !== true) {
+    await close();
+    return null;
+  }
   return {
     async convert(source, destination) {
       try {
         await new Promise((resolve, reject) => child.stdin.write(JSON.stringify({ source, destination }) + '\n',
           err => err ? reject(err) : resolve()));
-        return JSON.parse((await lines.next()).value);
+        return readResponse();
       } catch { return {}; }
     },
-    async close() {
-      child.stdin.end();
-      await closed;
-    },
+    close,
   };
 }
 
@@ -147,18 +153,17 @@ export async function optimizeImages(entries, ledger, setting, staging, warnings
   if (setting === 'off' || (setting !== 'required' && !entries.some(e => isWebpCandidate(e.name)))) {
     return { webp, rewrittenLinks, verifiedOriginalSha256: [] };
   }
-  const encoder = findPillow();
-  if (!encoder) {
+  const batch = await findPillowBatch();
+  if (!batch) {
     if (setting === 'required') throw new Error('沒有可用的 WebP 編碼器（需要支援 WebP 的 Python Pillow），無法重新壓縮');
     warnings.push('webpUnavailable：找不到支援 WebP 的 Python Pillow，截圖保留原格式');
     return { webp, rewrittenLinks, verifiedOriginalSha256: [] };
   }
   webp.encoder = 'pillow';
-  const names = new Set(entries.map(e => e.name.toLowerCase()));
-  const cache = new Map();
   const converted = [];
-  let batch;
   try {
+    const names = new Set(entries.map(e => e.name.toLowerCase()));
+    const cache = new Map();
     for (const [i, entry] of entries.entries()) {
       if (!isWebpCandidate(entry.name)) continue;
       const name = entry.name.replace(/\.[^.]+$/, '.webp');
@@ -169,7 +174,6 @@ export async function optimizeImages(entries, ledger, setting, staging, warnings
       const format = path.extname(entry.name).slice(1).toLowerCase().replace(/^jpg$/, 'jpeg');
       const cacheKey = entry.sha256 + '-' + format;
       if (!cache.has(cacheKey)) {
-        batch ??= pillowBatch(encoder);
         cache.set(cacheKey, await convertImage(entry, batch, staging, cacheKey));
       }
       const { image, reason } = cache.get(cacheKey);
@@ -181,7 +185,7 @@ export async function optimizeImages(entries, ledger, setting, staging, warnings
       webp.savedBytes += entry.size - image.size;
     }
   } finally {
-    if (batch) await batch.close();
+    await batch.close();
   }
   webp.converted = converted.length;
   if (converted.length) {

@@ -18,7 +18,7 @@ node "<skill 目錄>/scripts/bdd.mjs" verification --record --brief --capture-re
 
 完整輪次保存在 `verificationPath` 指向的 verification.json，`roundIndex` 是此次寫入的索引（從 0 起）。下一批將該檔傳給 `quality-plan --previous-verification`。從其他 checkout 重用 `worktreeSnapshot` 時須能讀取對應的本機 Git 物件及引用。
 
-`--brief` 回傳受測 `head`、四項 `result` 計數、受測路徑中有異動的 `dirtyPathCount` 及輪次位置。加上 `--capture-revision` 時，`dirtySha256` 反映整個 checkout 的 Git 可見異動，乾淨時為 `null`。需要檔案、情境與 commit 明細時讀取該輪即可。省略 `--brief` 會輸出完整輪次。
+`--brief` 回傳受測 `head`、四項 `result` 計數、受測路徑中有異動的 `dirtyPathCount` 及輪次位置。加上 `--capture-revision` 時，`dirtySha256` 反映整個 checkout 的 Git 可見異動，乾淨時為 `null`。需要明細時，依[回執選讀單輪或 commit 清單](verification-round.md)。省略 `--brief` 會輸出完整輪次。
 
 同單回饋可在記錄時明列 `--issue <單號>`。快照保存當時受測的 Git 可見工作檔與情境，使用 Git 的內容轉換規則，排除本輪驗證紀錄及 BDD 執行產物。本機引用位於 `refs/bdd/worktree-snapshots/`。用上一輪快照選測時，選測檔的 `base` 是受測的 Git tree，`baseHead` 是當時的 commit；記錄下一輪的提交範圍時，將 `baseHead` 傳給 `verification --record --base`。
 

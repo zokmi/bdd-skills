@@ -6,8 +6,9 @@
   python bdd_webp.py convert <來源> <目的地>
       無損轉成 WebP（exact=True 保留透明像素的 RGB），再解碼回 RGBA 與原圖逐位元組比對。
       印出 {"identical": bool, "sourceBytes": n, "webpBytes": n}；失敗時印 {"error": "..."} 並以 1 結束。
-  python bdd_webp.py batch
+  python bdd_webp.py batch [--check]
       從 stdin 逐行讀取 {"source": "...", "destination": "..."}，逐行回報結果，直到 EOF。
+      加上 --check 時先回報與 check 相同的 JSON，Pillow 無法使用時直接結束。
 
 輸出一律是 ASCII 跳脫的 JSON，避免 Windows 主控台編碼把中文檔名弄亂。
 """
@@ -51,12 +52,12 @@ def check():
     """回報 Pillow 是否可用且支援 WebP。"""
     try:
         from PIL import __version__, features
-        print(json.dumps({
+        return {
             "ok": _supported_pillow(__version__) and bool(features.check("webp")),
             "version": __version__,
-        }))
+        }
     except Exception:  # Pillow 未安裝或載入失敗
-        print(json.dumps({"ok": False}))
+        return {"ok": False}
 
 
 def _same_rgba(original, restored):
@@ -105,15 +106,20 @@ def main(argv):
     """解析命令列並執行對應動作；回傳 exit code。"""
     try:
         if len(argv) == 2 and argv[1] == "check":
-            check()
+            print(json.dumps(check()))
             return 0
         if len(argv) == 4 and argv[1] == "convert":
             print(json.dumps(convert(argv[2], argv[3])))
             return 0
-        if len(argv) == 2 and argv[1] == "batch":
+        if argv[1:] in (["batch"], ["batch", "--check"]):
+            if "--check" in argv:
+                status = check()
+                print(json.dumps(status), flush=True)
+                if not status["ok"]:
+                    return 0
             batch()
             return 0
-        print(json.dumps({"error": "usage: bdd_webp.py check | convert <src> <dst> | batch"}))
+        print(json.dumps({"error": "usage: bdd_webp.py check | convert <src> <dst> | batch [--check]"}))
         return 2
     except Exception as exc:  # 任何轉檔錯誤都以 JSON 回報
         print(json.dumps({"error": str(exc)}))

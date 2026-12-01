@@ -26,6 +26,7 @@ test('archive batches conversions, reuses validated images by content and format
     "const fs = require('node:fs');",
     "const log = process.argv[2];",
     "fs.appendFileSync(log, 'start\\n');",
+    "console.log(JSON.stringify({ok:true}));",
     "require('node:readline').createInterface({input:process.stdin}).on('line', line => {",
     "  const {source, destination} = JSON.parse(line);",
     "  const input = fs.readFileSync(source);",
@@ -39,9 +40,9 @@ test('archive batches conversions, reuses validated images by content and format
   const previous = process.env.BDD_WEBP_ENCODER;
   process.env.BDD_WEBP_ENCODER = 'pillow';
   const nativeSpawn = childProcess.spawn;
-  const probe = t.mock.method(childProcess, 'spawnSync', () => ({ status: 0, stdout: '{"ok":true}' }));
+  const probe = t.mock.method(childProcess, 'spawnSync', () => assert.fail('unexpected separate Pillow probe'));
   const spawn = t.mock.method(childProcess, 'spawn', (_command, args, opts) => {
-    assert.equal(args.at(-1), 'batch');
+    assert.deepEqual(args, [helper, 'batch', '--check']);
     return nativeSpawn(process.execPath, [worker, log], opts);
   });
   syncBuiltinESMExports();
@@ -58,6 +59,7 @@ test('archive batches conversions, reuses validated images by content and format
     }
     const ledger = parseMaskLedger('{}'), warnings = [];
     const { webp } = await optimizeImages(entries, ledger, 'auto', dir, warnings);
+    assert.equal(spawn.mock.callCount(), 1);
     assert.equal(webp.encoder, 'pillow');
     assert.equal(webp.converted, 2);
     assert.deepEqual(webp.skipped.map(({ reason }) => reason),
@@ -83,7 +85,7 @@ test('archive batches conversions, reuses validated images by content and format
   }
 });
 
-test('missing Python preserves the original image in auto mode and rejects required conversion', async t => {
+test('unavailable interpreters keep the original in auto mode and required mode tries the py launcher', async t => {
   const dir = await temp(t);
   const source = path.join(dir, 'capture.png');
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAI0lEQVR4nGOs1nVmIAUwkaSaYVQDcYCJSHVwMKqBGEByKAEAAk8BC72JhXYAAAAASUVORK5CYII=', 'base64');
@@ -91,7 +93,14 @@ test('missing Python preserves the original image in auto mode and rejects requi
   const entries = [await fileEntry('evidence/capture.png', source)];
   const previous = process.env.BDD_WEBP_ENCODER;
   process.env.BDD_WEBP_ENCODER = 'auto';
-  const probe = t.mock.method(childProcess, 'spawnSync', () => ({ status: null, error: { code: 'ENOENT' } }));
+  const nativeSpawn = childProcess.spawn;
+  let pySupportsWebp = false;
+  const spawn = t.mock.method(childProcess, 'spawn', (command, args, options) => {
+    if (command === 'python') return nativeSpawn(path.join(dir, 'missing-python'), [], options);
+    const ok = command === 'py' && pySupportsWebp;
+    if (command === 'py') assert.deepEqual(args, ['-3', helper, 'batch', '--check']);
+    return nativeSpawn(process.execPath, ['-e', `console.log('{"ok":${ok}}'); process.stdin.resume()`], options);
+  });
   syncBuiltinESMExports();
   try {
     const ledger = parseMaskLedger('{}'), warnings = [];
@@ -101,8 +110,13 @@ test('missing Python preserves the original image in auto mode and rejects requi
     assert.deepEqual(entries.map(entry => entry.name), ['evidence/capture.png']);
     assert.deepEqual(await readFile(entries[0].path), png);
     await assert.rejects(optimizeImages(entries, ledger, 'required', dir, []), /Pillow/);
+    pySupportsWebp = true;
+    const required = await optimizeImages([], ledger, 'required', dir, []);
+    assert.equal(required.webp.encoder, 'pillow');
+    assert.equal(required.webp.converted, 0);
+    assert.deepEqual(spawn.mock.calls.map(call => call.arguments[0]), Array(3).fill(['python', 'python3', 'py']).flat());
   } finally {
-    probe.mock.restore();
+    spawn.mock.restore();
     syncBuiltinESMExports();
     if (previous === undefined) delete process.env.BDD_WEBP_ENCODER;
     else process.env.BDD_WEBP_ENCODER = previous;

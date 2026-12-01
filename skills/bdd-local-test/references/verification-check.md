@@ -13,7 +13,7 @@ node "<skill 目錄>/scripts/bdd.mjs" verification --check --brief-rerun --dir "
 - 每個受測 commit 的對照依序為 `same`（原 SHA 可從 HEAD 到達）、`patch`（patch ID 相符）、`subject`（僅標題相符）或 `missing`（搜尋範圍內找不到對應）。後三種使用記錄中的檔案路徑搜尋非合併 commit，`--search-depth` 預設 3,000 筆。
 - 受測檔案在目前 HEAD 的內容是否與受測時相同。
 
-`--brief-rerun` 與 `--brief` 可併用，在 `current`／`still-valid` 都回傳兩端版本、原輪結果與 `sameCommitCount`。遇到 `rerun` 時，`--brief-rerun` 保留全部原因與異動路徑，有同 SHA 的項目才將 `commits` 縮成 `sameCommitCount` 和 `commitExceptions`。還原時按 `verificationPath` 的 `rounds[roundIndex].commits` 順序讀取，以每筆例外的零起算 `index` 取回原對照。其餘項目沿用原 `subject`，`source` 與 `target` 均為原 `sha`，狀態為 `same`。只用 `--brief` 時，`rerun` 仍列出完整對照。
+`--brief-rerun` 與 `--brief` 可併用，在 `current`／`still-valid` 都回傳兩端版本、原輪結果與 `sameCommitCount`。遇到 `rerun` 時，`--brief-rerun` 保留全部原因與異動路徑，有同 SHA 的項目才將 `commits` 縮成 `sameCommitCount` 和 `commitExceptions`。需還原對照時，依回執[選讀該輪的 commit 清單](verification-round.md)，照原順序套用每筆例外的零起算 `index`。其餘項目沿用原 `subject`，`source` 與 `target` 均為原 `sha`，狀態為 `same`。只用 `--brief` 時，`rerun` 仍列出完整對照。
 
 依 stdout 的 `verdict` 處理。exit 0 對應 `current` 或 `still-valid`，exit 1 對應 `rerun`。exit 2 時，stdout 有 `no-record` 代表缺少紀錄；若是 stderr 的 `error`，先排除命令或紀錄錯誤。需重測時直接依下表執行。
 

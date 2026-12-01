@@ -290,7 +290,7 @@ async function check(last, depth) {
   };
 }
 
-function briefCheck(result, compactRerun, file, roundIndex) {
+export function briefCheck(result, compactRerun, file, roundIndex) {
   const { commits, ...diagnostics } = result;
   if (result.verdict !== 'rerun') {
     const { verdict, recorded, current } = result;

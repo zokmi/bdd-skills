@@ -279,7 +279,7 @@ test('successive feedback commits select their own cases and reviewed dependenci
   assert.deepEqual(ids(rollback), ['PY-02']);
 });
 
-test('batch quality-plan uses one status at HEAD and keeps the staged intersection for an older base', t => {
+test('batch quality-plan shares one status for staged and untracked paths and intersects the older base', t => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-batch-paths-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const repo = path.join(tmp, 'repo');
@@ -297,12 +297,6 @@ test('batch quality-plan uses one status at HEAD and keeps the staged intersecti
   write('reverted', 'current\n');
   git('add', '.');
   commit('current feedback');
-  write('reverted', 'prior\n');
-  write('staged-only', 'staged\n');
-  git('add', '.');
-  write('staged-only', 'initial\n');
-  write('untracked', 'new\n');
-
   const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
   const trace = path.join(tmp, 'trace.jsonl');
   const plan = (base, paths, commands) => {
@@ -315,14 +309,21 @@ test('batch quality-plan uses one status at HEAD and keeps the staged intersecti
     const pathQueries = starts.flatMap(args => args.filter(arg => ['rev-parse', 'status', 'diff', 'ls-files'].includes(arg)));
     assert.deepEqual(pathQueries, commands);
   };
+  write('untracked', 'new\n');
+  plan('HEAD^', ['reverted', 'untracked'], ['rev-parse', 'rev-parse', 'diff', 'status']);
+  write('reverted', 'prior\n');
+  write('staged-only', 'staged\n');
+  git('add', '--', 'reverted', 'staged-only');
+  write('staged-only', 'initial\n');
   const all = ['reverted', 'staged-only', 'untracked'];
   plan('HEAD', all, ['rev-parse', 'status']);
-  plan('HEAD^', ['staged-only', 'untracked'], ['rev-parse', 'rev-parse', 'diff', 'diff', 'diff', 'ls-files']);
+  plan('HEAD^', ['staged-only', 'untracked'], ['rev-parse', 'rev-parse', 'diff', 'status', 'diff']);
 
   write('intent', 'temporary\n');
   git('add', '-N', 'intent');
   fs.unlinkSync(path.join(repo, 'intent'));
   plan('HEAD', all, ['rev-parse', 'status', 'diff', 'diff', 'ls-files']);
+  plan('HEAD^', ['staged-only', 'untracked'], ['rev-parse', 'rev-parse', 'diff', 'status', 'diff', 'diff', 'ls-files']);
 });
 
 test('reviewed batch paths separate two uncommitted feedback fixes at the same HEAD', t => {

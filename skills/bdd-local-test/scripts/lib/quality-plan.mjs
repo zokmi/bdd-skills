@@ -5,7 +5,7 @@ import path from 'node:path';
 import { captureApprovedRevision } from './approved-revision.mjs';
 import { validateEngineeringChecks } from './engineering-checks.mjs';
 import { readGitBlobs } from './git-blobs.mjs';
-import { changedPaths, commit, repoRoot } from './git-changes.mjs';
+import { changedPaths, commit, hasCollationTies, repoRoot, worktreePaths } from './git-changes.mjs';
 import { lint } from './module-lint.mjs';
 import { moduleIndex, findImpact, parseFeature, reviewableScenarios, scenarioIds, scenarioMethods } from './module-index.mjs';
 import { git, probeCheckoutMetadata, treeEntriesAt } from './verification-git.mjs';
@@ -231,15 +231,22 @@ function batchChangedPaths(repo, base, head) {
   if (base === head) return changedPaths(repo, base, head);
   const paths = args => git(repo, args).split('\0').filter(Boolean);
   const diff = ['diff', '--no-renames', '--name-only', '-z'];
-  const changed = new Set(paths([...diff, base, '--']));
-  const staged = paths([...diff, '--cached', head, '--']);
-  if (staged.length) {
-    // A saved feedback snapshot can differ from HEAD even when the index is untouched.
-    const differsFromBase = new Set(paths([...diff, '--cached', base, '--']));
-    for (const p of staged) if (differsFromBase.has(p)) changed.add(p);
-  }
-  for (const p of paths(['ls-files', '-z', '--others', '--exclude-standard'])) changed.add(p);
-  return [...changed].sort((a, b) => a.localeCompare(b));
+  const fromBase = paths([...diff, base, '--']);
+  const collect = status => {
+    const changed = new Set(fromBase);
+    const staged = status?.tracked ?? paths([...diff, '--cached', head, '--']);
+    if (staged.length) {
+      // A saved feedback snapshot can differ from HEAD even when the index is untouched.
+      const differsFromBase = new Set(paths([...diff, '--cached', base, '--']));
+      for (const p of staged) if (differsFromBase.has(p)) changed.add(p);
+    }
+    const untracked = status?.untracked ?? paths(['ls-files', '-z', '--others', '--exclude-standard']);
+    for (const p of untracked) changed.add(p);
+    return [...changed].sort((a, b) => a.localeCompare(b));
+  };
+  const status = worktreePaths(repo, head, { stagedOnly: true });
+  const result = collect(status);
+  return status && hasCollationTies(result) ? collect(null) : result;
 }
 
 function tagStart(lines, headingLine) {
