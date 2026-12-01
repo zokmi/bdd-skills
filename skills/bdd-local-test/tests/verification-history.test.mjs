@@ -200,16 +200,45 @@ test('unreachable commits without patch IDs use subjects and only mixed patches 
   check('mixed', [empty, patch], [[marker, 'subject', replacement], [change, 'patch', replacement]], 1);
 });
 
-test('mixed and truncated histories classify original SHAs, tag objects and missing objects independently', t => {
-  const { repo, output, git, base, run, args } = fixture(t);
+function importHistory(repo, base, length) {
   // A single import keeps the deep history inexpensive on Windows.
-  const history = Array.from({ length: 48 }, (_, index) => {
+  const history = Array.from({ length }, (_, index) => {
     const n = index + 1;
     return ['commit refs/heads/tested', 'mark :' + n, 'committer Fixture <fixture@example.invalid> ' + (1700000000 + n) + ' +0000',
       'data <<END', 'tested ' + n, 'END', 'from ' + (index ? ':' + index : base),
       'M 100644 inline readme', 'data <<END', String(n), 'END', '', ''].join('\n');
   });
   execFileSync('git', ['fast-import', '--quiet'], { cwd: repo, input: history.join('') + 'done\n' });
+}
+
+test('large verification histories adapt their batch and fall back beyond its bound', t => {
+  const { repo, output, git, base, run, args } = fixture(t);
+  importHistory(repo, base, 259);
+  const chain = git('rev-list', '--reverse', base + '..tested').split(/\r?\n/);
+  const round = run(0, '--record', '--commits', base);
+  // Current HEAD is the common ancestor, so all selected commits are outside it.
+  for (const [length, fallbackCount] of [[48, 0], [259, 2]]) {
+    const commits = chain.slice(0, length).map((sha, i) => ({ sha, subject: 'tested ' + (i + 1), patchId: '' }));
+    fs.writeFileSync(path.join(output, 'verification.json'), JSON.stringify({
+      rounds: [{ ...round, head: commits.at(-1).sha, commits }],
+    }));
+    const trace = path.join(output, 'batch-' + length + '.ndjson');
+    const checked = spawnSync(process.execPath, args('--check'), {
+      cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: trace },
+    });
+    assert.equal(checked.status, 1, checked.stdout + checked.stderr);
+    const result = JSON.parse(checked.stdout);
+    assert.deepEqual(result.commits.map(c => [c.source, c.status]), commits.map(c => [c.sha, 'missing']));
+    const calls = fs.readFileSync(trace, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line))
+      .filter(event => event.event === 'start').map(event => event.argv);
+    assert.equal(calls.filter(argv => argv.includes('rev-list')).length, 1);
+    assert.equal(calls.filter(argv => argv.includes('--is-ancestor')).length, fallbackCount);
+  }
+});
+
+test('mixed and truncated histories classify original SHAs, tag objects and missing objects independently', t => {
+  const { repo, output, git, base, run, args } = fixture(t);
+  importHistory(repo, base, 48);
   git('switch', '-q', 'tested');
   const chain = git('rev-list', '--reverse', base + '..HEAD').split(/\r?\n/);
   const selected = [1, 8, 11, 46, 47, 48].map(n => chain[n - 1]);

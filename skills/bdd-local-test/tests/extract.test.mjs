@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
 import { writeZip } from '../scripts/lib/zip-io.mjs';
-import { expandArchive } from '../scripts/lib/extract.mjs';
+import { expandArchive, planArchiveInventory } from '../scripts/lib/extract.mjs';
 
 function fixture(t) {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-extract-test-')));
@@ -21,6 +21,23 @@ function archiveEntries() {
   return [{ name: 'topic/source.txt', data },
     { name: 'topic/bdd-manifest.json', data: Buffer.from(JSON.stringify(manifest)) }];
 }
+
+test('inventory checks shared parent chains once and detects ancestor file conflicts', async t => {
+  const { to } = fixture(t);
+  const shared = path.join(to, 'topic', 'reports', 'daily');
+  const entries = Array.from({ length: 20 }, (_, i) => ({ name: 'topic/reports/daily/part-' + i, size: 1 }));
+  const dirname = path.dirname;
+  let parentWalks = 0;
+  t.mock.method(path, 'dirname', file => {
+    if (file === shared) parentWalks++;
+    return dirname(file);
+  });
+  const inventory = await planArchiveInventory(entries, to);
+  assert.equal(inventory.files.size, 20);
+  assert.equal(parentWalks, 1);
+  await assert.rejects(planArchiveInventory([...entries, { name: 'topic/reports', size: 0 }], to), /檔案與目錄路徑衝突/);
+  await assert.rejects(planArchiveInventory(entries, to, { maxOutputBytes: 19 }), /位元組上限/);
+});
 
 test('restores historical topic and independent alias files, skipping identical data on retry', async t => {
   const opts = fixture(t);

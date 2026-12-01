@@ -32,6 +32,8 @@ node "<skill 目錄>/scripts/bdd.mjs" gitignore --repo "<git 根目錄>"
 
 JSON 的 `failures` 提供路徑與匹配規則，`trackedOutputs` 列出已追蹤產物；exit 0 = 通過、1 = 缺漏或已追蹤產物、2 = 執行錯誤或規則衝突。巢狀規則導致補齊後仍不符合時還原本次修改；既有管理區塊失效時停止並回報，先查明衝突。不修改巢狀／全域規則、不自動停止追蹤、不刪除產物。已追蹤資料依下方遷移流程處理。
 
+大量路徑受同一條規則影響時可用 `gitignore --check --compact`。`failureCount` 為問題總數，`failureGroups` 依原順序合併連續相同的規則。各組的 `paths` 共用 `expectedIgnored` 與 `rulePrefix`。逐路徑還原時，`rulePrefix` 為 `null` 代表 `rule: []`，其餘為 `rule: [rulePrefix + "\t" + path]`。Git 顯示的引號或跳脫若使規則無法完整還原，該筆保留原始 `path`、`expectedIgnored`、`rule`。已追蹤產物仍列在 `trackedOutputs`。
+
 依專案規範更新 `.gitignore`；已有明確相反規範時先回報差異，不自行覆蓋。建議以預設排除、明確保留的方式避免新增執行產物誤入版控：
 
 ```gitignore

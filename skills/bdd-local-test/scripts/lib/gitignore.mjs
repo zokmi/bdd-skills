@@ -110,6 +110,27 @@ function preflight(repo) {
   return { trackedOutputs, failures: findFailures(repo, paths) };
 }
 
+export function compactGitignoreResult({ failures, ...result }) {
+  const groups = [];
+  for (const failure of failures) {
+    const { path, expectedIgnored, rule } = failure;
+    const suffix = '\t' + path;
+    // Git may quote or trim the displayed path. Keep the row if its exact text cannot be reconstructed.
+    if (rule.length && (rule.length !== 1 || !rule[0].endsWith(suffix))) {
+      groups.push(failure);
+      continue;
+    }
+    const rulePrefix = rule.length ? rule[0].slice(0, -suffix.length) : null;
+    const previous = groups.at(-1);
+    if (previous?.rulePrefix === rulePrefix && previous.expectedIgnored === expectedIgnored) {
+      previous.paths.push(path);
+    } else {
+      groups.push({ expectedIgnored, rulePrefix, paths: [path] });
+    }
+  }
+  return { ...result, failureCount: failures.length, failureGroups: groups };
+}
+
 export function ensureGitignore(repo, check) {
   const top = git(repo, ['rev-parse', '--show-toplevel'], [0, 128]);
   if (top.status !== 0) throw new Error('Repo must be a Git working tree.');

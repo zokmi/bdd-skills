@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
+import { prepareWorktreeCli } from '../scripts/lib/prepare-worktree-cli.mjs';
 import { listProcesses, withAllocationLocks } from '../scripts/lib/windows-host.mjs';
 import { worktreeFixture } from './worktree-fixture.mjs';
 
@@ -118,7 +119,26 @@ test('concurrent worktrees in two repositories reserve and reuse distinct slots 
   await assert.rejects(fixture.bdd(repos[1], 'loopback-slot', '--isolate'), /已由其他工作區預約/);
 });
 
-test('worktree preparation validates files, isolates sessions and uses a bindable port on collision', {
+test('worktree preparation rejects invalid inputs before creating output', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-prepare-inputs-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const output = path.join(dir, 'output');
+  const manifest = path.join(dir, 'existing.json');
+  const original = JSON.stringify({ isolationId: 'previous' });
+  fs.writeFileSync(manifest, original);
+  for (const [args, message] of [
+    [['--storage-state', path.join(dir, 'missing.json')], /StorageState must be an existing, nonempty file/],
+    [['--cli-path', path.join(dir, 'missing.js')], /CliPath must be an existing, nonempty file/],
+    [['--ports', '0'], /1\.\.65535/],
+    [['--manifest', manifest], /Manifest already exists/],
+  ]) {
+    await assert.rejects(prepareWorktreeCli(['--ports', '4200', '--output-dir', output, ...args]), message);
+    assert.equal(fs.existsSync(output), false);
+  }
+  assert.equal(fs.readFileSync(manifest, 'utf8'), original);
+});
+
+test('worktree preparation isolates sessions and uses a bindable port on collision', {
   skip: process.platform !== 'win32',
 }, async t => {
   const fixture = worktreeFixture();
@@ -131,12 +151,6 @@ test('worktree preparation validates files, isolates sessions and uses a bindabl
   fs.writeFileSync(state, '{"cookies":[],"origins":[]}');
   fs.writeFileSync(installed, '// fixture');
   const output = path.join(fixture.root, 'output');
-  const invalid = path.join(fixture.root, 'invalid');
-  for (const args of [['--storage-state', path.join(fixture.root, 'missing.json')],
-    ['--cli-path', path.join(fixture.root, 'missing.js')], ['--ports', '0']]) {
-    await assert.rejects(fixture.bdd(a, 'prepare-worktree-cli', '--ports', '4200', '--output-dir', invalid, ...args));
-    assert.equal(fs.existsSync(invalid), false);
-  }
   const prepare = (checkout, ports, ...rest) =>
     fixture.bdd(checkout, 'prepare-worktree-cli', '--ports', ports, '--output-dir', output, ...rest);
   await assert.rejects(prepare(a, '4200', '--brief'), /--brief requires --manifest/);
@@ -145,8 +159,6 @@ test('worktree preparation validates files, isolates sessions and uses a bindabl
   const configured = await prepare(a, '4200,5000', '--storage-state', state, '--cli-path', installed, '--manifest', manifest);
   assert.deepEqual(JSON.parse(fs.readFileSync(manifest, 'utf8')), configured);
   const before = fs.readdirSync(output);
-  await assert.rejects(prepare(a, '4200', '--manifest', manifest), /already exists/);
-  assert.deepEqual(JSON.parse(fs.readFileSync(manifest, 'utf8')), configured);
   await assert.rejects(prepare(a, '4200', '--manifest', path.join(output, 'absent', 'prepared.json')));
   assert.deepEqual(fs.readdirSync(output), before);
   assert.equal(configured.storageState, state);

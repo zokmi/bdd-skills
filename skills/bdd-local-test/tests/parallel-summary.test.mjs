@@ -449,6 +449,21 @@ test('approved assignments account for the entire plan even when the caller omit
   assert.match(missing.firstIssue, /Missing approved group/);
   assert.equal(missing.nonPassing, undefined);
 
+  function rejectedSummary(name, inputs) {
+    const output = path.join(temp, name);
+    const log = t.mock.method(console, 'log', () => {});
+    try {
+      const code = parallelSummary(['--output-dir', output, ...inputs.flatMap(file => ['--assignment', file])]);
+      assert.equal(code, 1, name);
+      assert.equal(log.mock.callCount(), 1, name);
+      const published = JSON.parse(fs.readFileSync(path.join(output, 'summary.json'), 'utf8'));
+      assert.deepEqual(JSON.parse(log.mock.calls[0].arguments[0]), published, name);
+      return published;
+    } finally {
+      log.mock.restore();
+    }
+  }
+
   const original = JSON.parse(fs.readFileSync(files[0], 'utf8'));
   const extraDir = path.join(temp, 'A', 'coordination', 'extra');
   fs.mkdirSync(extraDir);
@@ -459,7 +474,7 @@ test('approved assignments account for the entire plan even when the caller omit
   ]) {
     write(extra, { ...original, ...variant });
     for (const [order, inputs] of [['first', [extra, ...files]], ['last', [...files, extra]]]) {
-      const conflict = summary(name + '-' + order, 1, inputs);
+      const conflict = rejectedSummary(name + '-' + order, inputs);
       assert.equal(conflict.eligibleForReview, false);
       assert.equal(conflict.counts.passed, passed);
       assert.equal(conflict.counts['not-run'], 2 - passed);
@@ -471,7 +486,7 @@ test('approved assignments account for the entire plan even when the caller omit
     ['different-assertions', { ...liveScope, assertions: [{ ...liveScope.assertions[0], expected: 'Two items' }] }],
   ]) {
     write(files[0], { ...original, scenarios: [changedScope] });
-    const mismatch = summary(name, 1, files);
+    const mismatch = rejectedSummary(name, files);
     assert.equal(mismatch.eligibleForReview, false);
     assert.deepEqual(mismatch.scenarios.map(s => s.status), ['not-run', 'passed']);
   }
@@ -479,13 +494,13 @@ test('approved assignments account for the entire plan even when the caller omit
   delete legacy.approvedPlan;
   delete legacy.scenarios[0].assertions;
   write(files[0], legacy);
-  const mixed = summary('mixed', 1, files);
+  const mixed = rejectedSummary('mixed', files);
   assert.equal(mixed.eligibleForReview, false);
   assert.equal(mixed.counts['not-run'], 1);
 
   write(files[0], original);
   fs.appendFileSync(planFile, '\n');
-  const changed = summary('changed-plan', 1, files);
+  const changed = rejectedSummary('changed-plan', files);
   assert.equal(changed.eligibleForReview, false);
   assert.equal(changed.counts['not-run'], 2);
   plan.groups[0].scenarios[0].assertions[0].expected = 'Two items';
@@ -494,7 +509,7 @@ test('approved assignments account for the entire plan even when the caller omit
     const template = path.join(path.dirname(file), 'template.json');
     write(file, command(0, 'parallel-plan', '--plan', planFile, '--template', template));
   }
-  const stale = summary('old-results', 1, files);
+  const stale = rejectedSummary('old-results', files);
   assert.equal(stale.eligibleForReview, false);
   assert.equal(stale.counts['not-run'], 2);
   assert.match(stale.issues.join('\n'), /Result approved plan digest/);

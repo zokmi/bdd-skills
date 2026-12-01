@@ -235,9 +235,9 @@ function reachableCommits(root, head, commits) {
   }
   if (!peeled.size) return reachable;
   const tips = new Set(peeled.values());
-  const limit = 32;
-  // Outside HEAD, a short history gives an exact answer for every selected tip.
+  // Give dense selections room for each distinct commit, while bounding work in deep forks.
   // One extra entry signals truncation; only unclassified tips then need their own lookup.
+  const limit = Math.min(256, Math.max(32, tips.size));
   const history = git(root, ['rev-list', '--max-count=' + (limit + 1), '--stdin'], [0],
     ['^' + head, ...tips].join('\n') + '\n').trim();
   const outside = new Set(history ? history.split(/\r?\n/) : []);

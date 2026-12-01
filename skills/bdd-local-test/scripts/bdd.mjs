@@ -60,12 +60,13 @@ async function dispatch(command, args) {
     }
     case 'gitignore': {
       const { parseArgs } = await import('node:util');
-      const { ensureGitignore } = await import('./lib/gitignore.mjs');
+      const { compactGitignoreResult, ensureGitignore } = await import('./lib/gitignore.mjs');
       const { values } = parseArgs({
-        args, options: { repo: { type: 'string', default: '.' }, check: { type: 'boolean' } },
+        args, options: { repo: { type: 'string', default: '.' }, check: { type: 'boolean' }, compact: { type: 'boolean' } },
       });
+      if (values.compact && !values.check) throw new Error('--compact requires --check.');
       const result = ensureGitignore(values.repo, values.check);
-      console.log(JSON.stringify(result));
+      console.log(JSON.stringify(values.compact ? compactGitignoreResult(result) : result));
       return result.failures.length || result.trackedOutputs.length ? 1 : 0;
     }
     case 'cli-screenshot': {

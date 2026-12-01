@@ -7,6 +7,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { captureEvidence } from '../scripts/lib/evidence-screenshot.mjs';
+import { compactGitignoreResult, ensureGitignore } from '../scripts/lib/gitignore.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
 const compatibilityCli = fileURLToPath(new URL('../scripts/bdd.cjs', import.meta.url));
@@ -129,7 +130,13 @@ test('CLI evidence capture leaves no file when masks do not match or capture fai
 test('gitignore checks without writing, preserves bytes, and is idempotent', t => {
   const { repo, run } = fixture(t);
   const ignore = path.join(repo, '.gitignore');
-  assert.equal(run('--check')[0], 1);
+  const [invalid, error] = run('--compact');
+  assert.equal(invalid, 2);
+  assert.match(error.error, /--check/);
+  assert.equal(fs.existsSync(ignore), false);
+  const [initialStatus, initial] = run('--check', '--compact');
+  assert.equal(initialStatus, 1);
+  assert.ok(initial.failureGroups.some(group => group.rulePrefix === null && group.paths.length > 1));
   assert.equal(fs.existsSync(ignore), false);
   const original = Buffer.from('\uFEFF# 原規則\r\n.bdd/');
   fs.writeFileSync(ignore, original);
@@ -142,6 +149,10 @@ test('gitignore checks without writing, preserves bytes, and is idempotent', t =
   const installed = fs.readFileSync(ignore);
   assert.equal(run()[1].updated, false);
   assert.deepEqual(fs.readFileSync(ignore), installed);
+  const [ok, clean] = run('--check', '--compact');
+  assert.equal(ok, 0);
+  assert.equal(clean.failureCount, 0);
+  assert.deepEqual(clean.failureGroups, []);
 });
 
 test('gitignore reports tracked output and rolls back a conflicting nested rule', t => {
@@ -185,4 +196,34 @@ test('gitignore batches preserve Git negations, rule details, and index ordering
     .filter(event => event.event === 'start').map(event => event.argv);
   assert.equal(starts.filter(args => args.includes('check-ignore') && args.includes('--stdin')).length, 1);
   assert.equal(starts.filter(args => args.includes('ls-files')).length, 1);
+});
+
+test('gitignore --check --compact preserves ordered diagnostics and Git display text', t => {
+  const { repo, git, run } = fixture(t);
+  ensureGitignore(repo, false);
+  const prefix = '.bdd/modules/orders/';
+  const files = ['a.feature', 'b.feature', 'c.feature', 'd.feature', 'e.feature', 'keep.txt'];
+  fs.mkdirSync(path.join(repo, prefix), { recursive: true });
+  for (const file of files) fs.writeFileSync(path.join(repo, prefix, file), '');
+  const rules = ['*.feature', 'c.feature', '!keep.txt'];
+  fs.writeFileSync(path.join(repo, prefix, '.gitignore'), rules.join('\n') + '\n');
+  git('add', '-f', '--', prefix + 'keep.txt');
+  const full = ensureGitignore(repo, true);
+  const [compactStatus, compact] = run('--check', '--compact');
+  assert.equal(compactStatus, 1);
+  assert.deepEqual(compact.trackedOutputs, [prefix + 'keep.txt']);
+  const groups = compact.failureGroups;
+  assert.deepEqual(groups.map(group => group.paths), [
+    ['a.feature', 'b.feature'], ['c.feature'], ['d.feature', 'e.feature'], ['keep.txt'],
+  ].map(group => group.map(file => prefix + file)));
+  const failures = groups.flatMap(({ paths, expectedIgnored, rulePrefix }) =>
+    paths.map(path => ({ path, expectedIgnored, rule: rulePrefix === null ? [] : [rulePrefix + '\t' + path] })));
+  assert.deepEqual({ repo: compact.repo, updated: compact.updated, failures, trackedOutputs: compact.trackedOutputs }, full);
+  assert.equal(compact.failureCount, full.failures.length);
+  assert.ok(failures.at(-1).rule[0].includes(':!keep.txt\t'));
+
+  const quoted = { path: prefix + 'a\tb.feature', expectedIgnored: false,
+    rule: ['.gitignore:1:*.feature\t"' + prefix + 'a\\tb.feature"'] };
+  const { failureGroups } = compactGitignoreResult({ failures: [full.failures[0], quoted, full.failures[1]] });
+  assert.deepEqual(failureGroups.map(entry => entry.paths ?? entry), [[full.failures[0].path], quoted, [full.failures[1].path]]);
 });
