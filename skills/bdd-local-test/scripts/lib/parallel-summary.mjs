@@ -38,15 +38,17 @@ function summaryGitQueries() {
   // Share one Git response for adjacent root/commit reads. Their observations
   // stay independent when groups share just the directory or just the commit.
   let pair;
+  const sameDirectory = (a, b) => a === b || fs.realpathSync.native(a) === fs.realpathSync.native(b);
   function matchesCheckout(dir, repo, sha) {
-    if (path.relative(repo, dir) || !fullCommitId.test(sha)) return false;
+    if (!fullCommitId.test(sha)) return false;
     if (pair?.dir === dir && pair.repo === repo && pair.sha === sha) return pair.matches;
     let matches = false;
     try {
+      if (!sameDirectory(dir, repo)) return false;
       const output = git(dir, ['rev-parse', '--revs-only', '--show-toplevel', sha + '^{commit}', '--']);
       const parts = output.split(process.platform === 'win32' ? /\r?\n/ : '\n');
       matches = parts.length === 3 && parts[2] === '' && parts[1] === sha &&
-        path.isAbsolute(parts[0]) && path.resolve(parts[0].trimEnd()) === repo;
+        path.isAbsolute(parts[0]) && sameDirectory(path.resolve(parts[0]), repo);
     } catch { /* Use the individual lookups for their original diagnostics. */ }
     pair = { dir, repo, sha, matches };
     return matches;

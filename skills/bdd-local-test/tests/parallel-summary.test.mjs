@@ -230,8 +230,13 @@ test('parallel summary checks masking hashes and verification rounds, deduplicat
 });
 
 test('shared checkout queries stay bounded and a concurrent remote change prevents adoption', t => {
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-summary-git-'));
-  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-summary-git-'));
+  t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+  const temp = path.join(fixture, 'repo');
+  const workDirAlias = path.join(fixture, 'workdir');
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  fs.mkdirSync(temp);
+  fs.symlinkSync(temp, workDirAlias, linkType);
   const git = (...args) => execFileSync('git', ['-C', temp, ...args], { encoding: 'utf8' }).trim();
   git('init', '-q');
   git('-c', 'user.name=Fixture', '-c', 'user.email=bdd@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'fixture');
@@ -246,7 +251,7 @@ test('shared checkout queries stay bounded and a concurrent remote change preven
     const id = 'SS-' + (10 + index);
     const scenario = { ...assignment.scenarios[0], id };
     const file = path.join(outputDir, 'assignment.json');
-    write(file, { ...assignment, outputDir, groupId, target: { ...assignment.target, repo: temp, workDir: temp, head }, scenarios: [scenario] });
+    write(file, { ...assignment, outputDir, groupId, target: { ...assignment.target, repo: temp, workDir: workDirAlias, head }, scenarios: [scenario] });
     write(path.join(outputDir, 'result.json'), { ...result, groupId,
       scenarios: [{ ...result.scenarios[0], id, evidence: ['REPORT.md#result'] }], artifacts: { report: 'REPORT.md', masking: null } });
     write(path.join(outputDir, 'verification.json'), { rounds: [{
@@ -284,7 +289,7 @@ test('shared checkout queries stay bounded and a concurrent remote change preven
   git('-c', 'user.name=Fixture', '-c', 'user.email=bdd@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'second');
   const second = git('rev-parse', 'HEAD');
   const originals = new Map();
-  for (const [i, workDir] of [[1, temp], [2, path.dirname(files[2])]]) {
+  for (const [i, workDir] of [[1, workDirAlias], [2, path.dirname(files[2])]]) {
     const roundFile = path.join(path.dirname(files[i]), 'verification.json');
     originals.set(files[i], fs.readFileSync(files[i]));
     originals.set(roundFile, fs.readFileSync(roundFile));
@@ -318,16 +323,25 @@ test('shared checkout queries stay bounded and a concurrent remote change preven
 
   const originalRead = fs.readFileSync;
   const lastRound = path.join(temp, 'D', 'verification.json');
+  let moved = false;
   const read = t.mock.method(fs, 'readFileSync', function(file, ...args) {
-    if (file === lastRound) git('remote', 'set-url', 'origin', url + '-moved');
+    if (file === lastRound && !moved) {
+      moved = true;
+      git('remote', 'set-url', 'origin', url + '-moved');
+      fs.unlinkSync(workDirAlias);
+      fs.symlinkSync(independent, workDirAlias, linkType);
+    }
     return originalRead.call(this, file, ...args);
   });
   const changed = summarize(files, destination);
   read.mock.restore();
   assert.equal(changed.eligibleForReview, false);
-  assert.match(changed.issues.join('\n'), /repo changed during summary/i);
+  assert.ok(changed.issues.some(issue => /repo changed during summary.*workDir/i.test(issue)));
+  assert.ok(changed.issues.some(issue => /repo changed during summary.*repo identity/i.test(issue)));
   assert.deepEqual(changed.scenarios.map(s => s.status), ['not-run', 'passed', 'not-run', 'not-run']);
   assert.deepEqual(changed.counts, { passed: 1, failed: 0, blocked: 0, 'not-run': 3 });
+  fs.unlinkSync(workDirAlias);
+  fs.symlinkSync(temp, workDirAlias, linkType);
   const next = summarize(files, destination);
   assert.deepEqual(next.counts, changed.counts);
   assert.ok(!next.issues.some(issue => /repo changed during summary/i.test(issue)));
