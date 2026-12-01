@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { parallelSummary } from '../scripts/lib/parallel-summary.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
 const guide = fs.readFileSync(new URL('../references/parallel-contract-examples.md', import.meta.url), 'utf8');
@@ -73,19 +74,30 @@ test('an engineering-only batch binds its check, actual result, evidence and ver
   save(resultFile, { ...result, execution: { ...result.execution, uiUrl: endpoint } });
   assert.equal(f.summarize(1, 'unknown-deployed-version').counts['not-run'], 1);
   save(f.assignedFile, assignment);
+  function summarizeRejected(name) {
+    const args = ['--assignment', f.assignedFile, '--output-dir', path.join(f.temp, name)];
+    const log = t.mock.method(console, 'log', () => {});
+    try {
+      assert.equal(parallelSummary(args), 1, name);
+      assert.equal(log.mock.callCount(), 1, name);
+      return JSON.parse(log.mock.calls[0].arguments[0]);
+    } finally {
+      log.mock.restore();
+    }
+  }
   for (const [name, rows] of [
     ['missing', []], ['duplicate', [observed, observed]], ['unexpected', [{ ...observed, id: 'other' }]],
     ['changed-expectation', [{ ...observed, expected: 'Anything' }]], ['no-observation', [{ ...observed, actual: ' ' }]],
     ['missing-evidence', [{ ...observed, evidence: ['REPORT.md#absent'] }]],
   ]) {
     save(resultFile, { ...result, engineeringChecks: rows });
-    assert.equal(f.summarize(1, name).counts['not-run'], 1, name);
+    assert.equal(summarizeRejected(name).counts['not-run'], 1, name);
   }
   save(resultFile, result);
   save(path.join(output, 'verification.json'), { rounds: [{ ...record, engineeringChecks: [] }] });
-  assert.equal(f.summarize(1, 'not-recorded').eligibleForReview, false);
+  assert.equal(summarizeRejected('not-recorded').eligibleForReview, false);
   save(path.join(output, 'verification.json'), { rounds: [{ ...record, engineeringSources: [{ id: check.id, path: 'other.txt' }] }] });
-  assert.equal(f.summarize(1, 'wrong-engineering-source').counts['not-run'], 1);
+  assert.equal(summarizeRejected('wrong-engineering-source').counts['not-run'], 1);
 });
 
 let seed;

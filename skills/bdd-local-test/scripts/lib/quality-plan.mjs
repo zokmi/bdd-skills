@@ -123,7 +123,7 @@ export function qualityPlan(args) {
   const repo = fs.realpathSync.native(repoRoot(v.repo));
   const output = resolveNewOutput([repo], v.output, '--output');
   const revision = captureApprovedRevision(repo);
-  const plan = selectPlan(v, planContext(v, repo));
+  const plan = selectPlan(v, planContext(v, { root: repo, head: revision.head }));
   if (plan.bddStatus !== 'PENDING') {
     throw new Error('無法建立派工選測檔：' + plan.bddStatus + ' ' + [...(plan.blockers ?? []), ...plan.lint.map(p => p.message)].join('；'));
   }
@@ -135,7 +135,7 @@ export function qualityPlan(args) {
     feature.scenarios = reviewableScenarios(feature);
   }
   const after = captureApprovedRevision(repo);
-  if (revision.head !== plan.head || revision.head !== after.head || revision.dirtySha256 !== after.dirtySha256) {
+  if (revision.head !== after.head || revision.dirtySha256 !== after.dirtySha256) {
     throw new Error('建立選測檔期間候選版本已變更，請重新選測');
   }
   const sha256 = savePlan(output, { ...plan, repo, runId: v['run-id'], revision });
@@ -283,9 +283,12 @@ function feedbackPlan(repo, opts, index, result, currentSources) {
   for (const mod of index.modules) {
     if (!prefixes.has(mod.prefix) && !directories.has(path.posix.join('.bdd/modules', mod.name))) continue;
     for (const f of mod.features()) {
+      if (!entries.size && !changed.has(f.feature)) continue;
       const scenarios = reviewableScenarios(f);
       features.set(f.feature, { module: mod.name, feature: f, rows: scenarios });
-      for (const s of scenarios) for (const id of s.ids) scenarioById.set(id, scenarioById.has(id) ? null : f);
+      if (entries.size) {
+        for (const s of scenarios) for (const id of s.ids) scenarioById.set(id, scenarioById.has(id) ? null : f);
+      }
     }
   }
   for (const entry of entries) {
@@ -332,7 +335,7 @@ function feedbackPlan(repo, opts, index, result, currentSources) {
     blockers, batchMappings: mappings };
 }
 
-function planContext(v, repo) {
+function planContext(v, checkout) {
   const issueScope = v['issue-scope'] ?? (v.issue !== undefined ? 'batch' : undefined);
   if (issueScope !== undefined && (v.issue === undefined || !['batch', 'issue'].includes(issueScope))) {
     throw new Error('--issue-scope batch 或 issue 須與 --issue 一起使用');
@@ -348,8 +351,8 @@ function planContext(v, repo) {
   }
   if (!['HIGH', 'MEDIUM', 'LOW'].includes(risk)) throw new Error('無效的 --review-risk');
   if (v.issue !== undefined && !/^\d+$/.test(v.issue)) throw new Error('--issue 須為數字');
-  const checkout = repo ? null : probeCheckoutMetadata(v.repo);
-  repo ??= checkout?.root ?? repoRoot(v.repo);
+  checkout ??= probeCheckoutMetadata(v.repo);
+  const repo = checkout?.root ?? repoRoot(v.repo);
   const head = checkout?.head ?? commit(repo, 'HEAD');
   return { repo, head, issueScope, risk, staticPassed, previous };
 }

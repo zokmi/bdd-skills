@@ -2,7 +2,7 @@
 
 開始操作前讀取本 worktree 的 `.bdd/config.json`。優先使用內建轉送、createApi 與已啟用的 createDb。工具缺少情境能力時才寫本輪腳本。參閱[內建實測工具](test-kit.md)。
 
-只要求合併 develop 時，直接依[合併收尾](closeout.md)檢核候選版本。另有 BDD 實測任務時，才依[分階段工作流程](execution-workflow.md)決定開發回饋或最終驗收的範圍。`rerun`／`no-record` 只影響該 BDD 任務。若已授權回寫 issue 且分支模式未定，先在當前 worktree 驗證本單開發範圍並完成階段回寫。「Issue 回覆內容審核」通過後完成受影響的回歸，再依[收尾模式](closeout-mode.md)停止本輪服務並詢問需要的分支選擇。
+只要求合併 develop 時，直接依[合併收尾](develop-merge.md)檢核候選版本。另有 BDD 實測任務時，才依[分階段工作流程](execution-workflow.md)決定開發回饋或最終驗收的範圍。`rerun`／`no-record` 只影響該 BDD 任務。若已授權回寫 issue 且分支模式未定，先在當前 worktree 驗證本單開發範圍並完成階段回寫。「Issue 回覆內容審核」通過後完成受影響的回歸，再依[收尾模式](closeout-mode.md)停止本輪服務並詢問需要的分支選擇。
 
 每輪實測先完成 `SKILL.md`〈每輪實測的執行模式判定〉；確認版本與本節環境安全後，兩組以上可獨立執行且有子代理名額就依 [子代理並行 BDD](parallel-bdd.md) 自動派工。初測、修正後複測及同步／整合後重跑都適用；情境沒改只是不重做情境審核，不免除實測分組判定。無法並行的範圍序列執行，其他獨立組照常派工。
 

@@ -1,6 +1,6 @@
 # 比對既有驗證紀錄
 
-接續 BDD 驗收或查核舊報告時，若已有 `verification.json` 或剛做過 cherry-pick／merge／跨 repo 同步，先在目標版本比對。僅要求合併 develop 時，直接依[合併檢核](closeout.md#develop-合併檢核)處理。
+接續 BDD 驗收或查核舊報告時，若已有 `verification.json` 或剛做過 cherry-pick／merge／跨 repo 同步，先在目標版本比對。僅要求合併 develop 時，直接依[合併檢核](develop-merge.md)處理。
 
 ```bash
 node "<skill 目錄>/scripts/bdd.mjs" verification --check --brief-rerun --dir "<輸出資料夾>"

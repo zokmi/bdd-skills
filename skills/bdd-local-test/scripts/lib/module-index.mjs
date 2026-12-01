@@ -210,6 +210,7 @@ function impactPaths(paths) {
 }
 
 function matchImpact(modules, files) {
+  if (!files.length) return { modules: [], unmatched: [] };
   const hits = new Map();
   const unmatched = [];
   const matches = impactMatcher(modules.filter(m => !m.error), files.length);

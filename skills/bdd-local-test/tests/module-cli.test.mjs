@@ -52,12 +52,15 @@ test('feedback selection reads old Feature blobs in one process and preserves ma
   write('b.feature', content('02', '付款') + '\n' + scenario('03', '出貨'));
   write('c.feature', content('04', '取消'));
   write('舊模式.feature', content('06', '查詢'));
+  write('stable.feature', content('07', '既有回歸'));
+  write('deleted.feature', content('08', '舊流程'));
   git('add', '.');
   const oldPath = dir + '/舊模式.feature';
   const oid = git('rev-parse', ':' + oldPath);
   git('update-index', '--cacheinfo', '120000', oid, oldPath);
   git('-c', 'commit.gpgsign=false', 'commit', '-qm', 'baseline');
   git('rm', '--cached', '--quiet', '--', oldPath);
+  fs.unlinkSync(path.join(repo, dir, 'deleted.feature'));
   write('a.feature', content('01', '已退款💸'));
   write('b.feature', content('02', '付款'));
   write('c.feature', content('04', '取消').replace('Feature: 訂單', 'Feature: 客戶訂單'));
@@ -73,7 +76,7 @@ test('feedback selection reads old Feature blobs in one process and preserves ma
   const plan = JSON.parse(result.stdout);
   assert.equal(plan.bddStatus, 'BLOCKED');
   assert.deepEqual(plan.selected.flatMap(f => f.scenarios.flatMap(s => s.ids)).sort(), ['OR-01', 'OR-05']);
-  for (const file of ['b.feature', 'c.feature', '舊模式.feature']) assert.ok(plan.blockers[0].includes(dir + '/' + file));
+  for (const file of ['b.feature', 'c.feature', '舊模式.feature', 'deleted.feature']) assert.ok(plan.blockers[0].includes(dir + '/' + file));
   const blobCalls = fs.readFileSync(trace, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line))
     .filter(event => event.event === 'start' && event.argv.includes('cat-file'));
   assert.equal(blobCalls.length, 1);
@@ -85,9 +88,13 @@ test('feedback selection reads old Feature blobs in one process and preserves ma
     if (typeof file === 'string' && file.endsWith('.feature')) reads.push(path.basename(file));
     return readFile(file, ...args);
   });
-  assert.deepEqual(buildQualityPlan({ repo, base: 'HEAD', issue: '42', 'review-reason': 'reviewed changed specifications',
-    'impact-complete': true, 'static-passed': true }), plan);
-  assert.deepEqual(reads.sort(), ['a.feature', 'b.feature', 'c.feature', 'new.feature', '舊模式.feature'].sort());
+  const options = { repo, base: 'HEAD', issue: '42', 'review-reason': 'reviewed changed specifications',
+    'impact-complete': true, 'static-passed': true };
+  assert.deepEqual(buildQualityPlan(options), plan);
+  assert.deepEqual(reads.sort(), ['a.feature', 'b.feature', 'c.feature', 'new.feature', 'stable.feature', '舊模式.feature'].sort());
+  const mapped = buildQualityPlan({ ...options, 'impact-scenario': [dir + '/deleted.feature=OR-07'] });
+  assert.deepEqual(mapped.selected.flatMap(f => f.scenarios.flatMap(s => s.ids)).sort(), ['OR-01', 'OR-05', 'OR-07']);
+  assert.ok(!mapped.blockers[0].includes(dir + '/deleted.feature'));
 });
 
 test('record reuses stable working Feature IDs across roles and re-reads a replaced file', async t => {
@@ -501,14 +508,33 @@ test('mapped plans retain English aliases and flag partially indexed feature fil
   const artifacts = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-full-selection-'));
   t.after(() => fs.rmSync(artifacts, { recursive: true, force: true }));
   const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
-  const exportFull = name => spawnSync(process.execPath, [cli, 'quality-plan', '--repo', repo, '--base', 'HEAD',
-    '--issue', '1', '--full', '--review-reason', 'full regression', '--static-passed', '--run-id', '1-R2',
-    '--output', path.join(artifacts, name)], { encoding: 'utf8' });
-  const full = exportFull('complete.json');
+  const exportArgs = ['--repo', dir, '--base', 'HEAD', '--issue', '1', '--full', '--review-reason', 'full regression',
+    '--static-passed', '--run-id', '1-R2'];
+  const exportFull = (name, env = process.env) => spawnSync(process.execPath,
+    [cli, 'quality-plan', ...exportArgs, '--output', path.join(artifacts, name)], { encoding: 'utf8', env });
+  const trace = path.join(artifacts, 'export.ndjson');
+  const full = exportFull('complete.json', { ...process.env, GIT_TRACE2_EVENT: trace });
   assert.equal(full.status, 0, full.stderr);
   const bound = JSON.parse(fs.readFileSync(JSON.parse(full.stdout).path));
+  assert.equal(bound.repo, fs.realpathSync.native(repo));
+  assert.equal(bound.head, bound.revision.head);
+  const starts = fs.readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(e => e.event === 'start');
+  assert.ok(!starts.some(e => e.argv.includes('HEAD^{commit}')), 'selection reuses the captured HEAD');
   assert.deepEqual(bound.selected.flatMap(f => f.scenarios.flatMap(s => s.ids)).sort(),
     ['OR-01', 'OR-02', 'OR-03', 'OR-04', 'OR-05']);
+  // Advance HEAD with the same tree during selection so only the revision check can detect it.
+  const chosen = path.join(fs.realpathSync.native(dir), 'chosen.feature');
+  const read = fs.readFileSync;
+  const hook = t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (file === chosen) {
+      hook.mock.restore();
+      git('-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'advance candidate');
+    }
+    return read(file, ...args);
+  });
+  const drifted = path.join(artifacts, 'drifted.json');
+  assert.throws(() => qualityPlan([...exportArgs, '--output', drifted]), /建立選測檔期間候選版本已變更/);
+  assert.equal(fs.existsSync(drifted), false);
   const savedFeature = fs.readFileSync(path.join(repo, legacyFile));
   fs.appendFileSync(path.join(repo, legacyFile), '\n"""\norphaned doc string');
   assert.notEqual(exportFull('incomplete.json').status, 0);

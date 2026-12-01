@@ -44,6 +44,21 @@ node "<skill 目錄>/scripts/bdd.mjs" parallel-plan --brief --plan "<本輪>/app
 
 工具一起核對模板、組別、Feature 和情境編號，並在發布前複核清單、選測檔及各 checkout 的候選版本。整批就緒後，所有派工檔一起出現在 `groups/<組目錄>/coordination/attempt-<N>/assignment.json`。成功時標準輸出的 `assignments` 陣列列出每組派工檔的絕對路徑，可直接用於派工前核對與後續彙整。相同名稱的既有批次或其他程序已取得的目錄會被保留。若程序遭強制中斷而只留下暫存目錄，請使用新的批次目錄名稱重試，只派送成功回傳的檔案。
 
+Windows PowerShell 可在本輪輸出目錄重用同一份派工回執。先將 `$cli` 設為 `bdd.mjs` 路徑，`$plan` 與 `$approvedSha256` 取自獨立審核的 PASS 紀錄。以下指令通過後，再依組別與依賴派工。
+
+```powershell
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$json = node $cli parallel-plan --plan $plan --templates ./templates.json --output-dir ./dispatch-R1
+if ($LASTEXITCODE -ne 0) { throw '建立派工失敗' }
+$json | Out-File -LiteralPath ./dispatch-R1.receipt.json -Encoding utf8 -NoClobber -ErrorAction Stop
+$files = (Get-Content -LiteralPath ./dispatch-R1.receipt.json -Raw -Encoding utf8 | ConvertFrom-Json -ErrorAction Stop).assignments
+$assignmentArgs = foreach ($file in $files) { '--assignment'; $file }
+$check = node $cli parallel-plan --brief --plan $plan @assignmentArgs | ConvertFrom-Json -ErrorAction Stop
+if ($LASTEXITCODE -ne 0 -or $check.issueCount -ne 0 -or $check.approvedPlan.sha256 -ne $approvedSha256) {
+    throw "派工核對失敗：$($check.firstIssue)"
+}
+```
+
 `--output` 透過同目錄的硬連結發布完整新檔，既有檔案會保留。在不支援硬連結的檔案系統上，省略 `--output` 取得派工 JSON，保存到該組新的 attempt 後執行同一項派工前核對。
 
 ## 主代理採納條件
@@ -58,6 +73,12 @@ node "<skill 目錄>/scripts/bdd.mjs" parallel-plan --brief --plan "<本輪>/app
 
 ```sh
 node "<skill 目錄>/scripts/bdd.mjs" parallel-summary --brief --plan "<本輪>/approved-plan.json" --assignment "<A組輸出>/coordination/attempt-1/assignment.json" --assignment "<B組輸出>/coordination/attempt-1/assignment.json" --output-dir "<本輪輸出>/summary-R1"
+```
+
+在 PowerShell 中，各組交回結果且已選定採用的 attempt 後，可沿用派工參數。若換了工作階段，回到本輪目錄，套用上例的 UTF-8 設定並還原 `$cli`、`$plan`，用同一回執重建 `$files` 和 `$assignmentArgs`。有複測時，先將 `$files` 中該組的路徑換成採用的 attempt，再展開參數。
+
+```powershell
+node $cli parallel-summary --brief --plan $plan @assignmentArgs --output-dir ./summary-R1
 ```
 
 主代理明確列出本輪每組要採用的 attempt。工具讀取核准清單、各組派工檔、同目錄的 result.json 及其引用的驗證和證據。`--output-dir` 必須是尚不存在且與各組輸出互不包含的目錄，避免覆寫。兩種輸出模式均寫入完整的 `summary.json` 與 `SUMMARY.md`。

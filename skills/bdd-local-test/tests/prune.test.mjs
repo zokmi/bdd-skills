@@ -50,22 +50,32 @@ async function fixture(t) {
 
 test('prune validates the actual archive and repository before removing loose and legacy evidence', async t => {
   const f = await fixture(t);
+  async function pruneInProcess(...flags) {
+    const log = t.mock.method(console, 'log', () => {});
+    try {
+      assert.equal(await pruneCommand([...f.args, ...flags]), 0);
+      assert.equal(log.mock.callCount(), 1);
+      return JSON.parse(log.mock.calls[0].arguments[0]);
+    } finally {
+      log.mock.restore();
+    }
+  }
   await writeZip(path.join(f.output, 'evidence.zip'), [{ name: 'b.txt', data: payload }]);
   await f.publish({ owner: path.join(f.base, 'other-repo') });
-  assert.equal((await f.command('--apply')).items[0].action, 'keep');
+  assert.equal((await pruneInProcess('--apply')).items[0].action, 'keep');
   fs.unlinkSync(f.zip);
   await f.publish({ omit: true });
-  assert.equal((await f.command('--apply')).items[0].action, 'keep');
+  assert.equal((await pruneInProcess('--apply')).items[0].action, 'keep');
   fs.unlinkSync(f.zip);
   await f.publish({ archiveTopic: 'different-topic' });
-  assert.equal((await f.command('--apply')).items[0].action, 'keep');
+  assert.equal((await pruneInProcess('--apply')).items[0].action, 'keep');
   fs.unlinkSync(f.zip);
   await f.publish();
   const indexLines = fs.readFileSync(f.index, 'utf8').trim().split('\n');
   const verified = JSON.parse(indexLines[1]);
   fs.writeFileSync(f.index, indexLines[0] + '\n' + JSON.stringify({ ...verified, attachments: ['   '] }) + '\n');
-  assert.equal((await f.command('--apply')).items[0].action, 'keep');
-  assert.equal((await f.command('--allow-local-only')).items[0].action, 'prune');
+  assert.equal((await pruneInProcess('--apply')).items[0].action, 'keep');
+  assert.equal((await pruneInProcess('--allow-local-only')).items[0].action, 'prune');
   fs.writeFileSync(f.index, indexLines.join('\n') + '\n');
   const plan = await f.command();
   assert.equal(plan.items[0].action, 'prune');
@@ -73,7 +83,7 @@ test('prune validates the actual archive and repository before removing loose an
   assert.equal(fs.readFileSync(path.join(f.evidence, 'a.txt')).equals(payload), true);
   assert.equal((await f.command('--apply')).items[0].action, 'pruned');
   assert.deepEqual(fs.readdirSync(f.output), ['REPORT.md']);
-  assert.equal((await f.command('--apply')).items.length, 0);
+  assert.equal((await pruneInProcess('--apply')).items.length, 0);
 });
 
 test('retains a tracked evidence file whose topic contains git pathspec characters', async t => {

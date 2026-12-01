@@ -7,7 +7,7 @@ description: 用於撰寫或審核 BDD／Gherkin／feature 驗收情境、維護
 
 先確認使用者要撰寫情境、本批實測、引用既有結果，或整合交付。讀受測專案的 `AGENTS.md`／`CLAUDE.md`、README 與該 worktree 的 `.bdd/config.json`，以實際設定決定基準、環境與帳號。下列指引按當前工作選讀，交接提供本輪 ID、可讀的檔案路徑與證據位置。接手者無法讀取原件時，附上該項需要的內容。
 
-**只合併回 develop** 時，直接依[合併檢核](references/closeout.md#develop-合併檢核)在整合候選版本取得全單元測試通過或編譯成功，任一項即可。合併本身不觸發 BDD。既有 feature BDD 結果保留原輪次與受測 SHA。
+**只合併回 develop** 時，直接依[合併檢核](references/develop-merge.md)在整合候選版本取得全單元測試通過或編譯成功，任一項即可。合併本身不觸發 BDD。既有 feature BDD 結果保留原輪次與受測 SHA。
 
 ## 撰寫或修改情境
 
