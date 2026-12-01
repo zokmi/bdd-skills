@@ -35,10 +35,12 @@ function readFeature(file, root, hashFeatures, retainedSources) {
   return parseFeature(bytes, feature, hashFeatures);
 }
 
+export const scenarioIds = tags => tags.filter(t => /^@[A-Z]{2,3}-\d{2,}$/.test(t)).map(t => t.slice(1));
+export const scenarioMethods = tags => tags.filter(t => ['@UI', '@API', '@DB'].includes(t)).map(t => t.slice(1));
+
 export function parseFeature(bytes, feature, hashFeatures = false) {
   const scenarios = [];
   const unindexedScenarios = [];
-  const scenarioIds = tags => tags.filter(t => /^@[A-Z]{2,3}-\d{2,}$/.test(t)).map(t => t.slice(1));
   let tags = [];
   let lastTagLine;
   let docString;
@@ -67,7 +69,7 @@ export function parseFeature(bytes, feature, hashFeatures = false) {
       const rows = indexedTitle ? scenarios : unindexedScenarios;
       rows.push({
         line: i + 1, title: title[1], tags, ids,
-        methods: tags.filter(t => ['@UI', '@API', '@DB'].includes(t)).map(t => t.slice(1)),
+        methods: scenarioMethods(tags),
       });
     } else if (ids.length) {
       // Reserve stray IDs for number allocation without treating them as scenarios.

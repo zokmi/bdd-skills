@@ -136,7 +136,19 @@ test('the shared writer lock protects existing JSONL including an unterminated l
   await writeFile(index, JSON.stringify(a));
   await writeFile(index + '.lock', 'other writer');
   const add = () => withIndexLock(index, stat => appendIndexEvents(index, stat, [b]));
-  await assert.rejects(add(), /其他程序/);
+  // Start the clock, allow a real retry just before the deadline, then expire.
+  const times = [0, 4999, 5000];
+  const clock = t.mock.method(Date, 'now', () => {
+    assert.ok(times.length, 'lock should have timed out');
+    return times.shift();
+  });
+  try {
+    await assert.rejects(add(), /其他程序/);
+    assert.equal(times.length, 0);
+  } finally {
+    clock.mock.restore();
+  }
+  assert.equal(await readFile(index + '.lock', 'utf8'), 'other writer');
   assert.equal(await readFile(index, 'utf8'), JSON.stringify(a));
   await rm(index + '.lock');
   await add();

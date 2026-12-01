@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
+import { createHash } from 'node:crypto';
 import { archiveKey, readArchiveStates, withIndexLock } from './archive-index.mjs';
 import { sequentialReadOptions } from './archive-limits.mjs';
 import { git, hashStream } from './archive-pack.mjs';
@@ -241,17 +242,19 @@ function groupCandidates(states, main, accepted, topics) {
   return byTopic;
 }
 
-async function readCandidates(index, main, accepted, topics) {
-  let states = await readArchiveStates(index, { includeVerifiedOriginals: true });
+async function readCandidates(index, main, accepted, topics, version) {
+  const digest = reusableIndex(version) ? createHash('sha256') : null;
+  let states = await readArchiveStates(index, { includeVerifiedOriginals: true, digest });
   let byTopic;
-  return topic => {
+  function candidates(topic) {
     // Defer candidate validation to the per-topic checks that report a keep decision.
     if (!byTopic) {
       byTopic = groupCandidates(states, main, accepted, topics);
       states = undefined;
     }
     return byTopic.get(topicKey(topic));
-  };
+  }
+  return { candidates, version, sha256: digest?.digest('hex').toUpperCase() };
 }
 
 function sameProof(previous, current) {
@@ -311,9 +314,18 @@ function keepItem(item, error) {
   item.reason = error.message;
 }
 
+function reusableIndex(version) {
+  return version?.isFile() && version.nlink === 1n && version.size > 0n && version.dev > 0n && version.ino > 0n &&
+    typeof version.mtimeNs === 'bigint' && typeof version.ctimeNs === 'bigint';
+}
+
+function indexVersion(index) {
+  try { return stat(index); } catch { return undefined; }
+}
+
 function indexUnchanged(index, version) {
-  try { return version && sameVersion(version, stat(index)); }
-  catch { return false; } // Reacquire and replay before attempting another topic.
+  const current = indexVersion(index);
+  return version && current?.nlink === 1n && sameVersion(version, current);
 }
 
 async function applyBatch(pending, context) {
@@ -324,12 +336,22 @@ async function applyBatch(pending, context) {
     try {
       await withIndexLock(index, async () => {
         const version = stat(index);
-        const latest = await readCandidates(index, context.worktrees[0], context.accepted, pending.slice(next));
+        const cached = context.indexCache;
+        const reusable = reusableIndex(version);
+        // Even a same-inode, same-size rewrite can retain both timestamps between locks.
+        let latest;
+        if (cached && reusable && sameVersion(cached.version, version)) {
+          const input = fs.createReadStream(index, { ...sequentialReadOptions(version.size), end: Number(version.size) - 1 });
+          if (await hashStream(input) === cached.sha256) latest = cached;
+        }
+        latest ??= await readCandidates(index, context.worktrees[0], context.accepted,
+          reusable ? context.topics : pending.slice(next), version);
         if (!indexUnchanged(index, version)) throw new Error('封存索引已變動，請重試');
+        context.indexCache = reusable ? latest : null;
         const deadline = performance.now() + 1000;
         do {
           const plan = pending[next++];
-          try { applyVerifiedTopic(plan, latest(plan.item.topic), context.repo); }
+          try { applyVerifiedTopic(plan, latest.candidates(plan.item.topic), context.repo); }
           catch (error) { keepItem(plan.item, error); }
           // Writers using the index lock cannot invalidate this read. Yield between
           // topics after a slow deletion or if the index was edited outside the lock.
@@ -384,8 +406,10 @@ export async function pruneCommand(args) {
       }
       summary.items.push(item);
     }
-    const candidates = await readCandidates(index, worktrees[0], accepted, topics);
-    const context = { repo, worktrees, candidates, index, accepted };
+    const version = applied && topics.length ? indexVersion(index) : null;
+    const initial = await readCandidates(index, worktrees[0], accepted, topics, version);
+    const indexCache = initial.sha256 && indexUnchanged(index, version) ? initial : null;
+    const context = { repo, worktrees, candidates: initial.candidates, index, accepted, topics, indexCache };
     const preflight = trackedPreflight(repo, topics);
     for (const { item, roots } of topics) {
       try {

@@ -573,6 +573,7 @@ test('compact quality plans round-trip and previews keep the full plan and block
   const full = plan(), compact = plan('--compact');
   const reduced = compact.selected[0];
   assert.equal(Object.hasOwn(reduced, 'reason'), false);
+  const compactPreview = { ...structuredClone(reduced), reason: full.selected[0].reason };
   for (const row of [...reduced.scenarios, ...reduced.unindexedScenarios]) {
     if (!row.tags) continue; // The dangling tag still carries its original IDs.
     assert.equal(Object.hasOwn(row, 'ids') || Object.hasOwn(row, 'methods'), false);
@@ -605,6 +606,7 @@ test('compact quality plans round-trip and previews keep the full plan and block
     return JSON.parse(result.stdout);
   };
   assert.deepEqual(inspect('--feature', feature), full.selected[0]);
+  assert.deepEqual(inspect('--feature', feature, '--compact'), compactPreview);
   const diagnostics = { bddStatus: 'BLOCKED', staticPassed: true, lint: full.lint, unmatched: full.unmatched, blockers: [] };
   assert.deepEqual(inspect(), diagnostics);
   assert.deepEqual(inspect('--section', 'engineering'), { ...diagnostics, engineeringChecks: [] });
@@ -633,7 +635,10 @@ test('stored preview reads requested Features in order once and returns engineer
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-stored-preview-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'preview.json');
-  const orders = { feature: 'orders.feature', scenarios: [{ ids: ['OR-01'] }] };
+  const tagged = { tags: ['@OR-01', '@UI', '@API', '@UI'], ids: ['OR-01'], methods: ['UI', 'API', 'UI'] };
+  const legacy = [{ ids: ['OR-03'], unattached: true }, { ...tagged, unattached: true },
+    { ...tagged, ids: ['OR-07'] }, { ...tagged, tags: 'legacy' }];
+  const orders = { feature: 'orders.feature', reason: 'mapped', scenarios: [tagged], unindexedScenarios: legacy };
   const returns = { feature: '退貨.feature', scenarios: [], requiresFullFeature: true };
   const diagnostics = { bddStatus: 'BLOCKED', staticPassed: false, blockers: ['review pending'],
     lint: [{ rule: 'missing-method-tag' }], unmatched: ['other.js'] };
@@ -652,11 +657,18 @@ test('stored preview reads requested Features in order once and returns engineer
   qualityPlan([...args, '--feature', returns.feature, '--feature', orders.feature, '--feature', returns.feature]);
   assert.deepEqual(output.pop(), [returns, orders, returns]);
   assert.equal(reads, 1);
+  qualityPlan([...args, '--compact', '--feature', orders.feature, '--feature', returns.feature, '--feature', orders.feature]);
+  const compactOrders = { ...orders, scenarios: [{ tags: tagged.tags }] };
+  assert.deepEqual(output.pop(), [compactOrders, returns, compactOrders]);
+  assert.equal(reads, 2);
   qualityPlan([...args, '--section', 'engineering']);
   assert.deepEqual(output.pop(), { ...diagnostics, engineeringChecks });
   assert.throws(() => qualityPlan(['--read-preview', file, '--sha256', '0'.repeat(64),
-    '--feature', orders.feature, '--feature', 'missing.feature']), /SHA-256/);
+    '--compact', '--feature', orders.feature, '--feature', 'missing.feature']), /SHA-256/);
+  assert.throws(() => qualityPlan([...args, '--compact', '--feature', orders.feature, '--feature', 'missing.feature']), /未選入/);
   for (const flags of [
+    [...args, '--compact'],
+    [...args, '--section', 'engineering', '--compact'],
     [...args, '--section', 'engineering', '--feature', orders.feature],
     [...args, '--section', 'unknown'],
     [...args, '--feature', ' ', '--feature', orders.feature],

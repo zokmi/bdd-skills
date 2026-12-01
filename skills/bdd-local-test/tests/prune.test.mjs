@@ -247,8 +247,19 @@ test('invalid prune topics fail without cleaning an eligible topic', async t => 
   await rejects('--topic', topic);
 });
 
-test('apply replays one authoritative index per small batch', async t => {
+function mockIndexStat(t, index, change) {
+  const lstat = fs.lstatSync;
+  t.mock.method(fs, 'lstatSync', (file, options) => {
+    const stat = lstat(file, options);
+    if (file === index && options?.bigint && stat) change(stat);
+    return stat;
+  });
+}
+
+test('apply reuses a stable archive index across batches', async t => {
   const f = await batchFixture(t, 8);
+  // Exercise high-resolution metadata regardless of the fixture filesystem's timestamps.
+  mockIndexStat(t, f.index, stat => { stat.ctimeNs |= 1n; });
   const parse = JSON.parse;
   const firstEvent = fs.readFileSync(f.index, 'utf8').split('\n', 1)[0];
   let replays = 0, summary;
@@ -260,9 +271,58 @@ test('apply replays one authoritative index per small batch', async t => {
   t.mock.method(console, 'log', value => { summary = parse(value); });
   await pruneCommand([...f.args, '--apply']);
   assert.deepEqual(summary.items.map(i => i.action), Array(8).fill('pruned'));
-  assert.equal(replays, 3);
+  assert.equal(replays, 1);
   assert.equal(summary.prunableBytes, payload.length * 8);
 });
+
+for (const change of ['replacement', 'replacement without file identity', 'in-place edit']) {
+  test('apply observes a same-size index ' + change + ' between batches', async t => {
+    const f = await batchFixture(t, 5);
+    const last = f.ordered.at(-1);
+    const replacement = f.index + '.new';
+    const rows = fs.readFileSync(f.index, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
+    rows.find(row => row.event === 'status' && row.archive === last.zip).attachments = [' '];
+    fs.writeFileSync(replacement, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+    for (const file of [f.index, replacement]) fs.utimesSync(file, 1700000000, 1700000000);
+    const original = fs.statSync(f.index, { bigint: true });
+    const updated = fs.statSync(replacement, { bigint: true });
+    assert.equal(updated.size, original.size);
+    assert.equal(updated.mtimeNs, original.mtimeNs);
+
+    // Rapid, equal-size writes can share the same observed timestamps even on NTFS.
+    mockIndexStat(t, f.index, stat => {
+      stat.ctimeNs = original.ctimeNs | 1n;
+      if (change === 'replacement without file identity') stat.ino = 0n;
+    });
+    const open = fs.createReadStream;
+    t.mock.method(fs, 'createReadStream', (file, options) => {
+      if (file === last.zip) {
+        assert.equal(fs.existsSync(f.ordered[3].evidence), false);
+        assert.equal(fs.existsSync(f.index + '.lock'), false);
+        if (change === 'in-place edit') {
+          const before = fs.lstatSync(f.index, { bigint: true });
+          fs.writeFileSync(f.index, fs.readFileSync(replacement));
+          fs.utimesSync(f.index, 1700000000, 1700000000);
+          fs.unlinkSync(replacement);
+          const after = fs.lstatSync(f.index, { bigint: true });
+          for (const key of ['dev', 'ino', 'mode', 'nlink', 'size', 'mtimeNs', 'ctimeNs']) {
+            assert.equal(after[key], before[key], key);
+          }
+        } else {
+          fs.renameSync(replacement, f.index);
+        }
+      }
+      return open(file, options);
+    });
+    let summary;
+    t.mock.method(console, 'log', text => { summary = JSON.parse(text); });
+    assert.equal(await pruneCommand([...f.args, '--apply']), 0);
+    assert.equal(fs.existsSync(replacement), false);
+    assert.deepEqual(summary.items.map(i => i.action), ['pruned', 'pruned', 'pruned', 'pruned', 'keep']);
+    assert.match(summary.items.at(-1).reason, /索引狀態已變動/);
+    assert.deepEqual(fs.readFileSync(path.join(last.evidence, 'a.txt')), payload);
+  });
+}
 
 test('prune batches the literal Git preflight and reports tracked evidence per topic', async t => {
   const f = await batchFixture(t, 5);

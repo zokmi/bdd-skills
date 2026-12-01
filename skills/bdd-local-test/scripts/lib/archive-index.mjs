@@ -55,9 +55,11 @@ export function archiveKey(archive) {
   return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
 }
 
-async function* indexEvents(index, stat, priorIssue) {
+async function* indexEvents(index, stat, priorIssue, digest) {
   if (!stat?.size) return;
-  const input = createReadStream(index, { encoding: 'utf8', end: stat.size - 1 });
+  const input = createReadStream(index, { end: stat.size - 1 });
+  // Hash the exact bytes replayed below, before readline decodes UTF-8 and removes line endings.
+  if (digest) input.on('data', chunk => digest.update(chunk));
   const lines = createInterface({ input, crlfDelay: Infinity });
   let replacement;
   try {
@@ -93,10 +95,10 @@ export function archiveIssue({ issue, sourceDir, topic }, { includeBatchDirector
   return topic?.match(/^(\d+)-/)?.[1] ?? '';
 }
 
-export async function readArchiveStates(index, { archive, includeVerifiedOriginals = false } = {}) {
+export async function readArchiveStates(index, { archive, includeVerifiedOriginals = false, digest } = {}) {
   const states = new Map();
   const wanted = archive && archiveKey(archive);
-  for await (const event of indexEvents(index, await indexStat(index), key => states.get(key)?.issue)) {
+  for await (const event of indexEvents(index, await indexStat(index), key => states.get(key)?.issue, digest)) {
     const key = archiveKey(event.archive);
     if (wanted && wanted !== key) continue;
     if (event.event === 'created') {

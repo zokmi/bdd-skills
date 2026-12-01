@@ -1,4 +1,4 @@
-import { parseArgs } from 'node:util';
+import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -7,7 +7,7 @@ import { validateEngineeringChecks } from './engineering-checks.mjs';
 import { readGitBlobs } from './git-blobs.mjs';
 import { changedPaths, commit, repoRoot } from './git-changes.mjs';
 import { lint } from './module-lint.mjs';
-import { moduleIndex, findImpact, parseFeature, reviewableScenarios } from './module-index.mjs';
+import { moduleIndex, findImpact, parseFeature, reviewableScenarios, scenarioIds, scenarioMethods } from './module-index.mjs';
 import { git, probeCheckoutMetadata, treeEntriesAt } from './verification-git.mjs';
 import { previousWorktreeChanges } from './worktree-snapshot.mjs';
 import { resolveNewOutput, writeNewFile } from './write-new-file.mjs';
@@ -22,19 +22,29 @@ function savePlan({ file, staged }, plan) {
   return sha256Of(content);
 }
 
+function compactRow(row) {
+  if (!row.tags || row.unattached) return row;
+  const { ids, methods, ...rest } = row;
+  return rest;
+}
+
+function compactStoredRow(row) {
+  // Older or externally produced previews may carry fields that their tags cannot reconstruct.
+  const tags = row?.tags;
+  if (!Array.isArray(tags) || !tags.every(tag => typeof tag === 'string') ||
+      !isDeepStrictEqual(row.ids, scenarioIds(tags)) || !isDeepStrictEqual(row.methods, scenarioMethods(tags))) return row;
+  return compactRow(row);
+}
+
+function compactFeature({ reason, scenarios, unindexedScenarios, ...feature }, reduceRow, inheritedReason) {
+  const rows = list => Array.isArray(list) ? list.map(reduceRow) : list;
+  return { ...feature, scenarios: rows(scenarios),
+    ...(unindexedScenarios !== undefined && { unindexedScenarios: rows(unindexedScenarios) }),
+    ...(reason !== inheritedReason && { reason }) };
+}
+
 function compactPlan(plan) {
-  // Tagged rows derive both lists from their tags. A dangling tag row has only IDs.
-  const compactRow = row => {
-    if (!row.tags) return row;
-    const { ids, methods, ...rest } = row;
-    return rest;
-  };
-  const selected = plan.selected.map(({ reason, scenarios, unindexedScenarios, ...feature }) => ({
-    ...feature, scenarios: scenarios.map(compactRow),
-    ...(unindexedScenarios && { unindexedScenarios: unindexedScenarios.map(compactRow) }),
-    ...(reason !== plan.reason && { reason }),
-  }));
-  return { ...plan, selected };
+  return { ...plan, selected: plan.selected.map(f => compactFeature(f, compactRow, plan.reason)) };
 }
 
 function preview(plan, output) {
@@ -53,12 +63,12 @@ function preview(plan, output) {
   };
 }
 
-function previewFeatures(selected, paths) {
+function previewFeatures(selected, paths, compact) {
   const missing = new Set(paths);
   const found = new Map();
   for (const row of selected) {
     if (!missing.delete(row.feature)) continue;
-    found.set(row.feature, row);
+    found.set(row.feature, compact ? compactFeature(row, compactStoredRow) : row);
     if (!missing.size) break;
   }
   if (missing.size) throw new Error('計畫未選入指定 Feature：' + missing.values().next().value);
@@ -66,7 +76,8 @@ function previewFeatures(selected, paths) {
 }
 
 function readPreview(v) {
-  const allowed = ['read-preview', 'sha256', 'feature', 'section'];
+  const allowed = ['read-preview', 'sha256', 'feature', 'section', 'compact'];
+  if (v.compact && !v.feature) throw new Error('--read-preview 的 --compact 須搭配 --feature');
   if (!v['read-preview']?.trim() || !/^[a-f\d]{64}$/i.test(v.sha256 ?? '') ||
       v.feature?.some(name => !name.trim()) || (v.section !== undefined && (v.section !== 'engineering' || v.feature)) ||
       Object.keys(v).some(key => !allowed.includes(key))) {
@@ -77,7 +88,7 @@ function readPreview(v) {
   const plan = JSON.parse(bytes);
   if (!Array.isArray(plan?.selected) || !Array.isArray(plan.lint) || !Array.isArray(plan.unmatched) ||
       !['BLOCKED', 'SKIPPED', 'PENDING'].includes(plan.bddStatus)) throw new Error('無效的選測預覽檔');
-  if (v.feature) return previewFeatures(plan.selected, v.feature);
+  if (v.feature) return previewFeatures(plan.selected, v.feature, v.compact);
   const { bddStatus, staticPassed, lint, unmatched, blockers = [] } = plan;
   const diagnostics = { bddStatus, staticPassed, lint, unmatched, blockers };
   if (v.section === 'engineering') {
