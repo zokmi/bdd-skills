@@ -52,7 +52,7 @@ test('parallel summary checks masking hashes and verification rounds, deduplicat
   fs.mkdirSync(evidence, { recursive: true });
   fs.mkdirSync(coord, { recursive: true });
   const git = (...args) => execFileSync('git', ['-C', temp, ...args], { encoding: 'utf8' }).trim();
-  git('init', '-q');
+  git('init', '-q', '--template=');
   git('-c', 'user.name=Fixture', '-c', 'user.email=bdd@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'fixture');
   const head = git('rev-parse', 'HEAD');
   const [a, r] = ['assignment', 'result'].map(contractExample);
@@ -280,7 +280,7 @@ test('shared checkout queries stay bounded and a concurrent remote change preven
   fs.mkdirSync(temp);
   fs.symlinkSync(temp, workDirAlias, linkType);
   const git = (...args) => execFileSync('git', ['-C', temp, ...args], { encoding: 'utf8' }).trim();
-  git('init', '-q');
+  git('init', '-q', '--template=');
   git('-c', 'user.name=Fixture', '-c', 'user.email=bdd@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'fixture');
   const head = git('rev-parse', 'HEAD');
   const url = 'https://example.invalid/fixture.git';
@@ -349,7 +349,7 @@ test('shared checkout queries stay bounded and a concurrent remote change preven
 
   const independent = path.join(temp, 'independent');
   fs.mkdirSync(independent);
-  git('-C', independent, 'init', '-q');
+  git('-C', independent, 'init', '-q', '--template=');
   git('-C', independent, '-c', 'user.name=Fixture', '-c', 'user.email=bdd@example.invalid',
     '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'independent');
   git('-C', independent, 'remote', 'add', 'origin', url);
@@ -405,6 +405,18 @@ test('shared checkout queries stay bounded and a concurrent remote change preven
   assert.ok(mixed.issues.includes('D: Recorded HEAD is not an existing full commit SHA'));
 });
 
+test('separate existing summary directories resolve directly without metadata probes', t => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-summary-direct-'));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const group = path.join(temp, 'group'), destination = path.join(temp, 'summary');
+  fs.mkdirSync(group);
+  fs.mkdirSync(destination);
+  const stat = t.mock.method(fs, 'lstatSync');
+  checkSeparateDirectories(group, destination);
+  assert.equal(stat.mock.callCount(), 0);
+  assert.throws(() => checkSeparateDirectories(group, path.join(group, 'missing', 'report')), /separate from group/);
+});
+
 test('summary destination cannot alias group output through a directory link', t => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-summary-link-'));
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
@@ -425,7 +437,7 @@ test('approved assignments account for the entire plan even when the caller omit
   const repo = path.join(temp, 'checkout');
   fs.mkdirSync(repo);
   const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
-  git('init', '-q');
+  git('init', '-q', '--template=');
   fs.writeFileSync(path.join(repo, 'list.feature'), '@AA-01\nScenario: First\n@BB-01\nScenario: Second\n');
   git('add', 'list.feature');
   git('-c', 'user.name=Fixture', '-c', 'user.email=bdd@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'fixture');
@@ -563,7 +575,7 @@ test('summary batches historical Features across groups and isolates a missing p
   const repo = path.join(root, 'checkout');
   fs.mkdirSync(repo);
   const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
-  git('init', '-q');
+  git('init', '-q', '--template=');
   const features = ['one.feature', '中文 two.feature', 'three.feature', 'absent.feature'];
   const ids = ['AA-01', 'AA-02', 'AA-03', 'AA-04'];
   for (const [i, feature] of features.slice(0, 3).entries()) {

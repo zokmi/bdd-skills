@@ -16,10 +16,15 @@ function below(parent, child) {
 }
 
 // A new output directory can still alias a group through a junction in its parent.
-function canonical(file) {
+function resolveAncestor(file) {
   if (fs.lstatSync(file, { throwIfNoEntry: false })) return fs.realpathSync.native(file);
   if (path.dirname(file) === file) throw new Error('Cannot resolve output path: ' + file);
-  return path.join(canonical(path.dirname(file)), path.basename(file));
+  return path.join(resolveAncestor(path.dirname(file)), path.basename(file));
+}
+
+function canonical(file) {
+  try { return fs.realpathSync.native(file); }
+  catch { return resolveAncestor(file); }
 }
 
 export function checkSeparateDirectories(root, destination) {
@@ -60,12 +65,12 @@ function checkedArtifact(root, relativeName, reference) {
   if (!below(root, file) || file === root) throw new Error('Artifact escapes outputDir: ' + reference);
   const parts = ['', ...path.relative(root, file).split(path.sep)];
   let current = root;
-  for (const part of parts) {
+  for (const [index, part] of parts.entries()) {
     current = path.join(current, part);
     const stat = fs.lstatSync(current, { throwIfNoEntry: false });
     if (!stat) throw new MissingArtifact(reference, current);
     if (stat.isSymbolicLink()) throw new Error('Linked artifact not accepted: ' + reference);
-    if (!path.relative(current, file) && !stat.isFile()) throw new Error('Missing artifact: ' + reference);
+    if (index === parts.length - 1 && !stat.isFile()) throw new Error('Missing artifact: ' + reference);
   }
   return file;
 }

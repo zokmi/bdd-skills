@@ -13,6 +13,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { assertSlotIp, assertPort, routeOptions, routeLocalhostToSlot, buildCliSnippet } from '../scripts/lib/routing.mjs';
 import { assertRoleName, resolveApiUrl, extractToken, assertNoCredentials } from '../scripts/lib/api-helpers.mjs';
 import { parseConnectionString, toMssqlConfig } from '../scripts/lib/connection-string.mjs';
+import { main as routeSnippet } from '../scripts/route-snippet.mjs';
 import { createApi } from '../scripts/api.mjs';
 import { createDb, resolveConnectionString } from '../scripts/db.mjs';
 
@@ -197,9 +198,9 @@ test('CLI reads BOM config and isolated preflight port mappings', async (t) => {
   await fixture.visit('https://localhost:82/');
   assert.equal(fixture.events[0][1], 'https://127.0.0.3:83/');
   assert.equal(run('127.0.0.1').status, 2);
-  assert.equal(run('--prepared').status, 2);
+  assert.throws(() => routeSnippet(['--prepared']), /Usage:/);
   fs.writeFileSync(file, '{}');
-  assert.equal(run('--prepared', file).status, 2);
+  assert.throws(() => routeSnippet(['--prepared', file]), /isolated preflight/);
 });
 
 test('API names, address, protocol and token path validation', () => {
