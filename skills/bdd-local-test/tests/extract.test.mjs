@@ -35,6 +35,13 @@ test('inventory checks shared parent chains once and detects ancestor file confl
   const inventory = await planArchiveInventory(entries, to);
   assert.equal(inventory.files.size, 20);
   assert.equal(parentWalks, 1);
+  parentWalks = 0;
+  await planArchiveInventory(entries.map(item => ({ ...item, name: item.name + '/child' })), to);
+  assert.equal(parentWalks, 1, 'cousins share verified ancestor directories');
+  parentWalks = 0;
+  const deep = { name: 'unrelated/' + 'deep/'.repeat(40) + 'file', size: 1 };
+  await planArchiveInventory([deep, ...entries], to);
+  assert.equal(parentWalks, 1, 'an unusually deep entry must not evict ordinary siblings');
   await assert.rejects(planArchiveInventory([...entries, { name: 'topic/reports', size: 0 }], to), /檔案與目錄路徑衝突/);
   await assert.rejects(planArchiveInventory(entries, to, { maxOutputBytes: 19 }), /位元組上限/);
 });

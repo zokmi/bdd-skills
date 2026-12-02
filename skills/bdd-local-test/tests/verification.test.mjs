@@ -444,9 +444,10 @@ test('brief checks retain the recorded outcome and return full diagnostics when 
     if (verdict === 'current') assert.deepEqual(check(0, '--brief'), brief);
   }
   fs.appendFileSync(source, 'edited');
-  const dirty = check(1);
+  const dirty = check(1, '--brief');
+  assert.deepEqual(dirty.commits.map(c => [c.source, c.status]), round.commits.map(c => [c.sha, 'same']));
   assert.deepEqual(dirty.dirtyPaths, ['amount']);
-  assert.deepEqual(check(1, '--brief'), dirty);
+  assert.deepEqual(briefCheck(dirty, false, verificationPath, 0), dirty);
   const { commits, ...diagnostics } = dirty;
   assert.deepEqual(check(1, '--brief-rerun'), {
     ...diagnostics, verificationPath, roundIndex: 0, sameCommitCount: commits.length, commitExceptions: [],
@@ -485,8 +486,8 @@ test('brief checks retain the recorded outcome and return full diagnostics when 
   }
   assert.deepEqual(rebuilt, all);
   const exceptionsRound = { ...round, commits: exceptions };
-  fs.writeFileSync(verificationPath, JSON.stringify({ rounds: [exceptionsRound] }));
-  const exceptionsOnly = check(1);
+  // These three entries were classified with real Git above. Only the receipt format changes.
+  const exceptionsOnly = { ...details, commits: [all[1], all[3], all[4]] };
   assert.deepEqual(briefCheck(structuredClone(exceptionsOnly), true, verificationPath, 0), exceptionsOnly);
   const indexed = briefCheck(exceptionsOnly, false, verificationPath, 0, exceptionsRound);
   assert.deepEqual(indexed.commitMatches, {

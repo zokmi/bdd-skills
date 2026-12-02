@@ -119,14 +119,15 @@ export async function planArchiveInventory(entries, destination, {
     remaining -= item.size;
     if (remaining < 0) throw new Error('封存超出還原位元組上限：' + maxOutputBytes);
     if (directories.has(pathKey(item.file))) throw new Error('封存檔案與目錄路徑衝突：' + item.file);
-    // The complete ZIP file map is fixed here; siblings share this ancestor check.
+    // The ZIP file map is complete. A checked directory's ancestors are safe too.
     const parent = path.dirname(item.file);
-    const key = pathKey(parent);
-    if (checkedParents.has(key)) continue;
     for (let dir = parent; dir !== destination; dir = path.dirname(dir)) {
-      if (files.has(pathKey(dir))) throw new Error('封存檔案與目錄路徑衝突：' + dir);
+      const key = pathKey(dir);
+      if (checkedParents.has(key)) break;
+      if (files.has(key)) throw new Error('封存檔案與目錄路徑衝突：' + dir);
+      // Always cache direct parents for siblings. Bound extra keys for deep ZIP names.
+      if (dir === parent || checkedParents.size < files.size) checkedParents.add(key);
     }
-    checkedParents.add(key);
   }
   return { files, manifest, folder, verifiedFiles };
 }
