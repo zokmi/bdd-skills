@@ -96,7 +96,8 @@ export function deduplicate(entries) {
   for (const entry of entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
     const key = entry.name.toLowerCase();
     let ancestor = path.posix.dirname(key);
-    while (ancestor !== '.') {
+    // A known directory already has its entire parent chain registered.
+    while (ancestor !== '.' && !directories.has(ancestor)) {
       if (paths.has(ancestor)) throw new Error(`封存內的檔案與目錄衝突：${entry.name}`);
       directories.add(ancestor);
       ancestor = path.posix.dirname(ancestor);

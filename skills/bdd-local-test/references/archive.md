@@ -18,7 +18,7 @@
 | 登記、檢查及補套截圖遮罩 | `bdd.mjs mask-evidence` |
 | 建立封存並登記索引 | `bdd.mjs archive` |
 | 還原封存及別名 | `bdd.mjs extract` |
-| 查詢、匯入及標記封存 | `bdd.mjs archive-index` |
+| [查詢與標記封存](archive-index.md)、[匯入](#遷移舊資料使用者要求搬移時) | `bdd.mjs archive-index` |
 | 重新壓縮既有封存 | `bdd.mjs recompress` |
 | 預覽或執行證據清理 | `bdd.mjs prune` |
 
@@ -113,31 +113,7 @@ node "<skill 目錄>/scripts/bdd.mjs" recompress --archive <zip>
 
 ## 索引與狀態
 
-`index.jsonl` 每行一個事件，只增不改；每個封存檔的目前狀態以最後一筆 `status` 為準：
-
-| 狀態 | 意義 |
-|------|------|
-| `local-only` | 剛建立，只在本機 |
-| `uploaded` | 已上傳 issue，尚未確認可下載 |
-| `uploaded-verified` | 已上傳並確認附件可下載；**只有這個狀態允許清理工作區證據** |
-| `superseded` | 同主題有更新的封存；檔案保留，但不再當作清理依據 |
-
-`recompressed` 事件只換檔案內容，不改狀態。
-
-上傳並確認後登記（附件 ID 或網址必填；登記前會重算 SHA-256，與建立時不同就拒絕）：
-
-```bash
-node "<skill 目錄>/scripts/bdd.mjs" archive-index --mark --archive <zip> --status uploaded-verified --attachment <附件 ID 或網址>
-```
-
-查多筆封存時可用 `--brief` 取得路徑、單號、主題、狀態、檔案存否、附件及適用的 `legacy`／`recompressed` 標記。要看某筆的 SHA-256、commit 或時間，把該筆的 `archive` 原值交給 `--entry`。封存庫內的路徑相對於 `archiveRoot`，庫外為絕對路徑。
-
-```bash
-node "<skill 目錄>/scripts/bdd.mjs" archive-index --list --repo . --issue <單號> --brief
-node "<skill 目錄>/scripts/bdd.mjs" archive-index --list --repo . --entry "<archive 路徑>"
-```
-
-`--list` 預設列出完整紀錄。`--issue`、`--topic` 和 `--entry` 可合併篩選，無符合紀錄時回傳空清單。`--archive` 用來定位索引。
+查詢歷史封存、核對附件及標記狀態時，依[封存索引](archive-index.md)。
 
 ## 清理工作區證據
 

@@ -200,13 +200,13 @@ test('unreachable commits without patch IDs use subjects and only mixed patches 
   check('mixed', [empty, patch], [[marker, 'subject', replacement], [change, 'patch', replacement]], 1);
 });
 
-function importHistory(repo, base, length) {
+function importHistory(repo, base, length, { editReadme = false } = {}) {
   // A single import keeps the deep history inexpensive on Windows.
   const history = Array.from({ length }, (_, index) => {
     const n = index + 1;
     return ['commit refs/heads/tested', 'mark :' + n, 'committer Fixture <fixture@example.invalid> ' + (1700000000 + n) + ' +0000',
       'data <<END', 'tested ' + n, 'END', 'from ' + (index ? ':' + index : base),
-      'M 100644 inline readme', 'data <<END', String(n), 'END', '', ''].join('\n');
+      ...(editReadme ? ['M 100644 inline readme', 'data <<END', String(n), 'END'] : []), '', ''].join('\n');
   });
   execFileSync('git', ['fast-import', '--quiet'], { cwd: repo, input: history.join('') + 'done\n' });
 }
@@ -238,7 +238,7 @@ test('large verification histories adapt their batch and fall back beyond its bo
 
 test('mixed and truncated histories classify original SHAs, tag objects and missing objects independently', t => {
   const { repo, output, git, base, run, args } = fixture(t);
-  importHistory(repo, base, 48);
+  importHistory(repo, base, 48, { editReadme: true });
   git('switch', '-q', 'tested');
   const chain = git('rev-list', '--reverse', base + '..HEAD').split(/\r?\n/);
   const selected = [1, 8, 11, 46, 47, 48].map(n => chain[n - 1]);

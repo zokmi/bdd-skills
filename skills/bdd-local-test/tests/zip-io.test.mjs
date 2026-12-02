@@ -16,6 +16,20 @@ async function fixture(t) {
   return { dir, zip: path.join(dir, 'archive.zip') };
 }
 
+test('archive deduplication reuses shared directories and rejects file-directory collisions in either order', t => {
+  const files = Array.from({ length: 24 }, (_, i) => ({
+    name: 'evidence/shared/deep/' + String(i).padStart(2, '0'), sha256: 'identical', size: 1,
+  }));
+  const dirname = t.mock.method(path.posix, 'dirname');
+  const { stored, aliases } = deduplicate(files);
+  assert.deepEqual(stored, [files[0]]);
+  assert.deepEqual(Object.entries(aliases), files.slice(1).map(f => [f.name, files[0].name]));
+  assert.ok(dirname.mock.callCount() <= files.length + 3, 'walk each shared ancestor once');
+  for (const pair of [['A', 'a/deep/file'], ['A/deep/file', 'a']]) {
+    assert.throws(() => deduplicate(pair.map(name => ({ name, sha256: name, size: 1 }))), /檔案與目錄衝突|重複的路徑/);
+  }
+});
+
 test('streams file and memory entries, retaining their names, content and source timestamps', async t => {
   const { dir, zip } = await fixture(t);
   const source = path.join(dir, 'report.md');
