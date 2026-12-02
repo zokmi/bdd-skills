@@ -253,7 +253,9 @@ function groupCandidates(states, main, accepted, topics) {
 async function readCandidates(index, main, accepted, topics, version, requestedTopic) {
   const digest = reusableIndex(version) ? createHash('sha256') : null;
   const topic = requestedTopic ?? (topics.length === 1 ? topics[0].item.topic : undefined);
-  let states = await readArchiveStates(index, { includeVerifiedOriginals: true, digest, topic });
+  // Keep replay order and cross-issue replacement checks, but expand only eligible topics.
+  const wantedTopics = topic === undefined ? new Set(topics.map(({ item }) => item.topic.toLowerCase())) : undefined;
+  let states = await readArchiveStates(index, { includeVerifiedOriginals: true, digest, topic, topics: wantedTopics });
   let byTopic;
   function candidates(topic) {
     // Defer candidate validation to the per-topic checks that report a keep decision.

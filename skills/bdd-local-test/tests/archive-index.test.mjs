@@ -248,9 +248,11 @@ test('an upload needs an attachment identifier and marking never certifies a cha
   const { archive } = await run(...importArgs);
   const mark = ['--mark', '--archive', archive, '--status', 'uploaded-verified'];
   const before = await readFile(index);
-  await assert.rejects(run(...mark), /附件/);
+  await assert.rejects(archiveIndexCommand(mark), /附件/);
+  assert.deepEqual(await readFile(index), before);
   await writeFile(archive, 'modified');
-  await assert.rejects(run(...mark, '--attachment', '42'), /SHA-256/);
+  await assert.rejects(archiveIndexCommand([...mark, '--attachment', '42']), /SHA-256/);
+  assert.equal(await readFile(archive, 'utf8'), 'modified');
   assert.deepEqual(await readFile(index), before);
 });
 

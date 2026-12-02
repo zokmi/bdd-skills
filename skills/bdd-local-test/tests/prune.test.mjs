@@ -311,6 +311,9 @@ test('a scoped prune builds only matching archive states in preview and locked r
     return set.call(this, key, value);
   });
   t.mock.method(console, 'log', value => { summary = JSON.parse(value); });
+  await pruneCommand(f.args);
+  assert.equal(fullStates, 3, 'a multi-topic preview only expands the three topics with evidence');
+  fullStates = 0;
   const args = [...f.args, '--topic', topic, '--allow-local-only'];
   await pruneCommand(args);
   assert.equal(summary.items[0].action, 'prune');

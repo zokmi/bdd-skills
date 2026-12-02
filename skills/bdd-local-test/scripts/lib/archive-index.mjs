@@ -96,7 +96,7 @@ export function archiveIssue({ issue, sourceDir, topic }, { includeBatchDirector
   return topic?.match(/^(\d+)-/)?.[1] ?? '';
 }
 
-export async function readArchiveStates(index, { archive, issue, topic, includeVerifiedOriginals = false, digest } = {}) {
+export async function readArchiveStates(index, { archive, issue, topic, topics, includeVerifiedOriginals = false, digest } = {}) {
   const states = new Map();
   const wanted = archive && archiveKey(archive);
   const wantedIssue = issue?.toLowerCase(), wantedTopic = topic?.toLowerCase();
@@ -113,7 +113,8 @@ export async function readArchiveStates(index, { archive, issue, topic, includeV
     if (event.event === 'created') {
       const eventIssue = archiveIssue(event) || (event.issue ?? null);
       if ((wantedIssue && String(eventIssue ?? '').toLowerCase() !== wantedIssue) ||
-          (wantedTopic && String(event.topic ?? '').toLowerCase() !== wantedTopic)) {
+          (wantedTopic && String(event.topic ?? '').toLowerCase() !== wantedTopic) ||
+          (topics && !topics.has(String(event.topic ?? '').toLowerCase()))) {
         // Keep the original position if a later creation at this path matches the filters.
         states.set(key, null);
         continue;

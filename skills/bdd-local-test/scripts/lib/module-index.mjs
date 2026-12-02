@@ -140,8 +140,10 @@ function moduleIndex(root, { hashFeatures = false, moduleName, retainedSources }
       for (const entry of matches.sort(compareEntries)) visit(path.join(dir, entry.name), rest);
       return;
     }
-    entries.sort(compareEntries);
-    const files = entries.filter(e => e.isFile() || (e.isSymbolicLink() &&
+    // Only directories, manifests and Feature files participate in the index.
+    const relevant = entries.filter(entry => entry.isDirectory() || /^module\.md$|\.feature$/i.test(entry.name));
+    relevant.sort(compareEntries);
+    const files = relevant.filter(e => e.isFile() || (e.isSymbolicLink() &&
       fs.statSync(path.join(dir, e.name), { throwIfNoEntry: false })?.isFile()));
     const features = files.filter(e => /\.feature$/i.test(e.name)).map(e => path.join(dir, e.name));
     const manifest = files.find(e => e.name.toLowerCase() === 'module.md');
@@ -163,7 +165,7 @@ function moduleIndex(root, { hashFeatures = false, moduleName, retainedSources }
       orphans.push(...features.map(f => relative(root, f)));
     }
     if (remaining === undefined) {
-      for (const entry of entries) if (entry.isDirectory()) visit(path.join(dir, entry.name));
+      for (const entry of relevant) if (entry.isDirectory()) visit(path.join(dir, entry.name));
     }
   }
   const parts = moduleName === '.' ? [] : moduleName?.replaceAll('\\', '/').toLowerCase().split('/');
