@@ -438,10 +438,10 @@ test('reviewed batch paths separate two uncommitted feedback fixes at the same H
   write(saved, firstPatch);
   write(feature, firstText.replace('receipt is displayed', 'receipt displays the converted amount'));
   write(current, '// current feedback\n');
-  const args = [cli, 'quality-plan', '--base', head, '--review-reason', 'Compared this request to the saved prior patch',
+  const args = ['--base', head, '--review-reason', 'Compared this request to the saved prior patch',
     '--issue', '1', '--static-passed', '--impact-complete'];
   const reviewed = ['--batch-path', current, '--batch-path', feature];
-  const run = (...extra) => spawnSync(process.execPath, [...args, ...extra], { cwd: repo, encoding: 'utf8' });
+  const run = (...extra) => spawnSync(process.execPath, [cli, 'quality-plan', ...args, ...extra], { cwd: repo, encoding: 'utf8' });
   const json = (...extra) => {
     const p = run(...extra);
     assert.equal(p.status, 0, p.stderr);
@@ -465,9 +465,8 @@ test('reviewed batch paths separate two uncommitted feedback fixes at the same H
   assert.notEqual(wholeIssue.status, 0);
   assert.match(wholeIssue.stderr, /--batch-path/);
   for (const name of [untouched, 'missing.js']) {
-    const invalid = run('--batch-path', name);
-    assert.notEqual(invalid.status, 0);
-    assert.ok(invalid.stderr.includes(name));
+    assert.throws(() => qualityPlan(['--repo', repo, ...args, '--batch-path', name]),
+      error => error.message.includes('--batch-path') && error.message.includes(name));
   }
   assert.equal(git('rev-parse', 'HEAD'), head);
   assert.equal(fs.readFileSync(path.join(repo, saved), 'utf8'), firstPatch);
@@ -835,6 +834,9 @@ test('stored preview reads requested Features in order once and returns engineer
   assert.deepEqual(output.pop(), { ...grouped, engineeringChecks });
   const header = { bddStatus: diagnostics.bddStatus, staticPassed: diagnostics.staticPassed,
     counts: { lint: 1, unmatched: unmatched.length, blockers: 1 } };
+  qualityPlan([...args, '--section', 'engineering-checks']);
+  assert.deepEqual(output.pop(), { ...header, engineeringChecks });
+  assert.throws(() => qualityPlan([...args, '--section', 'engineering-checks', '--group-unmatched']), /--group-unmatched/);
   for (const name of ['blockers', 'lint', 'unmatched']) {
     qualityPlan([...args, '--section', name]);
     assert.deepEqual(output.pop(), { ...header, [name]: diagnostics[name] });
@@ -878,6 +880,8 @@ test('stored preview reads requested Features in order once and returns engineer
   assert.deepEqual(output.pop(), { features: [], requiresFullFeature: [] });
   qualityPlan(['--read-preview', file, '--sha256', createHash('sha256').update(empty).digest('hex'), '--section', 'requires-full-feature']);
   assert.deepEqual(output.pop(), { requiresFullFeature: [] });
+  qualityPlan(['--read-preview', file, '--sha256', createHash('sha256').update(empty).digest('hex'), '--section', 'engineering-checks']);
+  assert.deepEqual(output.pop(), { ...header, counts: { ...header.counts, unmatched: 0 }, engineeringChecks: [] });
   for (const row of [null, { feature: ' ' }, { feature: orders.feature, requiresFullFeature: 'false' }]) {
     const malformed = JSON.stringify({ ...diagnostics, selected: [row] });
     fs.writeFileSync(file, malformed);

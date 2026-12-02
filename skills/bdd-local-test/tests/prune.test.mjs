@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { pruneCommand } from '../scripts/lib/prune.mjs';
 import { writeZip } from '../scripts/lib/zip-io.mjs';
+import { openReader } from '../scripts/lib/zip-runtime.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
 const run = promisify(execFile);
@@ -103,7 +104,11 @@ test('prune validates the actual archive and repository before removing loose an
   const verified = JSON.parse(indexLines[1]);
   fs.writeFileSync(f.index, indexLines[0] + '\n' + JSON.stringify({ ...verified, attachments: ['   '] }) + '\n');
   assert.equal((await pruneInProcess('--apply')).items[0].action, 'keep');
+  const raw = await openReader(f.zip);
+  let decodeTime;
+  for await (const entry of raw.eachEntry()) decodeTime ??= t.mock.method(Object.getPrototypeOf(entry), 'getLastModDate');
   assert.equal((await pruneInProcess('--allow-local-only')).items[0].action, 'prune');
+  assert.equal(decodeTime.mock.callCount(), 0, 'archive and evidence ZIP coverage only need contents');
   fs.writeFileSync(f.index, indexLines.join('\n') + '\n');
   const plan = await f.command();
   assert.equal(plan.items[0].action, 'prune');

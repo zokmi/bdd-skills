@@ -111,7 +111,7 @@ async function sourceHashes(topic, files) {
     checkPhysical(full);
     if (!sameVersion(version, stat(full))) throw new Error('證據已變動：' + full);
     if (name.toLowerCase() === 'evidence.zip') {
-      const zip = await openZip(full);
+      const zip = await openZip(full, { readTimestamps: false });
       try {
         const inventory = await planArchiveInventory(zip.entries, path.parse(full).root, { evidenceZip: true });
         for (const item of inventory.files.values()) hashes.push(await hashStream(await item.entry.open()));
@@ -132,7 +132,7 @@ async function archiveCoverage(state, worktrees) {
   if (!version?.isFile() || await hashStream(fs.createReadStream(file, sequentialReadOptions(version.size))) !== state.sha256.toUpperCase()) {
     throw new Error('封存 SHA-256 不符');
   }
-  const zip = await openZip(file);
+  const zip = await openZip(file, { readTimestamps: false });
   const hashes = new Set();
   try {
     const { files, manifest } = await planArchiveInventory(zip.entries, path.parse(file).root);

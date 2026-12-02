@@ -9,7 +9,7 @@
 - 核對這份計畫實際採用的異動檔案時，用 `--section paths` 取得 `bddStatus`、`staticPassed` 與原順序的 `paths`（含已映射與未映射者）。配合本批範圍與原始 diff 查核，另以診斷查詢處理阻塞。
 - 只審核須讀全文的檔案時，看精簡回執的 `counts.requiresFullFeature`。大於零就用 `--section requires-full-feature` 取得 `requiresFullFeature` 路徑陣列，依序逐檔讀取。需要全部選入的路徑來分工時，用 `--section features` 取得 `features` 與 `requiresFullFeature`。
 - `--feature <路徑>` 使用 `features` 內的完整路徑。指定一次回傳該 Feature 物件，指定多次則按要求順序回傳陣列，重複路徑會保留。任一路徑未選入時整批失敗。加 `--compact` 可省略能由標籤還原的 `ids`、`methods`，保留每個 Feature 的選取理由與未掛接編號。舊列的標籤與欄位不一致時，保留原列。
-- `--section engineering` 回傳上述診斷與原計畫的 `engineeringChecks`，包含每項的 `id`、`path`、`action`、`expected`、`evidence`。沒有工程檢查時該欄為 `[]`。
+- `--section engineering` 回傳上述診斷與原計畫的 `engineeringChecks`，包含每項的 `id`、`path`、`action`、`expected`、`evidence`。沒有工程檢查時該欄為 `[]`。只要工程檢查清單與診斷數量時用 `--section engineering-checks`，核對 `bddStatus`、`staticPassed` 及 `counts`；有待處理問題時再依類別讀取明細。
 
 ```sh
 node "<skill 目錄>/scripts/bdd.mjs" quality-plan --read-preview "<預覽檔>" --sha256 "<sha256>" --feature "<Feature A 路徑>" --feature "<Feature B 路徑>" --compact

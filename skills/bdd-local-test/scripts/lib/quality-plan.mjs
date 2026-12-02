@@ -94,9 +94,9 @@ function readPreview(v) {
   const diagnosticSections = ['lint', 'blockers', 'unmatched'];
   if (v.compact && !v.feature) throw new Error('--read-preview 的 --compact 須搭配 --feature');
   if (!v['read-preview']?.trim() || !/^[a-f\d]{64}$/i.test(v.sha256 ?? '') ||
-      v.feature?.some(name => !name.trim()) || (v.section !== undefined && (!['engineering', 'features', 'requires-full-feature', 'paths', ...diagnosticSections].includes(v.section) || v.feature)) ||
+      v.feature?.some(name => !name.trim()) || (v.section !== undefined && (!['engineering', 'engineering-checks', 'features', 'requires-full-feature', 'paths', ...diagnosticSections].includes(v.section) || v.feature)) ||
       Object.keys(v).some(key => !allowed.includes(key))) {
-    throw new Error('請單獨使用 --read-preview <檔案> --sha256 <回執雜湊>，可重複指定 --feature <路徑> 或用 --section engineering、features、requires-full-feature、paths、lint、blockers、unmatched');
+    throw new Error('請單獨使用 --read-preview <檔案> --sha256 <回執雜湊>，可重複指定 --feature <路徑> 或用 --section engineering、engineering-checks、features、requires-full-feature、paths、lint、blockers、unmatched');
   }
   const bytes = fs.readFileSync(v['read-preview']);
   if (sha256Of(bytes) !== v.sha256.toLowerCase()) throw new Error('預覽檔 SHA-256 與回執不同');
@@ -112,18 +112,19 @@ function readPreview(v) {
     }
     return { bddStatus, staticPassed, paths: plan.paths };
   }
-  if (diagnosticSections.includes(v.section)) {
+  const { engineeringChecks = [] } = plan;
+  if ((v.section === 'engineering' || v.section === 'engineering-checks') && !Array.isArray(engineeringChecks)) {
+    throw new Error('無效的選測預覽檔：engineeringChecks 須為陣列');
+  }
+  if (diagnosticSections.includes(v.section) || v.section === 'engineering-checks') {
     if (!Array.isArray(blockers)) throw new Error('無效的選測預覽檔：blockers 須為陣列');
-    const details = v['group-unmatched'] ? groupUnmatched(unmatched) : { [v.section]: { lint, unmatched, blockers }[v.section] };
+    const key = v.section === 'engineering-checks' ? 'engineeringChecks' : v.section;
+    const details = v['group-unmatched'] ? groupUnmatched(unmatched) : { [key]: { lint, unmatched, blockers, engineeringChecks }[key] };
     return { bddStatus, staticPassed, counts: { lint: lint.length, unmatched: unmatched.length, blockers: blockers.length }, ...details };
   }
   const paths = v['group-unmatched'] ? groupUnmatched(unmatched) : { unmatched };
   const diagnostics = { bddStatus, staticPassed, lint, ...paths, blockers };
-  if (v.section === 'engineering') {
-    const { engineeringChecks = [] } = plan;
-    if (!Array.isArray(engineeringChecks)) throw new Error('無效的選測預覽檔：engineeringChecks 須為陣列');
-    return { ...diagnostics, engineeringChecks };
-  }
+  if (v.section === 'engineering') return { ...diagnostics, engineeringChecks };
   return diagnostics;
 }
 
@@ -312,6 +313,8 @@ function scenarioSections(text, feature) {
 
 function changedScenarioIds(feature, originalBytes, currentBytes) {
   if (!originalBytes) return { ids: feature.scenarios.flatMap(s => s.ids), needsMapping: Boolean(feature.requiresFullFeature) };
+  // A partial current index always needs explicit mapping, regardless of the previous bytes.
+  if (feature.requiresFullFeature) return { ids: [], needsMapping: true };
   // A mode-only change keeps the Feature bytes. Preserve conservative mapping
   // for ambiguous headings or shared declarations without parsing both versions.
   if (originalBytes.equals(currentBytes)) {
@@ -319,8 +322,9 @@ function changedScenarioIds(feature, originalBytes, currentBytes) {
   }
   const previousText = originalBytes.toString('utf8');
   const before = scenarioSections(previousText, parseFeature(previousText, feature.feature));
+  if (!before) return { ids: [], needsMapping: true };
   const after = scenarioSections(currentBytes.toString('utf8'), feature);
-  if (!before || !after) return { ids: [], needsMapping: true };
+  if (!after) return { ids: [], needsMapping: true };
   const ids = [...after.sections.keys()].filter(id => after.sections.get(id) !== before.sections.get(id));
   const removed = [...before.sections.keys()].some(id => !after.sections.has(id));
   return { ids, needsMapping: before.header !== after.header || removed };

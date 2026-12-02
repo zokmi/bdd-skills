@@ -57,14 +57,17 @@ test('verified ZIPs store already-compressed browser assets and still deflate te
   const { zip } = await fixture(t);
   const css = Buffer.from('body{color:blue}\n'.repeat(1024));
   const compressed = brotliCompressSync(css);
-  const records = [['assets/site.css.BR', compressed], ['assets/site.css', css]].map(([name, data]) =>
-    ({ name, data, size: data.length, sha256: hashBytes(data) }));
+  const extensions = ['BR', 'bz2', 'xz', 'zst', 'woff2'];
+  // Make each payload distinct so deduplication keeps every extension in the ZIP.
+  const files = extensions.map((ext, i) => ['assets/site.' + ext, Buffer.concat([compressed, Buffer.from([i])])]);
+  files.push(['assets/site.css', css]);
+  const records = files.map(([name, data]) => ({ name, data, size: data.length, sha256: hashBytes(data) }));
   const plan = deduplicate(records);
   await writeVerifiedArchive(zip, plan, { topic: 'sample', files: plan.files });
   const methods = new Map();
   const raw = await openReader(zip);
   for await (const entry of raw.eachEntry()) methods.set(entry.fileName, entry.compressionMethod);
-  assert.equal(methods.get('sample/assets/site.css.BR'), 0);
+  for (const ext of extensions) assert.equal(methods.get('sample/assets/site.' + ext), 0, ext);
   assert.equal(methods.get('sample/assets/site.css'), 8);
 });
 
