@@ -259,6 +259,14 @@ test('gitignore --check --compact preserves ordered diagnostics and Git display 
   assert.deepEqual({ repo: compact.repo, updated: compact.updated, failures, trackedOutputs: compact.trackedOutputs }, full);
   assert.equal(compact.failureCount, full.failures.length);
   assert.ok(failures.at(-1).rule[0].includes(':!keep.txt\t'));
+  const [groupedStatus, grouped] = run('--check', '--compact', '--group-tracked');
+  const { trackedOutputs, ...rest } = compact;
+  assert.equal(groupedStatus, compactStatus);
+  assert.deepEqual(grouped, { ...rest, trackedOutputCount: trackedOutputs.length,
+    trackedOutputGroups: [{ directory: prefix, files: ['keep.txt'] }] });
+  const [invalidStatus, error] = run('--group-tracked');
+  assert.equal(invalidStatus, 2);
+  assert.match(error.error, /--check/);
 
   const quoted = { path: prefix + 'a\tb.feature', expectedIgnored: false,
     rule: ['.gitignore:1:*.feature\t"' + prefix + 'a\\tb.feature"'] };

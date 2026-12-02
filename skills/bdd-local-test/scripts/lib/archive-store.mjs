@@ -144,7 +144,7 @@ export async function writeVerifiedArchive(temporary, plan, manifest) {
   await writeZip(temporary, records);
   try {
     const before = await lstat(temporary, { bigint: true });
-    const zip = await openZip(temporary);
+    const zip = await openZip(temporary, { readTimestamps: false });
     try {
       for (const entry of zip.entries) {
         const record = expected.get(entry.name);

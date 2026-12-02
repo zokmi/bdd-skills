@@ -8,7 +8,7 @@ import { entryLimit, sequentialReadOptions } from './archive-limits.mjs';
 
 const crc32 = zlib.crc32 ?? fallbackCrc32;
 
-export async function openZip(file, { maxEntries = entryLimit } = {}) {
+export async function openZip(file, { maxEntries = entryLimit, readTimestamps = true } = {}) {
   const zip = await openReader(file, { autoClose: false, validateEntrySizes: true });
   const entries = [];
   let closed;
@@ -26,7 +26,7 @@ export async function openZip(file, { maxEntries = entryLimit } = {}) {
       const name = entry.fileName;
       const mode = entry.externalFileAttributes >>> 16;
       entries.push({
-        name, size, crc32: entry.crc32, mtime: entry.getLastModDate(),
+        name, size, crc32: entry.crc32, mtime: readTimestamps ? entry.getLastModDate() : undefined,
         isDirectory: name.endsWith('/') || (mode & 0xf000) === 0x4000 || Boolean(entry.externalFileAttributes & 0x10),
         isSymlink: (mode & 0xf000) === 0xa000 || Boolean(entry.externalFileAttributes & 0x400),
         async open() {

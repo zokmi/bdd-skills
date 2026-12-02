@@ -1,4 +1,4 @@
-export function groupUnmatched(paths) {
+export function groupPathsByDirectory(paths) {
   const groups = [];
   for (const file of paths) {
     const split = file.lastIndexOf('/') + 1;
@@ -10,5 +10,9 @@ export function groupUnmatched(paths) {
     }
     group.files.push(file.slice(split));
   }
-  return { unmatchedCount: paths.length, unmatchedGroups: groups };
+  return groups;
+}
+
+export function groupUnmatched(paths) {
+  return { unmatchedCount: paths.length, unmatchedGroups: groupPathsByDirectory(paths) };
 }

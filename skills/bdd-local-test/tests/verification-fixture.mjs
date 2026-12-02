@@ -25,11 +25,11 @@ function repositorySeed() {
   try {
     // Every case copies this repo. Skip Git's unused sample hooks and template files.
     gitIn(repo, 'init', '-q', '--template=', '-b', 'main');
-    gitIn(repo, 'config', 'user.name', 'fixture');
-    gitIn(repo, 'config', 'user.email', 'fixture@example.invalid');
-    gitIn(repo, 'config', 'commit.gpgsign', 'false');
-    // These tiny private repositories run GC explicitly when a test needs it.
-    gitIn(repo, 'config', 'maintenance.auto', 'false');
+    // Every copy has the fixture identity and runs GC only when its test requests it.
+    fs.appendFileSync(path.join(repo, '.git', 'config'), [
+      '[user]', '\tname = fixture', '\temail = fixture@example.invalid',
+      '[commit]', '\tgpgsign = false', '[maintenance]', '\tauto = false', '',
+    ].join('\n'));
     fs.writeFileSync(path.join(repo, 'readme'), 'base\n');
     gitIn(repo, 'add', '.');
     gitIn(repo, 'commit', '-qm', 'base');

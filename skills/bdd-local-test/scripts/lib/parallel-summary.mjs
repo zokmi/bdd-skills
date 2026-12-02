@@ -208,8 +208,9 @@ function checkResults(a, { root, result: r, repo, round, recorded }, historicalF
   const results = new Map();
   const total = counts();
   for (const s of r.scenarios) {
-    if (results.has(scenarioKey(s))) throw new Error('Duplicate result scenario: ' + label(s));
-    results.set(scenarioKey(s), s);
+    const key = scenarioKey(s);
+    if (results.has(key)) throw new Error('Duplicate result scenario: ' + label(s));
+    results.set(key, s);
     if (!recorded.has(roundKey(s.feature, s.id, s.kind))) throw new Error('Scenario absent from verification round: ' + label(s));
     if (historicalFeatures) {
       checkScenarioIds(historicalFeatures(repo, round.head, s.feature), [s.id], s.feature);
@@ -385,10 +386,12 @@ function collectSummary(assignments, destination, planFile, queries) {
   if (versions.size > 1 || [...versions.values()].some(services => services.size > 1)) {
     issues.push('Multiple tested versions: keep separate; no combined pass eligibility.');
   }
-  const rows = [...scenarios, ...engineeringChecks];
-  for (const row of rows) total[row.status]++;
+  for (const rows of [scenarios, engineeringChecks]) {
+    for (const row of rows) total[row.status]++;
+  }
+  const rowCount = scenarios.length + engineeringChecks.length;
   return {
-    contractVersion: 1, runId, eligibleForReview: rows.length > 0 && !issues.length && total.passed === rows.length,
+    contractVersion: 1, runId, eligibleForReview: rowCount > 0 && !issues.length && total.passed === rowCount,
     ...(plan && { approvedPlan: plan.reference }), counts: total, issues, groups, scenarios,
     ...(engineeringChecks.length && { engineeringChecks }),
     limitation: 'Structural acceptance only: main agent must review evidence content, environment, dependencies and final integration. Resource release is not inferred.' +

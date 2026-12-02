@@ -424,7 +424,7 @@ test('DB shares one pool in a scope, waits for pending queries, and reconnects a
   fs.mkdirSync(driver, { recursive: true });
   fs.writeFileSync(path.join(driver, 'package.json'), '{"exports":"./index.mjs"}');
   fs.writeFileSync(path.join(driver, 'index.mjs'), `
-    import { setTimeout as delay } from 'node:timers/promises';
+    import { setImmediate as nextTurn } from 'node:timers/promises';
     export const state = { events: [], offline: false };
     const { events } = state;
     export class ConnectionPool {
@@ -433,7 +433,7 @@ test('DB shares one pool in a scope, waits for pending queries, and reconnects a
       request() {
         return {
           input(name, value) { events.push([name, value]); },
-          async query(text) { await delay(5); events.push(text); return { recordset: [text] }; },
+          async query(text) { await nextTurn(); events.push(text); return { recordset: [text] }; },
           async batch(text) { return { recordsets: [[text], []] }; },
         };
       }

@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { buffer } from 'node:stream/consumers';
 import { openZip, writeZip } from '../scripts/lib/zip-io.mjs';
+import { openReader } from '../scripts/lib/zip-runtime.mjs';
 import { deduplicate, fileEntry, hashBytes } from '../scripts/lib/archive-pack.mjs';
 import { writeVerifiedArchive } from '../scripts/lib/archive-store.mjs';
 
@@ -51,6 +52,27 @@ test('streams file and memory entries, retaining their names, content and source
   await assert.rejects(openZip(zip, { maxEntries: 1 }), /上限/);
 });
 
+test('only output verification skips decoding entry modification times', async t => {
+  const { dir, zip } = await fixture(t);
+  const seed = path.join(dir, 'timestamp.zip');
+  const mtime = new Date('2021-02-03T04:05:06Z');
+  const data = Buffer.from('report');
+  const record = { name: 'report.txt', data, size: data.length, sha256: hashBytes(data), mtime };
+  await writeZip(seed, [record]);
+  const raw = await openReader(seed);
+  let decode;
+  for await (const entry of raw.eachEntry()) decode = t.mock.method(Object.getPrototypeOf(entry), 'getLastModDate');
+
+  const plan = deduplicate([record]);
+  await writeVerifiedArchive(zip, plan, { topic: 'sample', files: plan.files });
+  assert.equal(decode.mock.callCount(), 0);
+  const reader = await openZip(zip);
+  try {
+    assert.equal(decode.mock.callCount(), 2);
+    assert.deepEqual(reader.entries.find(entry => entry.name === 'sample/report.txt').mtime, mtime);
+  } finally { await reader.close(); }
+});
+
 test('detects a corrupted payload even when the ZIP still declares its original size', async t => {
   const { zip } = await fixture(t);
   const content = Buffer.from('fixture CRC payload');
@@ -60,10 +82,12 @@ test('detects a corrupted payload even when the ZIP still declares its original 
   assert.notEqual(offset, -1);
   bytes[offset] ^= 1;
   await fs.writeFile(zip, bytes);
-  const reader = await openZip(zip);
-  try {
-    await assert.rejects(async () => buffer(await reader.entries[0].open()), /CRC32/);
-  } finally { await reader.close(); }
+  for (const readTimestamps of [true, false]) {
+    const reader = await openZip(zip, { readTimestamps });
+    try {
+      await assert.rejects(async () => buffer(await reader.entries[0].open()), /CRC32/);
+    } finally { await reader.close(); }
+  }
 });
 
 test('large evidence uses larger sequential reads and changed sources still fail ZIP verification', async t => {
