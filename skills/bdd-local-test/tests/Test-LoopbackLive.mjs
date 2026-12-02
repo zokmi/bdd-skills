@@ -27,8 +27,8 @@ fs.mkdirSync(outputDir, { recursive: true });
 const fixture = worktreeFixture({ defaultRegistry: values['use-default-registry'] });
 try {
   const services = [];
-  for (const name of ['project-a', 'project-b']) {
-    const main = fixture.init(name);
+  for (const main of fixture.initProjects(['project-a', 'project-b'])) {
+    const name = path.basename(main);
     const checkouts = ['main', 'one', 'two'].map(suffix => {
       const id = name + '-' + suffix;
       const checkout = suffix === 'main' ? main : fixture.worktree(main, id);

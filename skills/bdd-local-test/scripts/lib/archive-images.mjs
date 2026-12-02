@@ -177,6 +177,7 @@ export async function optimizeImages(entries, ledger, setting, staging, warnings
       const format = path.extname(entry.name).slice(1).toLowerCase().replace(/^jpg$/, 'jpeg');
       const cacheKey = entry.sha256 + '-' + format;
       if (!cache.has(cacheKey)) {
+        if (typeof staging === 'function') staging = await staging();
         cache.set(cacheKey, await convertImage(entry, batch, staging, cacheKey));
       }
       const { image, reason } = cache.get(cacheKey);

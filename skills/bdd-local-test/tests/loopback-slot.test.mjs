@@ -107,7 +107,7 @@ test('concurrent worktrees in two repositories reserve and reuse distinct slots 
 }, async t => {
   const fixture = worktreeFixture();
   t.after(fixture.clean);
-  const repos = ['project-a', 'project-b'].map(fixture.init);
+  const repos = fixture.initProjects(['project-a', 'project-b']);
   const allocate = target => fixture.bdd(target, 'loopback-slot', '--ports', '4200,9453');
   async function allocateTogether(targets) {
     const results = await Promise.allSettled(targets.map(allocate));
@@ -139,6 +139,7 @@ test('worktree preparation rejects invalid inputs before creating output', async
     [['--storage-state', path.join(dir, 'missing.json')], /StorageState must be an existing, nonempty file/],
     [['--cli-path', path.join(dir, 'missing.js')], /CliPath must be an existing, nonempty file/],
     [['--ports', '0'], /1\.\.65535/],
+    [['--brief'], /--brief requires --manifest/],
     [['--manifest', manifest], /Manifest already exists/],
   ]) {
     await assert.rejects(prepareWorktreeCli(['--ports', '4200', '--output-dir', output, ...args]), message);
@@ -162,8 +163,6 @@ test('worktree preparation isolates sessions and uses a bindable port on collisi
   const output = path.join(fixture.root, 'output');
   const prepare = (checkout, ports, ...rest) =>
     fixture.bdd(checkout, 'prepare-worktree-cli', '--ports', ports, '--output-dir', output, ...rest);
-  await assert.rejects(prepare(a, '4200', '--brief'), /--brief requires --manifest/);
-  assert.equal(fs.existsSync(output), false);
   const manifest = path.join(output, 'prepared.json');
   const configured = await prepare(a, '4200,5000', '--storage-state', state, '--cli-path', installed, '--manifest', manifest);
   assert.deepEqual(JSON.parse(fs.readFileSync(manifest, 'utf8')), configured);

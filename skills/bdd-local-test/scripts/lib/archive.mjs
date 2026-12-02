@@ -86,10 +86,11 @@ export async function archiveCommand(args) {
   if (typeof commit !== 'string' || !commit) throw new Error('verification.json 沒有任何輪次的 head，請以 --commit 指定受測 SHA');
   const issue = archiveIssue({ issue: options.issue, sourceDir: source, topic }, { includeBatchDirectory: true });
   const location = await archiveLocation({ options, settings, worktrees, topic, commit, issue, warnings });
-  const staging = await mkdtemp(path.join(os.tmpdir(), 'bdd-archive-'));
+  let staging;
+  const stagingDir = () => staging ??= mkdtemp(path.join(os.tmpdir(), 'bdd-archive-'));
   try {
-    await addSnapshots(entries, repo, commit, scenarios, staging, { privateStaging: true });
-    const { webp, rewrittenLinks } = await optimizeImages(entries, ledger, setting, staging, warnings);
+    await addSnapshots(entries, repo, commit, scenarios, stagingDir, { privateStaging: true });
+    const { webp, rewrittenLinks } = await optimizeImages(entries, ledger, setting, stagingDir, warnings);
     const plan = deduplicate(entries);
     const masked = unmasked.length === 0;
     const createdAt = new Date().toISOString();
@@ -112,6 +113,6 @@ export async function archiveCommand(args) {
       webpEncoder: webp.encoder, webpConverted: webp.converted, webpSavedBytes: webp.savedBytes, warnings }));
     return 0;
   } finally {
-    await rm(staging, { recursive: true, force: true });
+    if (staging) await rm(await staging, { recursive: true, force: true });
   }
 }

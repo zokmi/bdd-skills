@@ -11,7 +11,10 @@ export function readJson(file) {
 }
 
 function below(parent, child) {
-  const relative = path.relative(parent, child);
+  return withinRoot(path.relative(parent, child));
+}
+
+function withinRoot(relative) {
   return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 }
 
@@ -62,8 +65,9 @@ export function artifact(root, reference, literal = false) {
 
 function checkedArtifact(root, relativeName, reference) {
   const file = path.resolve(root, relativeName);
-  if (!below(root, file) || file === root) throw new Error('Artifact escapes outputDir: ' + reference);
-  const parts = ['', ...path.relative(root, file).split(path.sep)];
+  const relative = path.relative(root, file);
+  if (!withinRoot(relative) || file === root) throw new Error('Artifact escapes outputDir: ' + reference);
+  const parts = ['', ...relative.split(path.sep)];
   let current = root;
   for (const [index, part] of parts.entries()) {
     current = path.join(current, part);

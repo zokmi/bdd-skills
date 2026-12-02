@@ -148,6 +148,7 @@ test('a small text-only report is read once for validation and again from disk f
   const archive = name => archiveCommand(['--dir', f.dir, '--archive-root', f.root, '--destination', path.join(f.root, name)]);
   const stream = fs.createReadStream, read = fs.promises.readFile;
   let reads = 0, changeOnZip = false;
+  const temporary = t.mock.method(fs.promises, 'mkdtemp');
   const streamed = t.mock.method(fs, 'createReadStream', (file, ...args) => {
     if (file === report && ++reads === 2 && changeOnZip) fs.writeFileSync(report, contents.replace('42', '43'));
     return stream(file, ...args);
@@ -160,6 +161,7 @@ test('a small text-only report is read once for validation and again from disk f
   syncBuiltinESMExports();
   try {
     await archive('first.zip');
+    assert.equal(temporary.mock.callCount(), 0, 'a text-only archive does not need a payload staging directory');
     assert.equal(reads, 2);
     reads = 0;
     changeOnZip = true;
@@ -168,6 +170,7 @@ test('a small text-only report is read once for validation and again from disk f
   } finally {
     streamed.mock.restore();
     buffered.mock.restore();
+    temporary.mock.restore();
     syncBuiltinESMExports();
   }
 });

@@ -24,6 +24,15 @@ export function worktreeFixture({ defaultRegistry = false } = {}) {
       'commit', '--allow-empty', '-qm', 'fixture');
     return repo;
   }
+  function initProjects(names) {
+    // Copy the pristine empty commit before any project registers its own worktrees or leases.
+    const first = init(names[0]);
+    return [first, ...names.slice(1).map(name => {
+      const repo = path.join(root, name);
+      fs.cpSync(first, repo, { recursive: true, verbatimSymlinks: true });
+      return repo;
+    })];
+  }
   function worktree(repo, name) {
     const target = path.join(root, name);
     git('-C', repo, 'worktree', 'add', '--quiet', '--detach', target, 'HEAD');
@@ -37,5 +46,5 @@ export function worktreeFixture({ defaultRegistry = false } = {}) {
     // Chromium and its daemon can briefly retain directory handles after close returns on Windows.
     return fs.promises.rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }
-  return { root, init, worktree, git, bdd, clean };
+  return { root, init, initProjects, worktree, git, bdd, clean };
 }

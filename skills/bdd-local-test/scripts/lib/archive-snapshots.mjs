@@ -89,6 +89,7 @@ async function stageBatch(stdout, blobs, staging, privateStaging) {
       remaining -= size;
       source = { data, mtime: new Date() };
     } else {
+      if (typeof staging === 'function') staging = await staging();
       const file = path.join(staging, 'snapshot-' + oid);
       async function* payload() {
         for await (const bytes of take(size)) {

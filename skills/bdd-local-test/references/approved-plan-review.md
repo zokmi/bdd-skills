@@ -7,7 +7,7 @@
 規劃時將本輪所有實測組、情境及逐項斷言寫入本機 `approved-plan.json`。每個情境指定一個負責組，`repo` 填該組受測工作區的絕對路徑。對同一情境採用多種驗證手段時，每個可判定的結果各寫一筆斷言。同單回饋使用 `scope: "batch"`，將本批 `quality-plan --run-id … --output …` 回傳的引用原樣放入 `selections`。各組共用同一個 `runId`，每個受測候選提供對應的選測檔。整單驗收或無單號的獨立任務使用 `scope: "non-batch"` 並省略 `selections`。[單組核准清單範例](../assets/examples/approved-plan.json)
 
 1. 對每個受測 checkout 根目錄執行 `--revision`，將回傳的完整物件填入對應組別的 `revision`。`head` 為實際 commit，乾淨工作區的 `dirtySha256` 為 `null`；有異動時，此值涵蓋 Git 暫存區、工作樹變更與未被忽略的未追蹤檔。將本輪清單、派工檔及報告放在既有 Git 忽略的執行輸出目錄或 checkout 外，避免這些檔案本身改變受審內容。
-2. 以 `--report --output` 核對選測檔 SHA-256、批次、受測版本、Feature 路徑與情境 ID，將完整逐項表寫入本輪新檔。主代理用工具把該檔原文插入 `REPORT.md`〈預計驗證項目〉，交接用 JSON 回執中的 `reportPath` 與 `approvedPlan`。獨立審核者讀完整表格、清單原檔、選取理由與適用的工程檢查，記錄 PASS 對應的清單路徑及 SHA-256。候選版本、未提交內容或範圍變更時，重新擷取版本、另存新清單並複審。省略 `--output` 時，表格會印至 stdout。
+2. 以 `--report --output` 核對選測檔 SHA-256、批次、受測版本、Feature 路徑與情境 ID，將完整逐項表寫入本輪新檔。主代理用工具把該檔原文插入 `REPORT.md` 的[預計驗證項目](../assets/REPORT-template.md#預計驗證項目)，交接用 JSON 回執中的 `reportPath` 與 `approvedPlan`。獨立審核者讀完整表格、清單原檔、選取理由與適用的工程檢查，記錄 PASS 對應的清單路徑及 SHA-256。候選版本、未提交內容或範圍變更時，重新擷取版本、另存新清單並複審。省略 `--output` 時，表格會印至 stdout。
 
 ```sh
 node "<skill 目錄>/scripts/bdd.mjs" parallel-plan --revision "<受測 checkout 根目錄>"
