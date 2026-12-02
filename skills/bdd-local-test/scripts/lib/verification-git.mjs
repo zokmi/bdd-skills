@@ -17,19 +17,22 @@ export function git(root, args, allowed = [0], input) {
   return result.status === 0 ? result.stdout : null;
 }
 
-export function probeCheckoutMetadata(repo, treeCommit) {
+export function probeCheckoutMetadata(repo, treeCommit, baseRef) {
+  const pinnedBase = fullCommitId.test(baseRef ?? '');
   const args = ['rev-parse', '--revs-only', '--show-toplevel', 'HEAD^{commit}',
-    ...(treeCommit ? [treeCommit + '^{tree}'] : []), '--symbolic-full-name', 'HEAD', '--'];
+    ...(treeCommit ? [treeCommit + '^{tree}'] : []), ...(pinnedBase ? [baseRef + '^{commit}'] : []),
+    '--symbolic-full-name', 'HEAD', '--'];
   const probe = spawnSync('git', command(repo, args), { encoding: 'utf8', windowsHide: true });
   if (probe.status === 0) {
     const fields = probe.stdout.trimEnd().split(/\r?\n/);
     const ref = fields.pop();
+    const base = pinnedBase ? fields.pop() : null;
     const [root, head, tree] = fields;
     if (fields.length === (treeCommit ? 3 : 2) && path.isAbsolute(root) && fullCommitId.test(head) &&
-        (!treeCommit || fullCommitId.test(tree)) &&
+        (!treeCommit || fullCommitId.test(tree)) && (!pinnedBase || fullCommitId.test(base ?? '')) &&
         (ref === 'HEAD' || ref.startsWith('refs/heads/'))) {
       return { root: path.resolve(root), head, branch: ref === 'HEAD' ? '' : ref.slice('refs/heads/'.length).trim(),
-        ...(treeCommit === head && { tree }) };
+        ...(treeCommit === head && { tree }), ...(pinnedBase && { base }) };
     }
   }
   return null;

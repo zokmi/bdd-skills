@@ -40,20 +40,7 @@ node "<skill 目錄>/scripts/bdd.mjs" parallel-plan --brief --plan "<本輪>/app
 
 組數多時可在 `--templates` 命令加 `--relative-assignments`。回執將共用的絕對路徑放入 `groupsDir`，各組的 `assignmentPaths` 依模板順序保存相對路徑。以 `path.join(groupsDir, file)` 或 PowerShell 的 `Join-Path $receipt.groupsDir $file` 逐筆還原完整派工路徑，再交各組或傳給核對命令。
 
-Windows PowerShell 可在本輪輸出目錄重用同一份派工回執。先將 `$cli` 設為 `bdd.mjs` 路徑，`$plan` 與 `$approvedSha256` 取自獨立審核的 PASS 紀錄。以下指令通過後，再依組別與依賴派工。
-
-```powershell
-[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-$json = node $cli parallel-plan --plan $plan --templates ./templates.json --output-dir ./dispatch-R1
-if ($LASTEXITCODE -ne 0) { throw '建立派工失敗' }
-$json | Out-File -LiteralPath ./dispatch-R1.receipt.json -Encoding utf8 -NoClobber -ErrorAction Stop
-$files = (Get-Content -LiteralPath ./dispatch-R1.receipt.json -Raw -Encoding utf8 | ConvertFrom-Json -ErrorAction Stop).assignments
-$assignmentArgs = foreach ($file in $files) { '--assignment'; $file }
-$check = node $cli parallel-plan --brief --plan $plan @assignmentArgs | ConvertFrom-Json -ErrorAction Stop
-if ($LASTEXITCODE -ne 0 -or $check.issueCount -ne 0 -or $check.approvedPlan.sha256 -ne $approvedSha256) {
-    throw "派工核對失敗：$($check.firstIssue)"
-}
-```
+Windows PowerShell 建立、保存及檢查各組派工檔時，依[派工回執操作](parallel-dispatch-receipt.md)核對後再派工。
 
 `--output` 透過同目錄的硬連結發布完整新檔，既有檔案會保留。在不支援硬連結的檔案系統上，省略 `--output` 取得派工 JSON，保存到該組新的 attempt 後執行同一項派工前核對。
 

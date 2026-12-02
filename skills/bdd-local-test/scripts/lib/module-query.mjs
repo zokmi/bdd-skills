@@ -42,12 +42,12 @@ function lintOutput(index, problems, compact, focus) {
   return { ...scope, ...(compact ? groupLintProblems(rows) : { problems: rows }) };
 }
 
-function moduleChanges(repo, ref, head) {
+function moduleChanges(repo, ref, head, pinnedBase) {
   if (ref === 'HEAD' || ref === head) {
     head ??= commit(repo, 'HEAD');
     return changedPaths(repo, head, head);
   }
-  const base = commit(repo, ref);
+  const base = pinnedBase ?? commit(repo, ref);
   try {
     return changedPaths(repo, base, head ?? commit(repo, 'HEAD'));
   } catch {
@@ -69,7 +69,7 @@ export function modulesCommand(args) {
   if ([v.lint, v['next-id'], impact].filter(Boolean).length !== 1) {
     throw new Error('請擇一指定 --lint、--next-id 或 --path／--base（可加 --brief、--group-unmatched）');
   }
-  const checkout = v.base ? probeCheckoutMetadata(v.repo) : null;
+  const checkout = v.base ? probeCheckoutMetadata(v.repo, undefined, v.base) : null;
   const repo = checkout?.root ?? repoRoot(v.repo);
   if (v['next-id'] && !v.module) throw new Error('--next-id 需要 --module');
   if (v.lint) {
@@ -85,7 +85,7 @@ export function modulesCommand(args) {
     if (m.error) throw new Error('模組的 MODULE.md 有錯誤：' + m.error);
     console.log(JSON.stringify({ module: m.name, prefix: m.prefix, next: nextId(m) }));
   } else {
-    const paths = (v.path || []).concat(v.base ? moduleChanges(repo, v.base, checkout?.head) : []);
+    const paths = (v.path || []).concat(v.base ? moduleChanges(repo, v.base, checkout?.head, checkout?.base) : []);
     const { modules, unmatched } = repositoryImpact(repo, paths, { brief: v.brief });
     const details = v['group-unmatched'] ? groupUnmatched(unmatched) : { unmatched };
     console.log(JSON.stringify({ repo, modules, ...details }));

@@ -100,7 +100,7 @@ function findFailures(repo, paths = listPaths(repo, '--cached', '--others')) {
   for (const fields of ignoreFieldBatches(repo, files)) {
     const quoted = [];
     for (let i = 0; i + 3 < fields.length; i += 4) {
-      const [source, line, pattern, file] = fields.slice(i, i + 4);
+      const source = fields[i], pattern = fields[i + 2], file = fields[i + 3];
       const expectedIgnored = !isSource(file);
       const ignored = Boolean(source) && !pattern.startsWith('!');
       if (ignored === expectedIgnored) continue;
@@ -108,7 +108,7 @@ function findFailures(repo, paths = listPaths(repo, '--cached', '--others')) {
       failures.push(row);
       if (source) {
         if (/[\x00-\x1f\x7f"\\]/.test(file + source)) quoted.push(row);
-        else row.rule.push((source + ':' + line + ':' + pattern + '\t' + file).trimEnd());
+        else row.rule.push((source + ':' + fields[i + 1] + ':' + pattern + '\t' + file).trimEnd());
       }
     }
     if (quoted.length) fillQuotedRules(repo, quoted);

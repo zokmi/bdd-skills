@@ -34,7 +34,7 @@ function initModuleRepo(repo) {
 test('batched Git reads preserve empty, repeated and individually large blobs', t => {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-git-blobs-'));
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
-  execFileSync('git', ['-C', repo, 'init', '-q']);
+  initModuleRepo(repo);
   const empty = Buffer.alloc(0);
   const large = Buffer.alloc(9 * 1024 * 1024, 0xff);
   large[large.length - 1] = 10;
@@ -121,7 +121,7 @@ test('record reuses stable working Feature IDs across roles and re-reads a repla
   fs.mkdirSync(repo);
   fs.mkdirSync(output);
   const git = (...args) => execFileSync('git', ['-C', repo, ...args], { stdio: 'pipe' });
-  git('init', '-q');
+  initModuleRepo(repo);
   git('config', 'core.longpaths', 'true');
   git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false',
     'commit', '--allow-empty', '-qm', 'baseline');
@@ -536,7 +536,7 @@ test('Feature steps bypass heading matching and pending tags keep their original
 test('compact module lint round-trips ordered diagnostics and preserves exit status', t => {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-compact-lint-'));
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
-  execFileSync('git', ['-C', repo, 'init', '-q']);
+  initModuleRepo(repo);
   const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
   const run = (...args) => spawnSync(process.execPath, [cli, 'modules', '--repo', repo, ...args], { encoding: 'utf8' });
   let empty;
@@ -687,7 +687,7 @@ test('compact quality plans round-trip and previews keep the full plan and block
     '@OR-01 @#42 @UI @API', 'Scenario: customer sees their order',
     '@OR-02 @#42', 'Démonstration: missing a verification method', '@OR-03',
   ].join('\n'));
-  git('init', '-q');
+  initModuleRepo(repo);
   git('add', '.');
   git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'baseline');
   fs.writeFileSync(path.join(repo, 'unmapped.js'), 'new');
@@ -1075,7 +1075,7 @@ test('module impact and quality plans include both rename endpoints and staged-o
   const current = impact('HEAD', ['rev-parse', 'status']);
   assert.deepEqual(current.modules, [{ name: 'api/orders', files: [stagedPath] }]);
   assert.deepEqual(impact(git('rev-parse', 'HEAD'), ['rev-parse', 'status']), current);
-  const modules = impact(base, ['rev-parse', 'rev-parse', 'diff', 'status']);
+  const modules = impact(base, ['rev-parse', 'diff', 'status']);
   assert.deepEqual(modules.modules, [{ name: 'api/news', files: [newPath] }, { name: 'api/orders', files: [oldPath, stagedPath] }]);
   const byPath = run('modules', '--path', 'SRC/ORDERS/nested/entry.js', '--path', newPath,
     '--path', '.bdd/42-run/REPORT.md', '--path', 'src/news/deep/entry.js', '--path', 'other.txt');
@@ -1106,7 +1106,7 @@ test('module impact skips the index when the resolved paths contain only BDD art
   const repo = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-empty-impact-')));
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', ['-C', repo, ...args], { stdio: 'pipe' });
-  git('init', '-q');
+  initModuleRepo(repo);
   git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
     '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'baseline');
   const dir = path.join(repo, '.bdd/modules/orders');
@@ -1149,7 +1149,7 @@ test('module impact skips the index when the resolved paths contain only BDD art
 test('grouped unmatched module paths round-trip base and explicit path queries in order', t => {
   const repo = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-group-unmatched-')));
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
-  execFileSync('git', ['-C', repo, 'init', '-q']);
+  initModuleRepo(repo);
   execFileSync('git', ['-C', repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
     '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'baseline']);
   const mod = path.join(repo, '.bdd/modules/orders');
@@ -1186,7 +1186,7 @@ test('grouped unmatched module paths round-trip base and explicit path queries i
 test('next-id reads only the requested module and preserves removed and reserved IDs', t => {
   const repo = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-next-id-')));
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
-  execFileSync('git', ['-C', repo, 'init', '-q']);
+  initModuleRepo(repo);
   const root = path.join(repo, '.bdd', 'modules');
   const selected = path.join(root, 'API', 'Orders');
   const manifest = '---\nprefix: OR\nremoved:\n  - OR-12\n---';
@@ -1214,7 +1214,7 @@ test('native module queries and quality plans share the same scenario index', t 
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-module-cli-'));
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', ['-C', repo, ...args]);
-  git('init', '-q');
+  initModuleRepo(repo);
   const dir = path.join(repo, '.bdd/modules/api/shared/orders');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'MODULE.md'), [

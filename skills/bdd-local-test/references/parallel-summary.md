@@ -14,7 +14,7 @@
 node "<skill 目錄>/scripts/bdd.mjs" parallel-summary --brief --plan "<本輪>/approved-plan.json" --assignment "<A組輸出>/coordination/attempt-1/assignment.json" --assignment "<B組輸出>/coordination/attempt-1/assignment.json" --output-dir "<本輪輸出>/summary-R1"
 ```
 
-在 PowerShell 中，各組交回結果且已選定採用的 attempt 後，可沿用派工參數。若換了工作階段，回到本輪目錄，套用[派工回執範例](parallel-bdd-contract.md#從核准清單產生派工)的 UTF-8 設定並還原 `$cli`、`$plan`，用同一回執重建 `$files` 和 `$assignmentArgs`。有複測時，先將 `$files` 中該組的路徑換成採用的 attempt，再展開參數。
+在 PowerShell 中，各組交回結果且已選定採用的 attempt 後，可沿用派工參數。若換了工作階段，回到本輪目錄，套用[讀取已保存的派工路徑](parallel-dispatch-receipt.md#讀取已保存的派工路徑)的 UTF-8 設定並還原 `$cli`、`$plan`，用同一回執重建 `$files` 和 `$assignmentArgs`。有複測時，先將 `$files` 中該組的路徑換成採用的 attempt，再展開參數。
 
 ```powershell
 node $cli parallel-summary --brief --plan $plan @assignmentArgs --output-dir ./summary-R1
