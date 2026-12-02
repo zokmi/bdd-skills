@@ -27,11 +27,12 @@ test('verification-round reads the selected receipt index and projects original 
     worktreeSnapshot: { head, tree: 'c'.repeat(40), issue: '5410', outputDir: '.bdd/5410-orders', ref: 'refs/bdd/worktree-snapshots/test/tree' },
     recordedAt: '2026-01-02T03:04:05Z', repo: { name: 'orders', url: '' }, branch: 'main', note: 'reviewed',
     result: { passed: 0, failed: 1, blocked: 0, notRun: 0 }, revision: { head, dirtySha256: null },
-    fileModes: { '舊檔名.txt': null }, files: { '舊檔名.txt': null }, dirtyPaths: [], scenarios: [],
+    fileModes: { '舊檔名.txt': null, 'tool.sh': '100755' }, files: { '舊檔名.txt': null, 'tool.sh': head, config: head },
+    dirtyPaths: ['config', '舊檔名.txt'], scenarios: [],
     commits: [{ sha: head, subject: 'same' }, { sha: head, subject: 'again' }],
     engineeringChecks: ['DB-01'], engineeringSources: [{ id: 'DB-01', path: '舊檔名.txt' }],
   };
-  const original = '\uFEFF' + JSON.stringify({ rounds: [round, { head, files: {}, note: 'later' }] });
+  const original = '\uFEFF' + JSON.stringify({ rounds: [round, { head, files: { constructor: head }, note: 'later' }] });
   fs.writeFileSync(file, original);
   const args = (index, head, ...extra) => ['--file', file, '--index=' + index, '--head', head, ...extra];
   const cliRead = head => spawnSync(process.execPath, [cli, 'verification-round', ...args('0', head)], { encoding: 'utf8' });
@@ -55,15 +56,23 @@ test('verification-round reads the selected receipt index and projects original 
   expectPart(1, 'snapshot', {});
   expectPart(0, 'result', {
     recordedAt: round.recordedAt, repo: round.repo, branch: round.branch, base: round.base, baseRef: round.baseRef,
-    result: round.result, dirtyPaths: [], revision: round.revision, note: round.note,
+    result: round.result, dirtyPaths: round.dirtyPaths, revision: round.revision, note: round.note,
   });
   expectPart(1, 'result', { note: 'later' });
   expectPart(0, 'scenarios', { scenarios: [] });
   expectPart(0, 'engineering', { engineeringChecks: round.engineeringChecks, engineeringSources: round.engineeringSources });
   expectPart(0, 'files', {
-    files: round.files, fileModes: round.fileModes, fileScope: 'base', base: round.base, baseRef: 'origin/develop', dirtyPaths: [],
+    files: round.files, fileModes: round.fileModes, fileScope: 'base', base: round.base, baseRef: 'origin/develop', dirtyPaths: round.dirtyPaths,
   });
-  expectPart(1, 'files', { files: {} });
+  expectPart(1, 'files', { files: { constructor: head } });
+  const selected = (...opts) => readVerificationRound(args('0', head, '--part', 'files', ...opts));
+  selected('--path', '舊檔名.txt', '--path', 'tool.sh', '--path', 'tool.sh');
+  assert.deepEqual(printed, { roundIndex: 0, head, files: { '舊檔名.txt': null, 'tool.sh': head },
+    fileModes: round.fileModes, dirtyPaths: ['舊檔名.txt'], base: round.base, baseRef: round.baseRef, fileScope: 'base' });
+  readVerificationRound(args('1', head, '--part', 'files', '--path', 'constructor'));
+  assert.deepEqual(printed, { roundIndex: 1, head, files: { constructor: head } });
+  assert.throws(() => selected('--path', 'tool.sh', '--path', 'constructor'), /未記錄/);
+  assert.throws(() => readVerificationRound(args('0', head, '--path', 'tool.sh')), /--part files/);
   expectPart(1, 'engineering', {});
   for (const index of ['2', '0.0', '-1']) {
     assert.throws(() => readVerificationRound(args(index, head)), /roundIndex/);
@@ -729,14 +738,13 @@ test('quality-plan retains the pinned HEAD, submodule ignore and deleted intent-
   fs.writeFileSync(file('later'), 'committed later\n');
   git('add', 'later');
   git('commit', '-qm', 'new HEAD');
-  const head = git('rev-parse', 'HEAD');
+  const [head, blob] = git('rev-parse', 'HEAD', 'HEAD:readme').split(/\r?\n/);
   assert.deepEqual(changedPaths(repo, base, base), ['later']);
   fs.writeFileSync(file('intent'), 'uncommitted\n');
   git('add', '-N', 'intent');
   fs.unlinkSync(file('intent'));
   assert.deepEqual(changedPaths(repo, head, head), []);
   git('reset', '-q', '--', 'intent');
-  const blob = git('rev-parse', 'HEAD:readme');
   execFileSync('git', ['-C', repo, 'update-index', '--index-info'], {
     input: '0 ' + '0'.repeat(blob.length) + '\treadme\n100644 ' + blob + ' 1\treadme\n100644 ' + blob + ' 2\treadme\n',
   });
@@ -827,7 +835,7 @@ test('engineering assignment binds selected source paths to this checkout even w
   const check = (id, file) => ({ id, path: file, action: 'Inspect source', expected: 'Matches config', evidence: 'Log' });
   git('mv', 'readme', 'config.yml');
   git('commit', '-qm', 'replace config');
-  const head = git('rev-parse', 'HEAD');
+  const [head, configBlob] = git('rev-parse', 'HEAD', 'HEAD:config.yml').split(/\r?\n/);
   assignment.scenarios = [];
   assignment.approvedPlan = { path: 'plan.json', sha256: 'a'.repeat(64) };
   assignment.engineeringChecks = [check('CFG', 'config.yml'), check('OLD', 'readme'), check('OTHER', 'other.yml')];
@@ -851,7 +859,7 @@ test('engineering assignment binds selected source paths to this checkout even w
   }
   const round = tracedRecord('root', 0);
   assert.deepEqual(round.engineeringSources, [{ id: 'OLD', path: 'readme' }, { id: 'CFG', path: 'config.yml' }]);
-  assert.deepEqual(round.files, { readme: null, 'config.yml': git('rev-parse', 'HEAD:config.yml') });
+  assert.deepEqual(round.files, { readme: null, 'config.yml': configBlob });
   assert.deepEqual(round.fileModes, { readme: null, 'config.yml': '100644' });
   assert.equal(run(0, '--check').verdict, 'current');
   fs.writeFileSync(path.join(repo, 'other.yml'), 'unselected');

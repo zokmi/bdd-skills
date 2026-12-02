@@ -25,7 +25,7 @@ function scanReport(markdown, visitRow) {
     if (pendingRow) visitRow(pendingRow);
     pendingRow = row;
   }
-  const anchors = new Set();
+  const anchors = visitRow ? null : new Set();
   const headings = new Set();
   const nextSuffix = new Map();
   let fence, inComment = false, previous = '';
@@ -61,7 +61,7 @@ function scanReport(markdown, visitRow) {
         const key = attr[1].toLowerCase();
         if (key === 'id' || (key === 'name' && tag[1].toLowerCase() === 'a')) {
           const id = attr[2] ?? attr[3] ?? attr[4];
-          anchors.add(id);
+          anchors?.add(id);
           row?.ids.push(id);
         }
       }
@@ -82,7 +82,7 @@ function scanReport(markdown, visitRow) {
     while (headings.has(slug)) slug = base + '-' + ++suffix;
     nextSuffix.set(base, suffix);
     headings.add(slug);
-    anchors.add(slug);
+    anchors?.add(slug);
     if (visitRow) {
       if (atx) queueRow(row);
       pendingRow.heading = { slug, level: atx ? atx[1].length : line.trim()[0] === '=' ? 1 : 2 };

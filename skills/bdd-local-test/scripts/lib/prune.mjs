@@ -104,8 +104,11 @@ function checkTracked(repo, topic, roots, preflight) {
   if (first) throw new Error('證據檔已被 git 追蹤，不自動刪除：' + first);
 }
 
-async function sourceHashes(topic, files) {
-  const hashes = [];
+async function missingSourceCount(topic, files, known) {
+  let missing = 0;
+  async function check(stream) {
+    if (!known.has(await hashStream(stream))) missing++;
+  }
   for (const [name, version] of files) {
     const full = path.join(topic, name);
     checkPhysical(full);
@@ -114,12 +117,12 @@ async function sourceHashes(topic, files) {
       const zip = await openZip(full, { readTimestamps: false });
       try {
         const inventory = await planArchiveInventory(zip.entries, path.parse(full).root, { evidenceZip: true });
-        for (const item of inventory.files.values()) hashes.push(await hashStream(await item.entry.open()));
+        for (const item of inventory.files.values()) await check(await item.entry.open());
       } finally { await zip.close(); }
-    } else hashes.push(await hashStream(fs.createReadStream(full, sequentialReadOptions(version.size))));
+    } else await check(fs.createReadStream(full, sequentialReadOptions(version.size)));
     if (!sameVersion(version, stat(full))) throw new Error('證據已變動：' + full);
   }
-  return hashes;
+  return missing;
 }
 
 async function archiveCoverage(state, worktrees) {
@@ -292,8 +295,8 @@ async function assess(item, roots, context, preflight) {
   }
   if (!covered.length) throw new Error('同主題封存檔不存在、SHA-256 不符或沒有可驗證的 manifest');
   item.coveredBy = covered.map(c => c.state.archive);
-  const missing = (await sourceHashes(item.path, before.files)).filter(hash => !known.has(hash));
-  if (missing.length) throw new Error('有 ' + missing.length + ' 個證據檔的內容不在已核對的封存裡');
+  const missing = await missingSourceCount(item.path, before.files, known);
+  if (missing) throw new Error('有 ' + missing + ' 個證據檔的內容不在已核對的封存裡');
   item.action = 'prune';
   item.reason = accepted.length > 1 ? '證據內容全部收在本機封存庫的封存中' : '證據內容全部收在已上傳並確認的封存中';
   return { item, roots, before, covered };

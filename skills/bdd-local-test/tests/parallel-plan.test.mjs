@@ -425,14 +425,23 @@ test('normal CLI emits approved assignments and report rows and prevents partial
   assert.equal(fs.readFileSync(reportPath, 'utf8'), 'existing');
 
   // The current template selects B. Redirecting it over A must preserve the earlier dispatch.
-  assert.equal(run('--template', templateFile, '--output', files[0]).status, 2);
-  assert.equal(JSON.parse(fs.readFileSync(files[0], 'utf8')).groupId, 'A');
+  const originalAssignment = fs.readFileSync(files[0]);
+  const errors = t.mock.method(console, 'error', () => {});
+  function rejected(reason, ...args) {
+    errors.mock.resetCalls();
+    assert.equal(parallelPlan(['--plan', file, ...args]), 2);
+    assert.equal(errors.mock.callCount(), 1);
+    assert.match(errors.mock.calls[0].arguments[0], reason);
+  }
+  rejected(/EEXIST/, '--template', templateFile, '--output', files[0]);
+  assert.deepEqual(fs.readFileSync(files[0]), originalAssignment);
   const stdout = run('--template', templateFile);
   assert.equal(stdout.status, 0, stdout.stderr);
   assert.deepEqual(JSON.parse(stdout.stdout), JSON.parse(fs.readFileSync(files[1], 'utf8')));
   writeJson(templateFile, { ...template, scenarios: [] });
-  assert.equal(run('--template', templateFile).status, 2);
-  assert.equal(run('--report', '--output', files[0]).status, 2);
+  rejected(/Omit scenarios/, '--template', templateFile);
+  rejected(/EEXIST/, '--report', '--output', files[0]);
+  assert.deepEqual(fs.readFileSync(files[0]), originalAssignment);
   fs.writeFileSync(path.join(repo, 'different.txt'), 'candidate drift');
   const stalePath = path.join(dir, 'outdated.md');
   const stale = run('--report', '--output', stalePath);

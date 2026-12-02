@@ -26,7 +26,7 @@ node "<skill 目錄>/scripts/bdd.mjs" verification --record --brief --capture-re
 
 以 `--base` 記錄時，受測檔案涵蓋逐次提交碰過的路徑、每次合併相對第一個父提交的變動，以及從共同祖先到受測 HEAD 的整合差異。改了又還原的檔案與改名前後的路徑都納入比對。以 `--commits` 指定清單時，每個合併以第一個父提交為比較基準，改名包含舊、新兩條路徑。`--check` 會核對既有 `fileScope: "commits"` 與缺少範圍標記的舊輪次。若發現漏記路徑或無法重建範圍，回傳 `rerun` 並列出原因，保留原始紀錄。
 
-`verification.json` 的 `fileModes` 保存受測檔案與情境檔在 Git 中的類型及執行權限。即使檔案內容相同，移除腳本執行權限也會要求複測。比對舊輪次時，工具會從可取得的原受測 commit 讀取檔案模式。
+`verification.json` 的 `fileModes` 保存受測檔案與情境檔在 Git 中的類型及執行權限。即使檔案內容相同，移除腳本執行權限也會要求複測。比對舊輪次時，工具會從可取得的原受測 commit 讀取檔案模式。抽查改名或刪除前後的指定檔案時，依[輪次回執](verification-round.md)用 `--part files --path "<路徑>"` 核對實際記錄。
 
 記錄前工作區若有受測檔案的未提交異動，腳本會記在 `dirtyPaths`，
 該輪之後的比對會判 `rerun`。加上 `--capture-revision` 時，若實測快照包含 Git 可見的未提交內容，即使異動落在列出的路徑之外也須複測。 正式結案的那一輪應在受測異動都 commit 之後再跑。
