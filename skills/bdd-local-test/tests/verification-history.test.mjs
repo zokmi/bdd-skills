@@ -121,12 +121,10 @@ test('mode-only changes invalidate both new and historical verification rounds',
 });
 
 test('checks reachable commits in a batch and preserves order and duplicate explicit selections', t => {
-  const { repo, git, output, run, args } = fixture(t);
-  const commits = [];
-  for (let n = 0; n < 4; n++) {
-    git('commit', '--allow-empty', '-qm', 'round ' + n);
-    commits.unshift(git('rev-parse', 'HEAD'));
-  }
+  const { repo, git, base, output, run, args } = fixture(t);
+  importHistory(repo, base, 4);
+  git('switch', '-q', 'tested');
+  const commits = git('rev-list', base + '..HEAD').split(/\r?\n/);
   commits.push(commits[1]);
   run(0, '--record', '--commits', commits.join(','));
   assert.equal(run(0, '--check').verdict, 'current');

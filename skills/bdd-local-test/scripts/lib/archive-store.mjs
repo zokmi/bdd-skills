@@ -47,7 +47,13 @@ export async function outsideWorktrees(target, worktrees, warnings, probes) {
   const resolved = await realpath(ancestor);
   const physical = path.resolve(resolved, path.relative(ancestor, target));
   for (const tree of worktrees) {
-    const ref = await statIfPresent(tree) ? await realpath(tree) : tree;
+    let ref;
+    try { ref = await realpath(tree); }
+    catch (error) {
+      // Missing worktrees keep their lexical boundary; a dangling link must still fail.
+      if (error.code !== 'ENOENT' || await statIfPresent(tree)) throw error;
+      ref = tree;
+    }
     const testPaths = [path.relative(ref, physical), path.relative(tree, target)];
     if (testPaths.some(rel => rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel))) {
       throw new Error(`封存位置不可在受測 repo 的 worktree 內（${tree}）：${target}`);

@@ -154,9 +154,12 @@ export function reportEvidence(markdown) {
       pending = [];
       continue;
     }
+    // Populated ancestor headings need no further body lines, but attachments still do.
+    if (!sections.length && !pending.length) continue;
     const visible = row.code ? row.line : row.line.replace(/<\/?[A-Za-z][^>]*>|<填寫[^>]*>/g, '').trim();
     if (!visible || (!row.code && /^[\s|:_*#=>~-]+$/.test(visible))) continue;
     for (const { ids } of sections) for (const id of ids) populated.add(id);
+    sections.length = 0;
     for (const id of pending) populated.add(id);
     pending = [];
   }

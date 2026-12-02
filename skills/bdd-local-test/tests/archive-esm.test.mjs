@@ -12,11 +12,35 @@ import { promisify } from 'node:util';
 import { addSnapshots, fileEntry, sourceFiles } from '../scripts/lib/archive-pack.mjs';
 import { archiveCommand } from '../scripts/lib/archive.mjs';
 import { verifyReportEvidence } from '../scripts/lib/archive-report.mjs';
-import { archiveLocation, repository, resolveArchiveRoot } from '../scripts/lib/archive-store.mjs';
+import { archiveLocation, outsideWorktrees, repository, resolveArchiveRoot } from '../scripts/lib/archive-store.mjs';
 import { expandArchive } from '../scripts/lib/extract.mjs';
 import { openZip, writeZip } from '../scripts/lib/zip-io.mjs';
 
 const exec = promisify(execFile);
+
+test('archive location resolves live worktrees directly and rejects dangling links', async t => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'bdd-location-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const tree = path.join(root, 'tree'), missing = path.join(root, 'missing');
+  await mkdir(tree);
+  const target = path.join(root, 'outside.zip');
+  const stat = fs.promises.lstat;
+  let liveProbes = 0;
+  const hook = t.mock.method(fs.promises, 'lstat', (file, ...options) => {
+    if (file === tree) liveProbes++;
+    return stat(file, ...options);
+  });
+  syncBuiltinESMExports();
+  try {
+    await outsideWorktrees(target, [tree, missing]);
+    assert.equal(liveProbes, 0);
+    await assert.rejects(outsideWorktrees(path.join(tree, 'inside.zip'), [tree]), /worktree/);
+    await mkdir(missing);
+    await fs.promises.symlink(missing, path.join(root, 'dangling'), process.platform === 'win32' ? 'junction' : 'dir');
+    await fs.promises.rmdir(missing);
+    await assert.rejects(outsideWorktrees(target, [path.join(root, 'dangling')]), { code: 'ENOENT' });
+  } finally { hook.mock.restore(); syncBuiltinESMExports(); }
+});
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
 const git = (repo, ...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', windowsHide: true }).trim();
 const bluePng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAN0lEQVR4nO3RMQ0AMAzEQLf8OacQ3CWbD8BHcg4Mm+7qOh340A9UiVSJVIlUiVSJVIlUiVSJVIlUiVSJMA+hxgE/8m7SpQAAAABJRU5ErkJggg==', 'base64');

@@ -24,6 +24,7 @@ function initModuleRepo(repo) {
     const git = (...args) => execFileSync('git', ['-C', moduleSeed, ...args]);
     git('init', '-q', '--template=');
     git('config', 'core.autocrlf', 'false');
+    git('config', 'maintenance.auto', 'false');
     git('config', 'user.name', 'Fixture');
     git('config', 'user.email', 'fixture@example.invalid');
   }
