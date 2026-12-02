@@ -93,8 +93,8 @@ test('detects a corrupted payload even when the ZIP still declares its original 
 test('large evidence uses larger sequential reads and changed sources still fail ZIP verification', async t => {
   const { dir, zip } = await fixture(t);
   const large = path.join(dir, 'trace.zip'), small = path.join(dir, 'notes.txt');
-  const data = Buffer.alloc(8 * 1024 ** 2, 47);
-  await fs.writeFile(large, data);
+  await fs.writeFile(large, '');
+  await fs.truncate(large, 8 * 1024 ** 2);
   await fs.writeFile(small, 'small');
   const reads = new Map();
   const open = nativeFs.createReadStream;
@@ -115,7 +115,7 @@ test('large evidence uses larger sequential reads and changed sources still fail
     assert.deepEqual(reads.get(zip), [1024 ** 2]);
     assert.ok(reads.get(small).every(size => size < 1024 ** 2));
     const source = await fs.open(large, 'r+');
-    try { await source.write(Buffer.from([data[0] ^ 1]), 0, 1, 0); }
+    try { await source.write(Buffer.from([1]), 0, 1, 0); }
     finally { await source.close(); }
     const failed = path.join(dir, 'failed.zip');
     await assert.rejects(writeVerifiedArchive(failed, plan, manifest), /封存內容不符/);

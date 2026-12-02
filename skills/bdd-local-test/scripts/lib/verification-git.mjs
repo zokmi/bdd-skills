@@ -169,16 +169,17 @@ export async function commitInfo(root, shas, subjects = commitSubjects(root, sha
   });
 }
 
-function changedPaths(root, shas, rangeDiff, subjects) {
+function changedPaths(root, shas, rangeDiff, subjects, roots) {
   const files = new Set(rangeDiff.split('\0'));
-  const format = subjects ? '--format=%x00%H%x00%s' : '--format=';
+  const format = subjects ? '--format=%x00%H%x00' + (roots ? '%P%x00' : '') + '%s' : '--format=';
   const args = ['show', format, '--name-only', '-z', '--no-renames', '--diff-merges=first-parent'];
   for (const output of readCommitBatches(root, args, shas)) {
     const fields = output.split('\0');
     for (let i = 0; i < fields.length - 1; i++) {
       if (subjects && fields[i] === '') {
-        // No path is empty. The next two fields are the SHA and the possibly empty subject.
+        // No path is empty. Header fields include the SHA and the possibly empty subject.
         const sha = fields[++i];
+        if (roots && !fields[++i]) roots.push(sha);
         subjects.set(sha, fields[++i].trim());
         // Git prefixes only the first path with LF, even if its name also begins with LF.
         if (fields[i + 1]) files.add(fields[++i].slice(1));
@@ -341,8 +342,12 @@ function assertCompleteHistory(root, candidates) {
 
 export function selectedCommitPaths(root, shas, subjects) {
   if (!shas.every(sha => typeof sha === 'string' && fullCommitId.test(sha))) throw new Error('紀錄的 commit SHA 無效');
-  assertCompleteHistory(root, shas);
-  return changedPaths(root, shas, '', subjects);
+  // Git omits parents at shallow boundaries. The subject query can identify all possible boundaries.
+  const roots = subjects ? [] : null;
+  if (!roots) assertCompleteHistory(root, shas);
+  const paths = changedPaths(root, shas, '', subjects, roots);
+  if (roots) assertCompleteHistory(root, roots);
+  return paths;
 }
 
 function resolveCommitRefs(root, references) {

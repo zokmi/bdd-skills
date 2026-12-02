@@ -322,6 +322,7 @@ test('records touched paths and ordered subjects in one Git query across explici
   const queries = fs.readFileSync(trace, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line))
     .filter(event => event.event === 'start').map(event => event.argv);
   assert.equal(queries.filter(argv => argv.includes('show') && argv.includes('--name-only')).length, 1);
+  assert.equal(queries.filter(argv => argv.includes('--is-shallow-repository')).length, 0);
   assert.equal(queries.filter(argv => argv.includes('log')).length, 0);
   assert.equal(queries.filter(argv => argv.includes('cat-file') && argv.some(a => a.startsWith('--batch-check'))).length, 1);
   assert.ok(queries.filter(argv => argv.includes('rev-parse') && argv.includes('--verify')).length <= 2);
@@ -520,6 +521,7 @@ test('a shallow boundary inside a base range cannot stand in for complete histor
   assert.match(truncated.stderr, /提交歷程不完整/);
   const starts = fs.readFileSync(trace, 'utf8').trim().split(/\r?\n/).map(JSON.parse).filter(e => e.event === 'start');
   assert.equal(starts.filter(e => e.argv.includes('--is-shallow-repository') || e.argv.includes('shallow')).length, 1);
+  assert.throws(() => testedChanges(repo, [round.head], '', round.head, { subjects: new Map() }), /提交歷程不完整/);
   const legacy = { ...round };
   delete legacy.fileScope;
   fs.writeFileSync(path.join(output, 'verification.json'), JSON.stringify({ rounds: [legacy] }));

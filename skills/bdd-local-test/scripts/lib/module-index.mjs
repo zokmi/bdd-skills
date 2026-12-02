@@ -40,8 +40,10 @@ function readFeature(file, root, hashFeatures, retainedSources) {
   return parseFeature(bytes, feature, hashFeatures);
 }
 
-export const scenarioIds = tags => tags.filter(t => /^@[A-Z]{2,3}-\d{2,}$/.test(t)).map(t => t.slice(1));
-export const scenarioMethods = tags => tags.filter(t => ['@UI', '@API', '@DB'].includes(t)).map(t => t.slice(1));
+const scenarioIdTag = /^@[A-Z]{2,3}-\d{2,}$/;
+export const scenarioIds = tags => tags.filter(t => scenarioIdTag.test(t)).map(t => t.slice(1));
+const isMethodTag = tag => tag === '@UI' || tag === '@API' || tag === '@DB';
+export const scenarioMethods = tags => tags.filter(isMethodTag).map(t => t.slice(1));
 
 export function parseFeature(bytes, feature, hashFeatures = false) {
   const scenarios = [];
@@ -70,16 +72,18 @@ export function parseFeature(bytes, feature, hashFeatures = false) {
     if (!tags.length && !line.includes(':') && !line.includes('：')) continue;
     const indexedTitle = line.match(/^(?:場景大綱|場景|劇本大綱|劇本|Scenario Outline|Scenario Template|Scenario|Example)\s*[:：]\s*(.*)$/i);
     const title = indexedTitle ?? line.match(/^(?:Démonstration|Scénario|Plan du scénario|Exemple|情境(?:大綱)?|场景(?:大纲)?|剧本(?:大纲)?)\s*[:：]\s*(\S.*)$/iu);
-    const ids = scenarioIds(tags);
     if (title) {
+      const ids = [], methods = [];
+      for (const tag of tags) {
+        if (isMethodTag(tag)) methods.push(tag.slice(1));
+        else if (scenarioIdTag.test(tag)) ids.push(tag.slice(1));
+      }
       const rows = indexedTitle ? scenarios : unindexedScenarios;
-      rows.push({
-        line: i + 1, title: title[1], tags, ids,
-        methods: scenarioMethods(tags),
-      });
-    } else if (ids.length) {
+      rows.push({ line: i + 1, title: title[1], tags, ids, methods });
+    } else {
+      const ids = scenarioIds(tags);
       // Reserve stray IDs for number allocation without treating them as scenarios.
-      unindexedScenarios.push({ line: i + 1, ids, unattached: true });
+      if (ids.length) unindexedScenarios.push({ line: i + 1, ids, unattached: true });
     }
     tags = [];
   }

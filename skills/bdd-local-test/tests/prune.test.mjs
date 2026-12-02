@@ -218,7 +218,7 @@ test('an exact prune topic previews the same decision and applies only to the se
   const unarchived = path.join(f.repo, '.bdd', '待封存', 'evidence');
   fs.mkdirSync(unarchived, { recursive: true });
   fs.writeFileSync(path.join(unarchived, 'a.txt'), payload);
-  const full = await f.command();
+  const full = await f.pruneInProcess();
   assert.equal(full.items.find(item => item.topic === 'batch-1').action, 'prune');
   const { reasons, items, ...header } = await f.command('--compact');
   assert.deepEqual(reasons, [...new Set(full.items.map(item => item.reason))]);
@@ -251,7 +251,7 @@ test('an exact prune topic previews the same decision and applies only to the se
   assert.deepEqual(fs.readdirSync(f.output), ['REPORT.md']);
   assert.deepEqual(fs.readFileSync(anotherFile), payload);
   assert.equal(fs.readFileSync(changedFile, 'utf8'), 'updated after archiving');
-  const clean = await f.command('--topic', topic, '--compact');
+  const clean = await f.pruneInProcess('--topic', topic, '--compact');
   assert.deepEqual(clean.items, []);
   assert.deepEqual(clean.reasons, []);
   assert.equal(clean.prunableBytes, 0);
