@@ -29,8 +29,11 @@ export function resolveNewOutput(repos, requested, option) {
   if (canStageBesideFile) return { file, staged: sibling };
 
   const device = fs.statSync(parent, { bigint: true }).dev;
-  const candidates = affected.map(repo => git(repo, ['rev-parse', '--absolute-git-dir']).trimEnd());
-  for (const dir of [...new Set(candidates), os.tmpdir()]) {
+  const tried = new Set();
+  for (const repo of [...affected, null]) {
+    const dir = repo ? git(repo, ['rev-parse', '--absolute-git-dir']).trimEnd() : os.tmpdir();
+    if (tried.has(dir)) continue;
+    tried.add(dir);
     const realDir = fs.realpathSync.native(dir);
     if (fs.statSync(realDir, { bigint: true }).dev !== device) continue;
     const staged = path.join(realDir, tempName);

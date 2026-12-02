@@ -59,21 +59,22 @@ async function fixture(t) {
     const { stdout } = await run(process.execPath, [cli, 'prune', ...args, ...flags], { windowsHide: true });
     return JSON.parse(stdout);
   }
-  return { base, repo, root, output, evidence, zip, index, args, publish, command };
-}
-
-test('prune validates the actual archive and repository before removing loose and legacy evidence', async t => {
-  const f = await fixture(t);
   async function pruneInProcess(...flags) {
     const log = t.mock.method(console, 'log', () => {});
     try {
-      assert.equal(await pruneCommand([...f.args, ...flags]), 0);
+      assert.equal(await pruneCommand([...args, ...flags]), 0);
       assert.equal(log.mock.callCount(), 1);
       return JSON.parse(log.mock.calls[0].arguments[0]);
     } finally {
       log.mock.restore();
     }
   }
+  return { base, repo, root, output, evidence, zip, index, args, publish, command, pruneInProcess };
+}
+
+test('prune validates the actual archive and repository before removing loose and legacy evidence', async t => {
+  const f = await fixture(t);
+  const { pruneInProcess } = f;
   await writeZip(path.join(f.output, 'evidence.zip'), [{ name: 'b.txt', data: payload }]);
   await f.publish({ owner: path.join(f.base, 'other-repo') });
   assert.equal((await pruneInProcess('--apply')).items[0].action, 'keep');
@@ -133,10 +134,10 @@ test('only an active local archive can be explicitly trusted without upload veri
   await f.publish();
   const [created] = fs.readFileSync(f.index, 'utf8').split('\n');
   fs.writeFileSync(f.index, created + '\n');
-  assert.equal((await f.command('--apply')).items[0].action, 'keep');
+  assert.equal((await f.pruneInProcess('--apply')).items[0].action, 'keep');
   assert.equal((await f.command('--allow-local-only')).items[0].action, 'prune');
   fs.appendFileSync(f.index, JSON.stringify({ event: 'status', archive: f.zip, status: 'superseded' }) + '\n');
-  assert.equal((await f.command('--allow-local-only', '--apply')).items[0].action, 'keep');
+  assert.equal((await f.pruneInProcess('--allow-local-only', '--apply')).items[0].action, 'keep');
   assert.deepEqual(fs.readFileSync(path.join(f.evidence, 'a.txt')), payload);
 });
 

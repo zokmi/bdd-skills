@@ -9,6 +9,7 @@ import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { validateEngineeringChecks } from '../scripts/lib/engineering-checks.mjs';
+import { resolveNewOutput } from '../scripts/lib/write-new-file.mjs';
 import { approvedRepoKey, compareApprovedPlan, loadApprovedPlan, parallelPlan } from '../scripts/lib/parallel-plan.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
@@ -491,6 +492,27 @@ test('report paths through a directory link must be ignored in every reviewed ch
   const repeated = f.run('--report');
   assert.equal(repeated.status, 0, repeated.stderr);
   assert.equal(fs.readFileSync(report, 'utf8'), repeated.stdout);
+});
+
+test('nested reviewed repositories stop querying Git directories after locating hidden staging', t => {
+  const { repo, dir } = fixture(t);
+  const child = path.join(repo, 'nested');
+  fs.mkdirSync(child);
+  execFileSync('git', ['init', '-q', '--template=', child]);
+  for (const root of [repo, child]) fs.writeFileSync(path.join(root, '.gitignore'), 'review.json\n');
+  const trace = path.join(dir, 'staging-trace.jsonl');
+  const previous = process.env.GIT_TRACE2_EVENT;
+  process.env.GIT_TRACE2_EVENT = trace;
+  try {
+    const { staged } = resolveNewOutput([repo, child], path.join(child, 'review.json'), '--output');
+    assert.equal(path.dirname(staged), fs.realpathSync.native(path.join(repo, '.git')));
+    const queries = fs.readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+      .filter(row => row.event === 'start' && row.argv.includes('--absolute-git-dir'));
+    assert.equal(queries.length, 1);
+  } finally {
+    if (previous === undefined) delete process.env.GIT_TRACE2_EVENT;
+    else process.env.GIT_TRACE2_EVENT = previous;
+  }
 });
 
 test('a concurrent Git status cannot see report staging files in a linked worktree', t => {

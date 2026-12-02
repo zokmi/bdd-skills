@@ -496,7 +496,9 @@ test('archive honors root precedence, rejects every worktree and preserves exist
   assert.equal(resolveArchiveRoot({ settings, worktrees }).root, envRoot);
   assert.equal(resolveArchiveRoot({ archiveRoot: f.root, settings, worktrees }).root, f.root);
   for (const tree of worktrees) {
-    await assert.rejects(f.command('--destination', path.join(tree, 'sub/archive.zip')), /worktree/);
+    const destination = path.join(tree, 'sub/archive.zip');
+    await assert.rejects(archiveCommand(['--dir', f.dir, '--archive-root', f.root, '--destination', destination]), /worktree/);
+    assert.equal(fs.existsSync(destination), false);
   }
   const dest = path.join(f.root, 'existing.zip');
   await mkdir(f.root, { recursive: true });

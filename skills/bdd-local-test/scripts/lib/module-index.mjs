@@ -153,16 +153,18 @@ function moduleIndex(root, { hashFeatures = false, moduleName, retainedSources }
 }
 
 function nextId(m) {
-  let max = 0n;
+  let max = '0';
   function consider(id) {
     const match = /^(.*)-(\d+)$/.exec(id);
-    if (match && match[1] === m.prefix && BigInt(match[2]) > max) max = BigInt(match[2]);
+    if (!match || match[1] !== m.prefix) return;
+    const digits = match[2].replace(/^0+(?=\d)/, '');
+    if (digits.length > max.length || (digits.length === max.length && digits > max)) max = digits;
   }
   for (const id of m.removed) consider(id);
   for (const f of m.features()) {
     for (const s of f.scenarios.concat(f.unindexedScenarios || [])) for (const id of s.ids) consider(id);
   }
-  return m.prefix + '-' + String(max + 1n).padStart(2, '0');
+  return m.prefix + '-' + String(BigInt(max) + 1n).padStart(2, '0');
 }
 
 function globRegex(glob) {
