@@ -92,7 +92,9 @@ test('archive batches conversions, reuses validated images by content and format
     const invalid = await fileEntry('evidence/bad.png', invalidSource);
     await assert.rejects(optimizeImages([invalid], ledger, 'auto', dir, []), /來源不是一般檔案/);
     await writeFile(invalidSource, 'changed');
-    await assert.rejects(optimizeImages([invalid], ledger, 'auto', dir, []), /來源已變動/);
+    await assert.rejects(optimizeImages([{ ...invalid, size: 16 * 1024 ** 2 }], ledger, 'auto', dir, []), /來源已變動/);
+    // A source shrinking since inventory must still fail the hash check during the large-file read.
+    assert.equal(readStream.mock.calls.at(-1).arguments[1].highWaterMark, 1024 ** 2);
   } finally {
     spawn.mock.restore();
     probe.mock.restore();

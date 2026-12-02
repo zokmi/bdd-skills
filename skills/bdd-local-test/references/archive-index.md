@@ -26,6 +26,8 @@ node "<skill 目錄>/scripts/bdd.mjs" archive-index --list --repo . --issue <單
 node "<skill 目錄>/scripts/bdd.mjs" archive-index --list --repo . --entry "<archive 路徑>"
 ```
 
+只核對待下載確認的附件時，加 `--only-status uploaded`。此選項依索引重播後的目前狀態篩選，可搭配 `--brief`、單號、主題或單筆路徑，`count` 是命中數。其餘可用狀態見上表。
+
 `--list` 預設列出完整紀錄。`--issue`、`--topic` 和 `--entry` 可合併篩選，無符合紀錄時回傳空清單。`--archive` 用來定位索引。
 
 清理舊封存時，索引狀態用於定位附件。若 Redmine 保存的是 ZIP，重新讀取附件、確認 ZIP 的 SHA-256 相同，並確認待清理圖片可從附件取回。封存內的報告、驗證紀錄及情境先另存並驗證。無法確認副本的圖片保留。混合已確認與未確認圖片的 ZIP，須有可驗證的選擇性清理結果才可移除原檔。

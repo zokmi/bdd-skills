@@ -151,14 +151,15 @@ test('hashes untracked, staged and unstaged bytes even with identical names and 
 });
 
 test('captures a large dirty file in bounded sequential reads, including the last byte', t => {
-  const { write, capture } = fixture(t);
+  const { repo, write, capture } = fixture(t);
   const data = Buffer.alloc(8 * 1024 * 1024 + 1);
   write('large.bin', data);
   const reads = t.mock.method(fs, 'readSync');
   const first = capture().dirtySha256;
   assert.ok(reads.mock.callCount() <= 10, 'large file reads: ' + reads.mock.callCount());
-  data[data.length - 1] = 1;
-  write('large.bin', data);
+  const fd = fs.openSync(path.join(repo, 'large.bin'), 'r+');
+  try { fs.writeSync(fd, Buffer.from([1]), 0, 1, data.length - 1); }
+  finally { fs.closeSync(fd); }
   assert.notEqual(capture().dirtySha256, first);
 });
 

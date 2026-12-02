@@ -36,7 +36,9 @@ function briefArchive(root, { archive, issue, topic, status, exists, attachments
 async function listArchives(index, opts) {
   const root = path.dirname(index);
   const archive = opts.entry && path.resolve(root, opts.entry);
-  const archives = await readArchiveStates(index, { archive, issue: opts.issue, topic: opts.topic });
+  const status = opts['only-status'] === undefined ? undefined : archiveStatus(opts['only-status']);
+  const states = await readArchiveStates(index, { archive, issue: opts.issue, topic: opts.topic });
+  const archives = status ? states.filter(state => state.status === status) : states;
   for (let start = 0; start < archives.length; start += 32) {
     const batch = archives.slice(start, start + 32);
     await Promise.all(batch.map(async state => { state.exists = await exists(state.archive); }));
@@ -74,10 +76,15 @@ async function checkedHash(file) {
   }
 }
 
+function archiveStatus(value) {
+  const status = value.toLowerCase();
+  if (!['local-only', 'uploaded', 'uploaded-verified', 'superseded'].includes(status)) throw new Error('不支援的封存狀態：' + value);
+  return status;
+}
+
 async function markArchive(index, opts) {
   if (!opts.archive || !opts.status) throw new Error('--mark 需要 --archive 與 --status');
-  const status = opts.status.toLowerCase();
-  if (!['local-only', 'uploaded', 'uploaded-verified', 'superseded'].includes(status)) throw new Error('不支援的封存狀態：' + opts.status);
+  const status = archiveStatus(opts.status);
   const attachments = (opts.attachment ?? []).flatMap(item => item.split(',')).map(item => item.trim()).filter(Boolean);
   if (status.startsWith('uploaded') && !attachments.length) throw new Error(status + ' 必須以 --attachment 指定 issue 附件 ID 或網址');
   const archive = opts.archive;
@@ -227,10 +234,11 @@ export async function archiveIndexCommand(args) {
   const flag = { type: 'boolean' }, string = { type: 'string' };
   const { values: opts } = parseArgs({ args, options: {
     list: flag, brief: flag, entry: string, mark: flag, import: flag, move: flag, commit: string, archive: string, status: string,
-    attachment: { ...string, multiple: true }, note: string, 'archive-root': string, repo: string, issue: string, topic: string,
+    attachment: { ...string, multiple: true }, note: string, 'archive-root': string, repo: string, issue: string, topic: string, 'only-status': string,
   } });
   if ([opts.list, opts.mark, opts.import].filter(Boolean).length !== 1) throw new Error('請擇一指定 --list、--mark 或 --import');
   if (!opts.list && (opts.brief || opts.entry !== undefined)) throw new Error('--brief 與 --entry 僅適用於 --list');
+  if (!opts.list && opts['only-status'] !== undefined) throw new Error('--only-status 僅適用於 --list');
   if (opts.entry === '') throw new Error('--entry 需要指定封存路徑');
   for (const key of ['repo', 'archive', 'archive-root']) {
     if (opts[key]) opts[key] = path.resolve(opts[key].replace(/^~(?=[\\/]|$)/, () => os.homedir()));

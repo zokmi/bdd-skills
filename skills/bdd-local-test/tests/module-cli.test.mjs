@@ -39,10 +39,11 @@ test('batched Git reads preserve empty, repeated and individually large blobs', 
   const large = Buffer.alloc(9 * 1024 * 1024, 0xff);
   large[large.length - 1] = 10;
   const inputs = [empty, large, empty];
-  const entries = inputs.map(bytes => ({
+  const [emptyEntry, largeEntry] = [empty, large].map(bytes => ({
     oid: execFileSync('git', ['-C', repo, 'hash-object', '-w', '--stdin'], { input: bytes, encoding: 'utf8' }).trim(),
     size: bytes.length,
   }));
+  const entries = [emptyEntry, largeEntry, emptyEntry];
   let index = 0;
   for (const blob of readGitBlobs(repo, entries)) {
     assert.equal(blob.oid, entries[index].oid);

@@ -71,12 +71,18 @@ function validateScope(groups, commonDir) {
   const groupIds = new Set();
   const owners = new Map();
   function addOwner(key, repo, description) {
-    const previous = owners.get(key) ?? [];
-    if (previous.some(owner => owner === repo || commonDir(owner) === commonDir(repo))) {
-      throw new Error('Duplicate approved ' + description);
+    const previous = owners.get(key);
+    if (previous === undefined) {
+      owners.set(key, repo);
+      return;
     }
-    previous.push(repo);
-    owners.set(key, previous);
+    if (previous === repo) throw new Error('Duplicate approved ' + description);
+    // Only shared scenario IDs need to resolve linked worktree families.
+    const families = typeof previous === 'string' ? new Set([commonDir(previous)]) : previous;
+    const family = commonDir(repo);
+    if (families.has(family)) throw new Error('Duplicate approved ' + description);
+    families.add(family);
+    owners.set(key, families);
   }
   for (const group of groups) {
     const groupKey = group.groupId.toLowerCase();

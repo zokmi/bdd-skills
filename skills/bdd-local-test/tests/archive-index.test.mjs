@@ -139,6 +139,14 @@ test('brief listings round-trip root-relative and external archive paths to indi
   const empty = { archiveRoot: root, count: 0, archives: [] };
   assert.deepEqual(await run(...list, '--entry', relative, '--brief', '--issue', '24'), empty);
   assert.deepEqual(await run(...list, '--entry', 'missing.zip'), empty);
+  let filtered;
+  t.mock.method(console, 'log', value => { filtered = JSON.parse(value); });
+  await archiveIndexCommand([...list, '--only-status', 'UPLOADED-VERIFIED', '--brief']);
+  assert.deepEqual(filtered, { archiveRoot: root, count: 1, archives: [brief.archives[0]] });
+  await archiveIndexCommand([...list, '--only-status', 'uploaded']);
+  assert.deepEqual(filtered, empty);
+  await assert.rejects(archiveIndexCommand([...list, '--only-status', 'missing']), /不支援/);
+  await assert.rejects(archiveIndexCommand(['--mark', '--only-status', 'uploaded']), /--list/);
 });
 
 test('issue and topic replay preserves first creation order and handles re-registered archives', async t => {

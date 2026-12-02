@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { fileEntry, hashBytes, hashStream } from './archive-pack.mjs';
+import { sequentialReadOptions } from './archive-limits.mjs';
 import { deleteMaskRecord, evidencePathKey, maskRecord, setMaskRecord } from './mask-ledger.mjs';
 import { decodeArchiveText } from './archive-text.mjs';
 
@@ -62,7 +63,7 @@ async function convertImage(entry, batch, staging, cacheKey) {
   const output = path.join(staging, cacheKey + '.webp');
   await copyFile(entry.path, input, constants.COPYFILE_FICLONE);
   try {
-    if (await hashStream(createReadStream(input)) !== entry.sha256) throw new Error(`封存時來源已變動：${entry.name}`);
+    if (await hashStream(createReadStream(input, sequentialReadOptions(entry.size))) !== entry.sha256) throw new Error(`封存時來源已變動：${entry.name}`);
     const result = await batch.convert(input, output);
     if (result.identical === false) return { reason: 'not-identical' };
     if (result.identical !== true) return { reason: 'encoder-failed' };
