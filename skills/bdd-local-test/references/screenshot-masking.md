@@ -57,4 +57,6 @@ playwright-cli -s="<本輪 session 名稱>" run-code "async page => {
    node "<skill 目錄>/scripts/bdd.mjs" mask-evidence --dir <輸出資料夾> --apply
    ```
 
+   重跑同一批規則時，可加 `--brief`。仍逐檔核對原圖雜湊，`applied` 保留本次實際套用的完整路徑；已登記且內容相同的命中圖片只回傳 `skippedAlreadyMaskedCount`。要列出這些圖片的路徑時使用原命令。
+
 4. 上傳 issue 或封存前，執行 `node "<skill 目錄>/scripts/bdd.mjs" mask-evidence --dir <輸出資料夾> --status --brief`。`total` 是圖片總數，`masked` 是核對通過的張數。依 `problems` 處理未登記（`unmasked`）或登記後變更（`stale`）的圖片，直至清單為空。需要每張圖的狀態與遮罩方式時使用 `--status`。

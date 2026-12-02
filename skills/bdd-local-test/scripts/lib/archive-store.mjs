@@ -139,7 +139,7 @@ export async function writeVerifiedArchive(temporary, plan, manifest) {
   if (data.length > manifestLimit) throw new Error('封存 manifest 超出 8 MiB 上限');
   const metadata = { name: prefix + 'bdd-manifest.json', data, size: data.length, sha256: hashBytes(data) };
   const records = [...plan.stored.map(entry => ({ ...entry, name: prefix + entry.name,
-    compress: !/\.(png|jpe?g|webp|gif|zip|gz|7z|mp4|webm|pdf)$/i.test(entry.name) })), metadata];
+    compress: !/\.(png|jpe?g|webp|gif|zip|gz|7z|br|bz2|xz|zst|woff2|mp4|webm|pdf)$/i.test(entry.name) })), metadata];
   const expected = new Map(records.map(record => [record.name, record]));
   await writeZip(temporary, records);
   try {

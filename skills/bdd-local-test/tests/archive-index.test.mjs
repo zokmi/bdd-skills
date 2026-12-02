@@ -52,13 +52,14 @@ test('large filtered index replay hashes only the captured bytes in bounded sequ
   const digest = createHash('sha256');
   let reads = 0;
   const states = await readArchiveStates(index, { issue: '42', topic: 'ui', digest: { update(bytes) {
+    assert.ok(bytes.length <= 1024 ** 2, 'oversized index chunk: ' + bytes.length);
     if (++reads === 1) fs.appendFileSync(index, row({ ...status, status: 'superseded' }));
     digest.update(bytes);
   } } });
   assert.equal(digest.digest('hex'), expected.digest('hex'));
   assert.deepEqual(states.map(s => [s.archive, s.sha256, s.status, s.attachments]),
     [[created.archive, 'v1', 'uploaded-verified', ['1234']]]);
-  assert.ok(reads <= 16, 'large snapshot was read in ' + reads + ' chunks');
+  assert.ok(reads > 1 && reads <= 16, 'large snapshot was read in ' + reads + ' chunks');
 });
 
 test('group archives infer their issue from both documented dispatch layouts', () => {

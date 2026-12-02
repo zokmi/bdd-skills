@@ -561,16 +561,17 @@ test('archive snapshots checked versioned features once and supports historical 
   const doc = JSON.parse(await readFile(record));
   const [scenario] = doc.rounds[0].scenarios;
   const save = scenarios => writeFile(record, JSON.stringify({ rounds: [{ head: f.head, scenarios }] }));
+  const archive = () => archiveCommand(['--dir', f.dir, '--archive-root', f.root]);
   for (const [blob, error] of [[null, /尚未提交/], ['0'.repeat(40), /不符/]]) {
     await save([{ ...scenario, blob }]);
-    await assert.rejects(f.command(), error);
+    await assert.rejects(archive(), error);
   }
   await save([scenario, { ...scenario, role: 'regression' }]);
   const saved = await f.command();
   const r = await expandArchive({ archive: saved.archive, to: path.join(f.base, 'snapshots') });
   assert.deepEqual(await readdir(path.join(r.folder, 'features/reports')), ['01.feature']);
   await save([]);
-  await assert.rejects(f.command(), /情境/);
+  await assert.rejects(archive(), /情境/);
   await writeFile(path.join(f.dir, 'scenario.feature'), 'Feature: historical');
   const old = await f.command('--destination', path.join(f.root, 'historical.zip'));
   const restored = await expandArchive({ archive: old.archive, to: path.join(f.base, 'old') });

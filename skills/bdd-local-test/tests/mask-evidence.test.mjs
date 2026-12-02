@@ -115,6 +115,7 @@ test('apply with no matching images still creates the first ledger', async t => 
     mask: { rects: [{ glob: '*.png', rect: [0, 0, 1, 1] }] },
   }));
   assert.deepEqual(await run('--apply'), { dir, applied: [], skippedAlreadyMasked: [] });
+  assert.deepEqual(await run('--apply', '--brief'), { dir, applied: [], skippedAlreadyMaskedCount: 0 });
   assert.deepEqual(JSON.parse(fs.readFileSync(ledger)), { files: {} });
   assert.equal(fs.existsSync(ledger + '.lock'), false);
 });
@@ -135,9 +136,7 @@ test('brief masking status lists only changed and unregistered images with their
     { file: second, state: 'unmasked' }, { file: first, state: 'stale' },
   ] });
   const saved = fs.readFileSync(ledger);
-  for (const args of [['--mark', '--method', 'css'], ['--apply']]) {
-    await assert.rejects(maskCommand(['--dir', dir, '--brief', ...args]), /--brief.*--status/);
-  }
+  await assert.rejects(maskCommand(['--dir', dir, '--brief', '--mark', '--method', 'css']), /--brief.*--status/);
   assert.deepEqual(fs.readFileSync(ledger), saved);
 });
 
@@ -276,6 +275,7 @@ test('rectangle masking clips to image bounds and refuses to certify invisible o
   const previous = fs.readFileSync(ledger);
   assert.equal(JSON.parse(previous).files['evidence/截圖.bmp'].sha256, sha256File(file));
   assert.deepEqual((await run('--apply')).skippedAlreadyMasked, ['evidence/截圖.bmp']);
+  assert.deepEqual(await run('--apply', '--brief'), { dir, applied: [], skippedAlreadyMaskedCount: 1 });
   saveRule({ rect: [9, 9, 10, 10] });
   const apply = () => maskCommand(['--dir', dir, '--apply', '--force']);
   await assert.rejects(apply(), /covers no pixels/);
@@ -284,7 +284,8 @@ test('rectangle masking clips to image bounds and refuses to certify invisible o
   assert.deepEqual(fs.readFileSync(file), pixels);
   assert.deepEqual(fs.readFileSync(ledger), previous);
   saveRule({});
-  assert.deepEqual((await run('--apply', '--force', '--note', 'refresh')).applied, ['evidence/截圖.bmp']);
+  assert.deepEqual(await run('--apply', '--force', '--note', 'refresh', '--brief'),
+    { dir, applied: ['evidence/截圖.bmp'], skippedAlreadyMaskedCount: 0 });
   assert.equal(JSON.parse(fs.readFileSync(ledger)).files['evidence/截圖.bmp'].note, 'refresh');
   assert.deepEqual(fs.readdirSync(dir).sort(), ['evidence', 'masking.json']);
 });

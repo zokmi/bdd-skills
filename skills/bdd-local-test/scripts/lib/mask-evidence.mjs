@@ -81,7 +81,8 @@ function rulesFor(dir) {
 async function apply(dir, images, ledger, opts, at) {
   const rules = rulesFor(dir);
   const jobs = [];
-  const skippedAlreadyMasked = [];
+  const skippedAlreadyMasked = opts.brief ? undefined : [];
+  let skippedAlreadyMaskedCount = 0;
   for (const relative of images) {
     const matched = rules.filter(rule => matches(rule.glob, relative));
     if (!matched.length) continue;
@@ -89,7 +90,8 @@ async function apply(dir, images, ledger, opts, at) {
     const original = sha256File(input);
     const recorded = maskRecord(ledger, relative)?.sha256;
     if (!opts.force && typeof recorded === 'string' && recorded.toUpperCase() === original) {
-      skippedAlreadyMasked.push(relative);
+      if (skippedAlreadyMasked) skippedAlreadyMasked.push(relative);
+      else skippedAlreadyMaskedCount++;
       continue;
     }
     jobs.push({ relative, input, matched, original });
@@ -123,7 +125,8 @@ async function apply(dir, images, ledger, opts, at) {
       fs.rmSync(stage, { recursive: true, force: true, maxRetries: 3 });
     }
   }
-  return { dir, applied: jobs.map(j => j.relative), skippedAlreadyMasked };
+  return { dir, applied: jobs.map(j => j.relative),
+    ...(opts.brief ? { skippedAlreadyMaskedCount } : { skippedAlreadyMasked }) };
 }
 
 export async function maskCommand(args) {
@@ -135,7 +138,7 @@ export async function maskCommand(args) {
   if (!opts.dir || [opts.mark, opts.apply, opts.status].filter(Boolean).length !== 1) {
     throw new Error('請指定 --dir，並擇一指定 --status、--apply 或 --mark');
   }
-  if (opts.brief && !opts.status) throw new Error('--brief 須搭配 --status');
+  if (opts.brief && opts.mark) throw new Error('--brief 須搭配 --status 或 --apply');
   const dir = path.resolve(opts.dir);
   if (!fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) throw new Error('BDD 輸出目錄不存在或是連結：' + dir);
   const method = opts.method?.toLowerCase();

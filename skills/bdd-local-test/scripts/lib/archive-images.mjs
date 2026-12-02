@@ -85,6 +85,8 @@ function replaceData(entry, text) {
 }
 
 function rewriteMarkdown(text, pairs) {
+  // Both literal and URL-encoded conversion paths start inside evidence/.
+  if (!/evidence\//i.test(text)) return null;
   let count = 0;
   for (const [from, to] of pairs) {
     const parts = text.split(from);

@@ -6,6 +6,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { buffer } from 'node:stream/consumers';
+import { brotliCompressSync } from 'node:zlib';
 import { openZip, writeZip } from '../scripts/lib/zip-io.mjs';
 import { openReader } from '../scripts/lib/zip-runtime.mjs';
 import { deduplicate, fileEntry, hashBytes } from '../scripts/lib/archive-pack.mjs';
@@ -50,6 +51,21 @@ test('streams file and memory entries, retaining their names, content and source
     assert.equal((await buffer(await reader.entries[1].open())).length, 0);
   } finally { await reader.close(); }
   await assert.rejects(openZip(zip, { maxEntries: 1 }), /上限/);
+});
+
+test('verified ZIPs store already-compressed browser assets and still deflate text', async t => {
+  const { zip } = await fixture(t);
+  const css = Buffer.from('body{color:blue}\n'.repeat(1024));
+  const compressed = brotliCompressSync(css);
+  const records = [['assets/site.css.BR', compressed], ['assets/site.css', css]].map(([name, data]) =>
+    ({ name, data, size: data.length, sha256: hashBytes(data) }));
+  const plan = deduplicate(records);
+  await writeVerifiedArchive(zip, plan, { topic: 'sample', files: plan.files });
+  const methods = new Map();
+  const raw = await openReader(zip);
+  for await (const entry of raw.eachEntry()) methods.set(entry.fileName, entry.compressionMethod);
+  assert.equal(methods.get('sample/assets/site.css.BR'), 0);
+  assert.equal(methods.get('sample/assets/site.css'), 8);
 });
 
 test('only output verification skips decoding entry modification times', async t => {
