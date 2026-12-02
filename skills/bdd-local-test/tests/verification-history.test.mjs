@@ -57,7 +57,9 @@ test('records stable Git patch IDs, detects cherry-picks, rewrites, missing comm
   assert.equal(run(1, '--check').verdict, 'rerun');
   // Reuse the first clean round to exercise historical snapshots that exceed Win32 argv limits.
   const recordFile = path.join(output, 'verification.json');
-  for (let i = 0; i < 520; i++) round.files['removed/' + 'x'.repeat(64) + i] = null;
+  const prefix = 'removed/' + 'x'.repeat(200);
+  for (let i = 0; i < 160; i++) round.files[prefix + i] = null;
+  assert.ok(Object.keys(round.files).join(' ').length > 32767);
   fs.writeFileSync(recordFile, JSON.stringify({ rounds: [round] }));
   git('switch', '-qc', 'target', base);
   fs.writeFileSync(path.join(repo, 'other'), 'unrelated\n');

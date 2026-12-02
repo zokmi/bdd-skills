@@ -52,6 +52,6 @@
 3. **報告**：需要報告時讀 [報告欄位與證據](reporting.md) 和 [報告範本](../assets/REPORT-template.md)。最終實測後送[結果報告審核](result-report-review.md)。只要測試報告時，完成審核即可交付。另需封存時再讀[封存指引](archive.md)。
 4. **整合與收尾**：已授權回寫時，該階段 Issue 回覆內容審核 PASS 後才依[服務停止條件](service-stop.md)處理服務與測試瀏覽器。回寫不適用者沿用本機停止條件。交付方式未定的開發任務在所需回歸與服務處理完成後詢問分支選擇，已指定模式者直接依該模式收尾。回覆前核對程序與埠。需處理截圖時讀[遮罩指引](screenshot-masking.md)，封存或清理舊資料時讀[封存指引](archive.md)。
 
-建立 `.bdd` 輸出前，依範圍指引呼叫內部 CLI 的 `gitignore` 子命令，自動驗證並補齊目標 repo 的忽略規則；切換 repo/worktree 或整合後重新檢查。衝突及已追蹤產物依 [版控分工](version-control.md) 處理。
+建立 `.bdd` 輸出前，依範圍指引呼叫內部 CLI 的 `gitignore` 子命令，自動驗證並補齊目標 repo 的忽略規則；切換 repo/worktree 或整合後重新檢查。衝突依[忽略規則檢查](gitignore-preflight.md)處理，已追蹤產物依[遷移流程](version-control.md#已追蹤輸出的遷移)處理。
 
 各階段只讀當前需要的參考文件，不把整套參考文件一次載入。腳本的參數、輸出與錯誤處理以對應階段文件為準。

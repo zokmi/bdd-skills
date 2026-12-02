@@ -14,9 +14,11 @@ export function evidenceFolder(root) {
   return names[0];
 }
 
+// Synchronous reads consume each chunk before the next file can reuse it.
+let hashBuffer;
 export function sha256File(file) {
   const digest = createHash('sha256');
-  const buffer = Buffer.allocUnsafe(64 * 1024);
+  const buffer = hashBuffer ??= Buffer.allocUnsafe(1024 * 1024);
   const fd = fs.openSync(file, 'r');
   try {
     let count;
