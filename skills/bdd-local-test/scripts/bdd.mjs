@@ -43,7 +43,7 @@ async function dispatch(command, args) {
       return verificationCommand(args);
     }
     case 'verification-round': {
-      const { readVerificationRound } = await import('./lib/verification.mjs');
+      const { readVerificationRound } = await import('./lib/verification-round.mjs');
       return readVerificationRound(args);
     }
     case 'parallel-plan': {

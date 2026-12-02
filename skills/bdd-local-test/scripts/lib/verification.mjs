@@ -11,48 +11,8 @@ import { checkScenarioIds, declaredScenarioIds, parseFeature, readFeature } from
 import { readContract } from './parallel-contracts.mjs';
 import { checkoutMetadata, git, repoIdentity, treeEntriesAt, dirtyPaths, selectedCommitPaths, testedChanges, commitInfo, mapCommits, isAncestor } from './verification-git.mjs';
 import { captureWorktreeSnapshot, pinWorktreeSnapshot } from './worktree-snapshot.mjs';
-
-function readDocument(file) {
-  let raw;
-  try { raw = fs.readFileSync(file, 'utf8'); }
-  catch (error) {
-    if (error.code === 'ENOENT') return null;
-    throw error;
-  }
-  const doc = JSON.parse(raw.replace(/^\uFEFF/, ''));
-  if (!Array.isArray(doc?.rounds)) throw new Error('verification.json 的 rounds 必須是陣列');
-  return doc;
-}
-
-export function readVerificationRound(args) {
-  const string = { type: 'string' };
-  const { values } = parseArgs({ args, options: {
-    file: string, index: string, head: string, part: { type: 'string', default: 'round' },
-  } });
-  if (!values.file || !values.head) throw new Error('請以 --file 與 --head 指定回執的驗證紀錄及受測 HEAD');
-  const index = Number(values.index);
-  if (!Number.isSafeInteger(index) || index < 0 || String(index) !== values.index) throw new Error('roundIndex 無效');
-  const doc = readDocument(values.file);
-  if (!doc) throw new Error('找不到驗證紀錄：' + values.file);
-  if (index >= doc.rounds.length) throw new Error('roundIndex 無效');
-  const round = doc.rounds[index];
-  if (round?.head !== values.head) throw new Error('受測 HEAD 與回執不符');
-  if (values.part === 'round') {
-    console.log(JSON.stringify(round));
-    return 0;
-  }
-  const parts = {
-    commits: ['commits'],
-    scenarios: ['scenarios'],
-    files: ['files', 'fileModes', 'fileScope', 'base', 'baseRef', 'dirtyPaths'],
-    engineering: ['engineeringChecks', 'engineeringSources'],
-  };
-  if (!Object.hasOwn(parts, values.part)) throw new Error('--part 須為 round、commits、scenarios、files 或 engineering');
-  const result = { roundIndex: index, head: round.head };
-  for (const field of parts[values.part]) result[field] = round[field];
-  console.log(JSON.stringify(result));
-  return 0;
-}
+import { readVerificationDocument } from './verification-round.mjs';
+export { readVerificationRound } from './verification-round.mjs';
 
 // Cooperating writers append under the same lock. Rename publishes the complete
 // JSON in one filesystem operation, so readers see either the old or new rounds.
@@ -70,7 +30,7 @@ async function appendRound(file, round, root) {
   }
   let published = false;
   try {
-    const doc = readDocument(file) ?? { rounds: [] };
+    const doc = readVerificationDocument(file) ?? { rounds: [] };
     doc.rounds.push(round);
     fs.writeFileSync(fd, JSON.stringify(doc, null, 2) + '\n');
     fs.fsyncSync(fd);
@@ -376,7 +336,7 @@ export async function verificationCommand(args) {
     console.log(JSON.stringify(await record(file, v)));
     return 0;
   }
-  const doc = readDocument(file);
+  const doc = readVerificationDocument(file);
   if (!doc) {
     console.log(JSON.stringify({ verdict: 'no-record', reasons: ['找不到 ' + file + '，視為從未記錄，須重新驗證'] }));
     return 2;

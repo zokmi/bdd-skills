@@ -1,5 +1,5 @@
 import { fileURLToPath } from 'node:url';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -12,6 +12,23 @@ import { lint } from '../scripts/lib/module-lint.mjs';
 import { buildQualityPlan, qualityPlan } from '../scripts/lib/quality-plan.mjs';
 import { readGitBlobs } from '../scripts/lib/git-blobs.mjs';
 import { verificationCommand } from '../scripts/lib/verification.mjs';
+
+let moduleSeed;
+after(() => {
+  if (moduleSeed) fs.rmSync(moduleSeed, { recursive: true, force: true, maxRetries: 3 });
+});
+
+function initModuleRepo(repo) {
+  if (!moduleSeed) {
+    moduleSeed = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-module-seed-'));
+    const git = (...args) => execFileSync('git', ['-C', moduleSeed, ...args]);
+    git('init', '-q', '--template=');
+    git('config', 'core.autocrlf', 'false');
+    git('config', 'user.name', 'Fixture');
+    git('config', 'user.email', 'fixture@example.invalid');
+  }
+  fs.cpSync(path.join(moduleSeed, '.git'), path.join(repo, '.git'), { recursive: true, verbatimSymlinks: true });
+}
 
 test('batched Git reads preserve empty, repeated and individually large blobs', t => {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-git-blobs-'));
@@ -40,10 +57,7 @@ test('feedback selection reads old Feature blobs in one process and preserves ma
   const dir = '.bdd/modules/orders';
   fs.mkdirSync(path.join(repo, dir), { recursive: true });
   const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
-  git('init', '-q');
-  git('config', 'core.autocrlf', 'false');
-  git('config', 'user.name', 'Fixture');
-  git('config', 'user.email', 'fixture@example.invalid');
+  initModuleRepo(repo);
   const write = (name, text) => fs.writeFileSync(path.join(repo, dir, name), text);
   const scenario = (id, result) => '@OR-' + id + ' @#42 @API\nScenario: 訂單 ' + id + '\nThen ' + result;
   const content = (id, result) => 'Feature: 訂單\n# zero\0byte\n' + scenario(id, result);
@@ -186,10 +200,7 @@ test('successive feedback commits select their own cases and reviewed dependenci
     '@PY-04 @#4 @API\nScenario: Receipt totals still balance',
     '@PY-05 @#5 @P0 @API\nScenario: A payment can be cancelled',
   ];
-  git('init', '-q');
-  git('config', 'core.autocrlf', 'false');
-  git('config', 'user.name', 'Fixture');
-  git('config', 'user.email', 'fixture@example.invalid');
+  initModuleRepo(repo);
   write('.gitignore', '/.bdd/42-feedback/\n');
   for (const [name, prefix, glob] of [['payments', 'PY', 'src/payments/**'], ['invoices', 'IN', 'src/invoices/**']]) {
     write('.bdd/modules/api/' + name + '/MODULE.md', ['---', 'prefix: ' + prefix, 'paths:', '  - ' + glob, '---'].join('\n'));
@@ -296,8 +307,7 @@ test('batch quality-plan shares one status for staged and untracked paths and in
   const write = (name, text) => fs.writeFileSync(path.join(repo, name), text);
   const commit = message => git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
     '-c', 'commit.gpgsign=false', 'commit', '-qm', message);
-  git('init', '-q');
-  git('config', 'core.autocrlf', 'false');
+  initModuleRepo(repo);
   write('reverted', 'prior\n');
   write('staged-only', 'initial\n');
   git('add', '.');
@@ -342,8 +352,7 @@ test('batch output reuses a clean revision for path selection and rechecks it be
   const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
   const commit = () => git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
     '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'feedback');
-  git('init', '-q');
-  git('config', 'core.autocrlf', 'false');
+  initModuleRepo(repo);
   commit();
   const source = path.join(repo, 'build.js');
   fs.writeFileSync(source, 'build();\n');
@@ -415,8 +424,7 @@ test('reviewed batch paths separate two uncommitted feedback fixes at the same H
   write('.bdd/modules/api/orders/MODULE.md', '---\nprefix: OR\npaths:\n  - src/orders/**\n---\n');
   write('.gitignore', '/.bdd/1-feedback/\n');
   for (const name of [prior, current, untouched]) write(name, '// baseline\n');
-  git('init', '-q');
-  git('config', 'core.autocrlf', 'false');
+  initModuleRepo(repo);
   git('add', '.');
   git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'baseline');
   const head = git('rev-parse', 'HEAD');
@@ -563,10 +571,7 @@ test('mapped plans retain English aliases and flag partially indexed feature fil
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-index-alias-'));
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', ['-C', repo, ...args]);
-  git('init', '-q');
-  git('config', 'core.autocrlf', 'false');
-  git('config', 'user.name', 'Fixture');
-  git('config', 'user.email', 'fixture@example.invalid');
+  initModuleRepo(repo);
   const modulePath = '.bdd/modules/api/orders';
   const dir = path.join(repo, modulePath);
   fs.mkdirSync(dir, { recursive: true });
@@ -874,8 +879,7 @@ test('reviewed file-to-scenario mappings narrow only fully covered modules', t =
     return JSON.parse(printed.pop());
   }
   const ids = (plan, name) => plan.selected.filter(f => f.module === name).flatMap(f => f.scenarios.flatMap(s => s.ids));
-  git('init', '-q');
-  git('config', 'core.autocrlf', 'false');
+  initModuleRepo(repo);
   for (const [name, prefix] of [['orders', 'OR'], ['invoices', 'IN']]) {
     const dir = '.bdd/modules/api/' + name;
     write(dir + '/MODULE.md', ['---', 'prefix: ' + prefix, 'paths:', '  - src/' + name + '.js', '  - src/shared.js', '---'].join('\n'));
@@ -1004,10 +1008,7 @@ test('module impact and quality plans include both rename endpoints and staged-o
   const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
   const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
   const run = (...args) => JSON.parse(execFileSync(process.execPath, [cli, ...args, '--repo', repo], { encoding: 'utf8' }));
-  git('init', '-q');
-  git('config', 'core.autocrlf', 'false');
-  git('config', 'user.name', 'Fixture');
-  git('config', 'user.email', 'fixture@example.invalid');
+  initModuleRepo(repo);
   for (const [name, prefix] of [['orders', 'OR'], ['news', 'NW']]) {
     const mod = path.join(repo, '.bdd/modules/api', name);
     fs.mkdirSync(mod, { recursive: true });
