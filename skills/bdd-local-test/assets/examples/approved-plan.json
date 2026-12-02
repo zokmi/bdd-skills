@@ -1,0 +1,29 @@
+{
+  "contractVersion": 3,
+  "scope": "batch",
+  "selections": [{
+    "path": "C:/reports/5410/R1/quality-plan.json",
+    "sha256": "abababababababababababababababababababababababababababababababab"
+  }],
+  "runId": "5410-schedule-R1",
+  "groups": [{
+    "groupId": "schedule-ui",
+    "repo": "C:/repos/app",
+    "revision": {
+      "head": "1111111111111111111111111111111111111111",
+      "dirtySha256": null
+    },
+    "scenarios": [{
+      "feature": ".bdd/modules/organizer/schedule-settings/list.feature",
+      "id": "SS-13",
+      "kind": "changed",
+      "assertions": [{
+        "requirement": "#5410 驗收第 1 條，列表顯示賽制名稱",
+        "action": "以主辦方身分開啟已設定賽制的賽程列表",
+        "expected": "該場賽事顯示已設定的賽制名稱",
+        "method": "UI，核對主辦方在列表實際看到的文字",
+        "evidence": "保留含該賽事與名稱的遮罩截圖"
+      }]
+    }]
+  }]
+}

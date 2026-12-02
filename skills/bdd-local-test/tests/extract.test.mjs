@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { Readable } from 'node:stream';
 import { createHash } from 'node:crypto';
 import { writeZip } from '../scripts/lib/zip-io.mjs';
-import { expandArchive, planArchiveInventory } from '../scripts/lib/extract.mjs';
+import { expandArchive, planArchiveInventory, stageEntry } from '../scripts/lib/extract.mjs';
 
 function fixture(t) {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-extract-test-')));
@@ -21,6 +22,26 @@ function archiveEntries() {
   return [{ name: 'topic/source.txt', data },
     { name: 'topic/bdd-manifest.json', data: Buffer.from(JSON.stringify(manifest)) }];
 }
+
+test('large staged ZIP payloads group small decompressor chunks into bounded disk writes', async t => {
+  const { to } = fixture(t);
+  const chunk = Buffer.alloc(16 * 1024, 61);
+  const chunks = Array(512).fill(chunk);
+  const size = chunks.length * chunk.length;
+  const counter = { writes: 0 };
+  const output = fs.createWriteStream;
+  t.mock.method(fs, 'createWriteStream', (file, options) => output(file, { ...options, fs: {
+    open: fs.open, close: fs.close,
+    write(...args) { counter.writes++; return fs.write(...args); },
+    writev(...args) { counter.writes++; return fs.writev(...args); },
+  } }));
+  const expected = createHash('sha256');
+  for (const part of chunks) expected.update(part);
+  const digest = await stageEntry({ size, open: () => Readable.from(chunks) }, to);
+  assert.equal(digest, expected.digest('hex').toUpperCase());
+  assert.equal(fs.statSync(to).size, size);
+  assert.ok(counter.writes < 64, 'writes: ' + counter.writes);
+});
 
 test('inventory checks shared parent chains once and detects ancestor file conflicts', async t => {
   const { to } = fixture(t);

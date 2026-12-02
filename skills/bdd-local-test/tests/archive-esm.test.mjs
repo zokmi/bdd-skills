@@ -1,3 +1,4 @@
+import { contractExample } from './contract-example.mjs';
 import assert from 'node:assert/strict';
 import childProcess, { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -195,8 +196,7 @@ test('dispatch text evidence binds custom report anchors and all referenced file
   const scenario = history.rounds[0].scenarios[0];
   scenario.ids = ['SS-13'];
   await writeFile(file, JSON.stringify(history));
-  const docs = await readFile(new URL('../references/parallel-contract-examples.md', import.meta.url), 'utf8');
-  const result = JSON.parse(docs.split('```json')[2].split('```')[0]);
+  const result = contractExample('result');
   result.artifacts.masking = null;
   result.scenarios[0].feature = scenario.path;
   result.scenarios[0].evidence = ['REPORT.md#%E9%87%91%E9%A1%8D'];
@@ -235,7 +235,7 @@ test('dispatch text evidence binds custom report anchors and all referenced file
   await persist();
   assert.equal((await f.command('--destination', path.join(f.root, 'engineering-attempt.zip'))).masked, true);
   await rename(path.join(coord, 'result.json'), path.join(f.dir, 'result.json'));
-  const assignment = JSON.parse(docs.split('```json')[1].split('```')[0]);
+  const assignment = contractExample('assignment');
   assignment.scenarios = [];
   assignment.engineeringChecks = [{ id: 'build-matrix', path: 'build.yml', action: 'Run matrix',
     expected: 'Generated matrix', evidence: 'REPORT.md#jobs' }];
@@ -260,8 +260,7 @@ test('dispatch text evidence binds custom report anchors and all referenced file
 });
 
 test('text evidence respects explicit screenshot retention and conditional or external evidence', async () => {
-  const docs = await readFile(new URL('../references/parallel-contract-examples.md', import.meta.url), 'utf8');
-  const [plan, result] = docs.split('```json').slice(1, 3).map(block => JSON.parse(block.split('```')[0]));
+  const [plan, result] = ['assignment', 'result'].map(contractExample);
   result.artifacts.masking = null;
   const scenario = result.scenarios[0];
   const rounds = [{ scenarios: [{ path: scenario.feature, ids: [scenario.id], role: scenario.kind }] }];
@@ -370,8 +369,7 @@ test('archiving the same group for different issues keeps each issue independent
 test('restored parallel results retain usable masked evidence after WebP conversion', async t => {
   const f = await fixture(t);
   const run = async (...args) => JSON.parse((await exec(process.execPath, [cli, ...args], { cwd: f.repo })).stdout);
-  const guide = await readFile(new URL('../references/parallel-contract-examples.md', import.meta.url), 'utf8');
-  const [assignment, result] = Array.from(guide.matchAll(/^\x60{3}json\r?\n([\s\S]*?)\r?\n\x60{3}/gm), m => JSON.parse(m[1]));
+  const [assignment, result] = ['assignment', 'result'].map(contractExample);
   const feature = '.bdd/modules/reports/01.feature';
   for (const s of [assignment.scenarios[0], result.scenarios[0]]) s.feature = feature;
   await writeFile(path.join(f.repo, feature), 'Feature: Report\n@' + assignment.scenarios[0].id + '\nScenario: View report\n');

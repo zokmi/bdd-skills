@@ -1,3 +1,4 @@
+import { contractExample } from './contract-example.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -11,8 +12,7 @@ import { parallelPlan } from '../scripts/lib/parallel-plan.mjs';
 import { parallelSummary } from '../scripts/lib/parallel-summary.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
-const guide = fs.readFileSync(new URL('../references/parallel-contract-examples.md', import.meta.url), 'utf8');
-const examples = Array.from(guide.matchAll(/^`{3}json\r?\n([\s\S]+?)\r?\n`{3}/gm), match => JSON.parse(match[1]));
+const examples = ['assignment', 'result'].map(contractExample);
 const save = (file, value) => fs.writeFileSync(file, JSON.stringify(value));
 
 function invokeFrom(cwd, expected, ...args) {

@@ -1,3 +1,4 @@
+import { contractExample } from './contract-example.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -10,7 +11,6 @@ import { briefSummary, parallelSummary, summarize } from '../scripts/lib/paralle
 import { checkModifiedPaths, checkSeparateDirectories, evidenceChecker } from '../scripts/lib/summary-evidence.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
-const docs = new URL('../references/parallel-contract-examples.md', import.meta.url);
 
 test('brief summary resolves displayed result paths in one bounded pass', () => {
   const size = 256;
@@ -55,8 +55,7 @@ test('parallel summary checks masking hashes and verification rounds, deduplicat
   git('init', '-q');
   git('-c', 'user.name=Fixture', '-c', 'user.email=bdd@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'fixture');
   const head = git('rev-parse', 'HEAD');
-  const examples = fs.readFileSync(docs, 'utf8').split('```json').slice(1).map(e => JSON.parse(e.split('```')[0]));
-  const [a, r] = examples;
+  const [a, r] = ['assignment', 'result'].map(contractExample);
   a.outputDir = group;
   Object.assign(a.target, { repo: temp, workDir: temp, head });
   const scenario = a.scenarios[0];
@@ -286,7 +285,7 @@ test('shared checkout queries stay bounded and a concurrent remote change preven
   const head = git('rev-parse', 'HEAD');
   const url = 'https://example.invalid/fixture.git';
   git('remote', 'add', 'origin', url);
-  const [assignment, result] = fs.readFileSync(docs, 'utf8').split('```json').slice(1).map(e => JSON.parse(e.split('```')[0]));
+  const [assignment, result] = ['assignment', 'result'].map(contractExample);
   const write = (file, data) => fs.writeFileSync(file, JSON.stringify(data));
   const files = ['A', 'B', 'C', 'D'].map((groupId, index) => {
     const outputDir = path.join(temp, groupId);
@@ -431,7 +430,7 @@ test('approved assignments account for the entire plan even when the caller omit
   git('add', 'list.feature');
   git('-c', 'user.name=Fixture', '-c', 'user.email=bdd@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'fixture');
   const head = git('rev-parse', 'HEAD');
-  const [baseAssignment, baseResult] = fs.readFileSync(docs, 'utf8').split('```json').slice(1).map(e => JSON.parse(e.split('```')[0]));
+  const [baseAssignment, baseResult] = ['assignment', 'result'].map(contractExample);
   const write = (file, value) => fs.writeFileSync(file, JSON.stringify(value));
   const planFile = path.join(temp, 'approved.json');
   const plan = {
@@ -576,7 +575,7 @@ test('summary batches historical Features across groups and isolates a missing p
   // The working tree has the missing ID/path. Only committed contents may satisfy this plan.
   fs.writeFileSync(path.join(repo, features[2]), '@AA-99\nScenario: New ID');
   fs.writeFileSync(path.join(repo, features[3]), '@AA-04\nScenario: New file');
-  const [template, result] = fs.readFileSync(docs, 'utf8').split('```json').slice(1, 3).map(s => JSON.parse(s.split('```')[0]));
+  const [template, result] = ['assignment', 'result'].map(contractExample);
   const revision = { head, dirtySha256: null };
   const groups = features.map((feature, i) => ({
     groupId: 'team-' + i, revision, repo, scenarios: [{ feature, id: i === 2 ? 'AA-99' : ids[i], kind: 'changed',

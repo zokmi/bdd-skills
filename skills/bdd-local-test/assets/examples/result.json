@@ -1,0 +1,24 @@
+{
+  "contractVersion": 1,
+  "runId": "5410-schedule-R1",
+  "groupId": "schedule-ui",
+  "attempt": 1,
+  "taskStatus": "completed",
+  "verification": {"path": "verification.json", "roundIndex": 0},
+  "execution": {"tool": "playwright-cli", "uiUrl": "http://localhost:4200", "apiUrl": "http://localhost:5000", "serviceVersion": "build-5410-1"},
+  "scenarios": [{
+    "feature": ".bdd/modules/organizer/schedule-settings/list.feature",
+    "id": "SS-13",
+    "kind": "changed",
+    "status": "passed",
+    "expected": "列表顯示指定的賽制名稱",
+    "actual": "真實登入後列表顯示指定名稱",
+    "reason": null,
+    "evidence": ["REPORT.md#ss-13"]
+  }],
+  "artifacts": {"report": "REPORT.md", "masking": "masking.json"},
+  "modifiedPaths": [],
+  "blockers": [],
+  "rerunScenarios": [],
+  "resourceStates": [{"id": "api-5410", "released": true}, {"id": "race-group-ui", "released": true}]
+}

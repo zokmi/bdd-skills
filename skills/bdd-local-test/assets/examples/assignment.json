@@ -1,0 +1,31 @@
+{
+  "contractVersion": 1,
+  "runId": "5410-schedule-R1",
+  "groupId": "schedule-ui",
+  "attempt": 1,
+  "agent": "bdd_schedule_ui",
+  "instructions": ["C:/skills/bdd-local-test/references/parallel-worker.md", "C:/repos/app/.bdd/5410-schedule/REPORT.md"],
+  "requirements": [{"source": "issue:5410", "text": "列表顯示需求指定的賽制名稱"}],
+  "scenarios": [{"feature": ".bdd/modules/organizer/schedule-settings/list.feature", "id": "SS-13", "kind": "changed"}],
+  "target": {
+    "repo": "C:/repos/app",
+    "workDir": "C:/repos/app",
+    "head": "1111111111111111111111111111111111111111",
+    "dirtyPaths": [],
+    "serviceVersion": "build-5410-1"
+  },
+  "environment": {
+    "uiUrl": "http://localhost:4200",
+    "apiUrl": "http://localhost:5000",
+    "databaseTarget": "(localdb)\\MSSQLLocalDB / App_Test",
+    "writeAuthorized": true,
+    "confirmationBasis": "使用者於本任務對話明確回覆：確認上述 App_Test 與本輪資料讀寫範圍，可以測試；詳見 REPORT.md 資料庫環境確認，本輪已核對設定未變"
+  },
+  "resources": [{"id": "api-5410", "type": "service", "owner": "main", "access": "shared-read"}, {"id": "race-group-ui", "type": "data", "owner": "schedule-ui", "access": "exclusive-write"}],
+  "browser": {"tool": "playwright-cli", "isolationId": "schedule-ui-browser", "chromiumArg": null},
+  "account": {"role": "organizer", "credentialRef": "專案指定的本機測試帳密來源"},
+  "dataScope": ["race-group-ui"],
+  "permissions": {"editablePaths": [], "manageServiceIds": [], "externalActions": []},
+  "dependsOn": [],
+  "outputDir": "C:/repos/app/.bdd/5410-schedule/groups/schedule-ui"
+}

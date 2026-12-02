@@ -180,8 +180,8 @@ test('issue and topic replay preserves first creation order and handles re-regis
 
 test('archive list options reject writes and surface index errors without partial output', async t => {
   const { index, root, importArgs, run } = await fixture(t);
-  await assert.rejects(run(...importArgs, '--brief'), /--list/);
-  await assert.rejects(run(...importArgs, '--entry', 'older.zip'), /--list/);
+  await assert.rejects(archiveIndexCommand([...importArgs, '--brief']), /--list/);
+  await assert.rejects(archiveIndexCommand([...importArgs, '--entry', 'older.zip']), /--list/);
   await assert.rejects(readdir(root), { code: 'ENOENT' });
   await mkdir(root);
   const row = JSON.stringify({ event: 'created', archive: path.join(root, 'older.zip') });

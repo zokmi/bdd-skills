@@ -22,10 +22,10 @@ function repositorySeed() {
   const source = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-approved-revision-seed-'));
   try {
     runGit(source, 'init', '-q', '--template=');
-    runGit(source, 'config', 'user.name', 'Fixture');
-    runGit(source, 'config', 'user.email', 'bdd@example.invalid');
-    runGit(source, 'config', 'commit.gpgsign', 'false');
-    runGit(source, 'config', 'core.autocrlf', 'false');
+    fs.appendFileSync(path.join(source, '.git/config'), [
+      '[user]', '\tname = Fixture', '\temail = bdd@example.invalid',
+      '[commit]', '\tgpgsign = false', '[core]', '\tautocrlf = false', '',
+    ].join('\n'));
     fs.writeFileSync(path.join(source, '.gitignore'), '/.bdd/output/\n');
     fs.writeFileSync(path.join(source, 'source'), 'committed');
     runGit(source, 'add', '.');

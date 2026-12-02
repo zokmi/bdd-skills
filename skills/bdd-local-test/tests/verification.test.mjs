@@ -1,3 +1,4 @@
+import { contractExample } from './contract-example.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import childProcess, { execFile, execFileSync, spawnSync } from 'node:child_process';
@@ -816,8 +817,7 @@ test('verification records named engineering checks without feature files and ke
 
 test('engineering assignment binds selected source paths to this checkout even with an empty commit range', t => {
   const { output, repo, git, run, args, base } = fixture(t);
-  const guide = fs.readFileSync(new URL('../references/parallel-contract-examples.md', import.meta.url), 'utf8');
-  const assignment = JSON.parse(guide.match(/^```json\r?\n([\s\S]*?)\r?\n```/m)[1]);
+  const assignment = contractExample('assignment');
   const check = (id, file) => ({ id, path: file, action: 'Inspect source', expected: 'Matches config', evidence: 'Log' });
   git('mv', 'readme', 'config.yml');
   git('commit', '-qm', 'replace config');

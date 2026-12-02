@@ -1,12 +1,12 @@
 # 並行 BDD 結構化輸入輸出
 
-主代理用本契約準備派工、核對停止要求與採納結果。已取得本組 `assignment.json` 的實測子代理直接使用[實測組指引](parallel-worker.md)。獨立審核者取得本輪清單、版本與逐項斷言表，依本次受派的[情境審核者指引](scenario-reviewer.md)或[實測範圍審核](execution-scope-review.md)查核。需要建立或核對 JSON 格式時再讀[契約範例](parallel-contract-examples.md)。
+主代理用本契約準備派工、核對停止要求與採納結果。已取得本組 `assignment.json` 的實測子代理直接使用[實測組指引](parallel-worker.md)。獨立審核者取得本輪清單、版本與逐項斷言表，依本次受派的[情境審核者指引](scenario-reviewer.md)或[實測範圍審核](execution-scope-review.md)查核。各節的 JSON 範例可直接讀取；路徑、SHA、資源與確認依據均須替換為本輪實際值。
 
 派工、結果及停止確認使用 v1 UTF-8 JSON，新核准清單使用 v3。空集合用 `[]`，未知或不適用的值用 `null` 並說明原因。憑證僅提供已授權的取得位置，檔案中不得包含密碼、token、完整連線字串或個資。
 
 ## 派工輸入：assignment.json
 
-1. 主代理在啟動子代理前，從同一份[核准清單](#從核准清單產生派工)產生各組輸入。`runId` 識別任務、`groupId` 識別組別、`attempt` 從 1 起算。複測增加 attempt，保留原檔。每組由負責者寫入本機 `outputDir/coordination/attempt-<N>/`，不加入 Git。[派工範例](parallel-contract-examples.md#派工輸入)
+1. 主代理在啟動子代理前，從同一份[核准清單](#從核准清單產生派工)產生各組輸入。`runId` 識別任務、`groupId` 識別組別、`attempt` 從 1 起算。複測增加 attempt，保留原檔。每組由負責者寫入本機 `outputDir/coordination/attempt-<N>/`，不加入 Git。[派工範例](../assets/examples/assignment.json)
 2. `scenarios` 逐一列出情境 ID、repo 相對的 `feature` 路徑（以 `/` 分隔）及 `kind`（`changed` 或 `regression`）。產生器加入 `approvedPlan` 與逐情境的 `assertions`。同一情境的不同驗證手段交同一組。批次選測的 `engineeringChecks` 逐筆原樣分配，每個 ID 只交一組，純工程組用 `scenarios: []`。
 3. 填入實際 `target`、`environment`、`resources`、`permissions` 與前置組 `dependsOn`。`workDir`、`outputDir` 與 `instructions` 用絕對路徑。在 `instructions` 附上[實測組指引](parallel-worker.md)與本輪 `REPORT.md` 的實際路徑。派工交付本組的 `assignment.json` 及工作所需資料。
 4. UI／API／DB 情境與存取資料庫的工程檢查派工前，主代理須取得使用者對具體目標與讀寫範圍的明確確認，包含唯讀組。`databaseTarget` 列出所有實際主機／執行個體及庫名，`confirmationBasis` 記下對話回覆及位置／時間。引用報告時須能追溯原始確認。純工程組未用到的資料庫、瀏覽器、服務目標與版本填 `null`，無資料庫操作時填 `writeAuthorized: false` 並在 `confirmationBasis` 說明執行範圍。
@@ -15,17 +15,17 @@
 
 ## 結果輸出：result.json
 
-實測組依[結果回傳](parallel-worker.md#結果回傳)寫入逐項結果、實測版本與證據。主代理依[採納條件](#主代理採納條件)核對，每個受派情境與工程檢查各有一筆結果。[結果範例](parallel-contract-examples.md#結果輸出)
+實測組依[結果回傳](parallel-worker.md#結果回傳)寫入逐項結果、實測版本與證據。主代理依[採納條件](#主代理採納條件)核對，每個受派情境與工程檢查各有一筆結果。[結果範例](../assets/examples/result.json)
 
 ## 停止確認：resource-release.json
 
-主代理發出停止要求時提供唯一 `requestId`、`runId`／`groupId`／`attempt`、`resourceIds` 與原因。核對[停止回覆](parallel-worker.md#收到停止要求時)的身分與 requestId，要求的所有資源均須列出且 `released=true`、`testProcessesStopped=true`、結果檔可讀，才可確認已釋放這些資源。代理中斷或無回應時，實查程序與資源並記錄依據。[停止確認範例](parallel-contract-examples.md#停止確認)
+主代理發出停止要求時提供唯一 `requestId`、`runId`／`groupId`／`attempt`、`resourceIds` 與原因。核對[停止回覆](parallel-worker.md#收到停止要求時)的身分與 requestId，要求的所有資源均須列出且 `released=true`、`testProcessesStopped=true`、結果檔可讀，才可確認已釋放這些資源。代理中斷或無回應時，實查程序與資源並記錄依據。[停止確認範例](../assets/examples/resource-release.json)
 
 ## 從核准清單產生派工
 
 依[建立核准清單與送審表](approved-plan-review.md)確認受測版本、情境編號、選測檔及審核記錄。使用同一份已通過審核的清單派工。
 
-1. 依[派工輸入範例](parallel-contract-examples.md#派工輸入)準備各組的 `template.json`，填入實際環境、版本、資源、權限與 attempt，省略 `scenarios`、`engineeringChecks` 及 `approvedPlan`。多組派工使用 `--templates` 一次產生整份清單內的所有組別。單獨產生一組可建立該組本次 attempt 的目錄，再用 `--template` 輸出。
+1. 依[派工輸入範例](../assets/examples/assignment.json)準備各組的 `template.json`，填入實際環境、版本、資源、權限與 attempt，省略 `scenarios`、`engineeringChecks` 及 `approvedPlan`。多組派工使用 `--templates` 一次產生整份清單內的所有組別。單獨產生一組可建立該組本次 attempt 的目錄，再用 `--template` 輸出。
 2. 開始派工前，用 `parallel-plan --brief` 核對工作區版本，逐組以 `--assignment` 傳入本輪採用的派工檔。結束碼為 0、`issueCount` 為 0 且 `approvedPlan` 雜湊與審核紀錄一致後，再按原先的依賴與批次派工。結束碼為 1 時先看 `firstIssue`。要查全部問題，用同一指令移除 `--brief` 重跑，逐項查看 `issues`。複測時選定每組採用的 attempt。
 
 ```sh

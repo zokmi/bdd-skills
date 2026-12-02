@@ -145,7 +145,7 @@ export async function stageEntry(entry, file) {
       done(null, bytes);
     },
   });
-  await pipeline(await entry.open(), hashAndForward, fs.createWriteStream(file, { flags: 'wx' }));
+  await pipeline(await entry.open(), hashAndForward, fs.createWriteStream(file, { flags: 'wx', ...sequentialReadOptions(entry.size) }));
   return digest.digest('hex').toUpperCase();
 }
 

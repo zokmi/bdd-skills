@@ -427,7 +427,8 @@ function selectPlan(v, { repo, head, issueScope, risk, staticPassed, previous },
     const requested = new Set(v['batch-path'].map(p => p.replaceAll('\\', '/').replace(/^\.\//, '')));
     batchPaths = allPaths.filter(p => requested.has(p));
     if (!batchPaths.length || batchPaths.length !== requested.size) {
-      throw new Error('--batch-path 須指定 Git 差異中實際變更的路徑：' + [...requested].filter(p => !batchPaths.includes(p)).join('、'));
+      const matched = new Set(batchPaths);
+      throw new Error('--batch-path 須指定 Git 差異中實際變更的路徑：' + [...requested].filter(p => !matched.has(p)).join('、'));
     }
   }
   const paths = batchPaths && !v.full && risk !== 'HIGH' ? batchPaths : allPaths;

@@ -1,0 +1,11 @@
+{
+  "contractVersion": 1,
+  "runId": "5410-schedule-R1",
+  "groupId": "schedule-ui",
+  "attempt": 1,
+  "requestId": "pause-login-fix-1",
+  "resources": [{"id": "api-5410", "released": true}],
+  "testProcessesStopped": true,
+  "savedResult": "coordination/attempt-1/result.json",
+  "reason": "已保存當輪證據並停止使用共用 API"
+}

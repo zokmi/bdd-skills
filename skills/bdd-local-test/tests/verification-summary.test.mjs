@@ -1,3 +1,4 @@
+import { contractExample } from './contract-example.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -8,7 +9,6 @@ import { fileURLToPath } from 'node:url';
 import { summarize as collectSummary } from '../scripts/lib/parallel-summary.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
-const guide = new URL('../references/parallel-contract-examples.md', import.meta.url);
 
 test('summary adopts a recorded round and rejects the same result when its evidence disappears', t => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-summary-flow-'));
@@ -18,8 +18,7 @@ test('summary adopts a recorded round and rejects the same result when its evide
   const attempt = path.join(output, 'coordination', 'attempt-1');
   fs.mkdirSync(repo);
   fs.mkdirSync(attempt, { recursive: true });
-  const examples = fs.readFileSync(guide, 'utf8').matchAll(/^\x60{3}json\r?\n([\s\S]*?)\r?\n\x60{3}/gm);
-  const [assignment, result] = Array.from(examples, match => JSON.parse(match[1]));
+  const [assignment, result] = ['assignment', 'result'].map(contractExample);
   const scenario = assignment.scenarios[0];
   const feature = path.join(repo, scenario.feature);
   fs.mkdirSync(path.dirname(feature), { recursive: true });

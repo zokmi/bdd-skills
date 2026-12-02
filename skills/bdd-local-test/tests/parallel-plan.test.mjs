@@ -1,3 +1,4 @@
+import { contractExample } from './contract-example.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync, execFileSync, execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -11,8 +12,7 @@ import { validateEngineeringChecks } from '../scripts/lib/engineering-checks.mjs
 import { approvedRepoKey, compareApprovedPlan, loadApprovedPlan, parallelPlan } from '../scripts/lib/parallel-plan.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
-const guide = fs.readFileSync(new URL('../references/parallel-contract-examples.md', import.meta.url), 'utf8');
-const example = JSON.parse(guide.match(/^```json\r?\n([\s\S]*?)\r?\n```/m)[1]);
+const example = contractExample('assignment');
 const writeJson = (file, value) => fs.writeFileSync(file, '\uFEFF' + JSON.stringify(value));
 
 test('engineering-only feedback can be reviewed and assigned with its changed paths and exact checks', async t => {

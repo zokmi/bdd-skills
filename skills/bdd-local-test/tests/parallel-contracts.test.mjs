@@ -1,3 +1,4 @@
+import { contractExample } from './contract-example.mjs';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -6,8 +7,7 @@ import test from 'node:test';
 import Ajv from 'ajv/dist/2020.js';
 import { readContract } from '../scripts/lib/parallel-contracts.mjs';
 
-const guide = readFileSync(new URL('../references/parallel-contract-examples.md', import.meta.url), 'utf8');
-const examples = [...guide.matchAll(/^```json\r?\n([\s\S]*?)\r?\n```/gm)].map(match => JSON.parse(match[1]));
+const examples = ['assignment', 'result', 'resource-release'].map(contractExample);
 
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'bdd-contracts-'));
