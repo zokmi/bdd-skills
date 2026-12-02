@@ -347,9 +347,9 @@ test('explicit merge selections track rename endpoints and recheck incomplete hi
   git('add', 'main-only');
   git('commit', '-qm', 'main change');
   git('merge', '--no-ff', '-qm', 'merge topic', 'topic');
-  const merge = git('rev-parse', 'HEAD');
+  const [merge, renamed] = git('rev-parse', 'HEAD', 'HEAD:renamed').split(/\r?\n/);
   const round = run(0, '--record', '--commits', merge);
-  assert.deepEqual(round.files, { readme: null, renamed: git('rev-parse', 'HEAD:renamed') });
+  assert.deepEqual(round.files, { readme: null, renamed });
   assert.equal(run(0, '--check').verdict, 'current');
   fs.appendFileSync(path.join(repo, 'renamed'), 'changed');
   assert.deepEqual(run(1, '--check').dirtyPaths, ['renamed']);
@@ -484,10 +484,9 @@ test('two merges that adopt and restore a parent version keep the intermediate p
   git('switch', '-qc', 'upstream');
   fs.writeFileSync(path.join(repo, 'readme'), 'upstream\n');
   git('commit', '-qam', 'change upstream');
-  const firstUpstream = git('rev-parse', 'HEAD');
   git('restore', '--source', base, '--', 'readme');
   git('commit', '-qam', 'restore upstream');
-  const secondUpstream = git('rev-parse', 'HEAD');
+  const [firstUpstream, secondUpstream] = git('rev-parse', 'HEAD^', 'HEAD').split(/\r?\n/);
 
   git('switch', 'main');
   git('commit', '-q', '--allow-empty', '-m', 'feature');

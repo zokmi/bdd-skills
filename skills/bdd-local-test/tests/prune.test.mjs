@@ -550,12 +550,12 @@ test('an imported WebP needs a verified local conversion to cover its original i
   const status = { event: 'status', status: 'uploaded-verified', attachments: ['1'], archive: f.zip };
   const setIndex = (...events) => fs.writeFileSync(f.index, events.map(e => JSON.stringify(e)).join('\n') + '\n');
   setIndex(created, status);
-  assert.equal((await f.command('--apply')).items[0].action, 'keep');
+  assert.equal((await f.pruneInProcess('--apply')).items[0].action, 'keep');
   fs.unlinkSync(f.zip);
   const changed = await zipWithFolder('older-folder');
   const recompressed = { event: 'recompressed', archive: f.zip, previousSha256: originalArchive, sha256: changed };
   setIndex(created, status, recompressed);
-  assert.equal((await f.command('--apply')).items[0].action, 'keep');
+  assert.equal((await f.pruneInProcess('--apply')).items[0].action, 'keep');
   setIndex(created, status, { ...recompressed, verifiedOriginalSha256: [sha(png)] });
   assert.equal((await f.command('--apply')).items[0].action, 'pruned');
   assert.deepEqual(fs.readdirSync(f.output), ['REPORT.md']);

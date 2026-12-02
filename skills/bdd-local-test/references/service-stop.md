@@ -27,4 +27,4 @@
 4. 腳本也選取 `--user-data-dir` 解析後位於本 worktree 下的 Chrome／Chromium／Edge 主程序，連同子程序結束；不需它監聽服務埠。個人 profile、其他 worktree、只有頁面網址包含本 worktree 路徑者一律保留。以 `browsers` 核對選取清單，`--dry-run` 不執行停止。另核對本輪瀏覽器已退出，不能只看 `remaining` 的服務埠。
 5. 在 `REPORT.md` 標題表格填「服務狀態」列，包含瀏覽器停止結果與保留原因。
 
-[最終報告與收尾紀錄](closeout.md#7-2-完成最終報告)
+[最終報告與收尾紀錄](closeout-report.md)

@@ -70,19 +70,20 @@ function checkoutFamilies() {
 function validateScope(groups, commonDir) {
   const groupIds = new Set();
   const owners = new Map();
-  function addOwner(key, repo, description) {
+  function addOwner(key, repo) {
     const previous = owners.get(key);
     if (previous === undefined) {
       owners.set(key, repo);
-      return;
+      return true;
     }
-    if (previous === repo) throw new Error('Duplicate approved ' + description);
+    if (previous === repo) return false;
     // Only shared scenario IDs need to resolve linked worktree families.
     const families = typeof previous === 'string' ? new Set([commonDir(previous)]) : previous;
     const family = commonDir(repo);
-    if (families.has(family)) throw new Error('Duplicate approved ' + description);
+    if (families.has(family)) return false;
     families.add(family);
     owners.set(key, families);
+    return true;
   }
   for (const group of groups) {
     const groupKey = group.groupId.toLowerCase();
@@ -95,10 +96,14 @@ function validateScope(groups, commonDir) {
           scenario.feature.includes('//')) {
         throw new Error('Expected a repo-relative feature path using forward slashes: ' + scenario.feature);
       }
-      addOwner(approvedScenarioKey(scenario), repo, 'scenario: ' + group.groupId + '/' + label(scenario));
+      if (!addOwner(approvedScenarioKey(scenario), repo)) {
+        throw new Error('Duplicate approved scenario: ' + group.groupId + '/' + label(scenario));
+      }
     }
     for (const check of group.engineeringChecks ?? []) {
-      addOwner('engineering:' + check.id, repo, 'engineering check: ' + group.groupId + '/' + check.id);
+      if (!addOwner('engineering:' + check.id, repo)) {
+        throw new Error('Duplicate approved engineering check: ' + group.groupId + '/' + check.id);
+      }
     }
   }
 }

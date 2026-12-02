@@ -36,6 +36,18 @@ async function fixture(t, entries) {
   return { root, archive, index, original, run };
 }
 
+test('archive text reuses strict decoders across encodings and after malformed entries', async t => {
+  const { decodeArchiveText } = await import('../scripts/lib/archive-text.mjs?text-decoder-test');
+  const constructors = t.mock.method(globalThis, 'TextDecoder');
+  const utf8 = Buffer.from('內容'), little = Buffer.from('\uFEFF內容', 'utf16le');
+  const big = Buffer.from(little).swap16();
+  for (let i = 0; i < 10; i++) {
+    for (const bytes of [utf8, little, big]) assert.equal(decodeArchiveText(bytes), '內容');
+    assert.throws(() => decodeArchiveText(Buffer.from([0xff])), TypeError);
+  }
+  assert.equal(constructors.mock.callCount(), 3);
+});
+
 test('an archive modified since indexing is preserved together with the existing index', async t => {
   const f = await fixture(t, [{ name: 'evidence/data.txt', data: Buffer.from('evidence') }]);
   const index = await readFile(f.index);
