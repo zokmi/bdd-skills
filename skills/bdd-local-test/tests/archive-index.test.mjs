@@ -445,11 +445,14 @@ test('concurrent imports publish one event and retain the source until a request
   assert.equal(await readFile(source, 'utf8'), 'original');
   const registeredIndex = await readFile(index);
   const stage = t.mock.method(fs.promises, 'mkdtemp', () => assert.fail('duplicate import allocated staging'));
+  const reads = t.mock.method(fs, 'createReadStream');
   syncBuiltinESMExports();
   try {
     await assert.rejects(archiveIndexCommand(['--import', '--archive-root', root, '--issue', '42',
       '--topic', '42-test', '--archive', source, '--move']), /索引已有這個封存檔/);
+    assert.equal(reads.mock.calls.filter(({ arguments: [file] }) => file === source).length, 0);
   } finally {
+    reads.mock.restore();
     stage.mock.restore();
     syncBuiltinESMExports();
   }

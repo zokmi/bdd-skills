@@ -60,12 +60,13 @@ function assertArchiveVersion(file, before, after) {
   if (!sameVersion(before, after)) throw new Error(`封存檔在核對期間變動：${file}`);
 }
 
-async function checkedHash(file) {
+async function checkedHash(file, beforeRead) {
   const before = await archiveStat(file);
   if (!before.isFile()) throw new Error(`不是一般封存檔：${file}`);
   const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
     assertArchiveVersion(file, before, await handle.stat({ bigint: true }));
+    if (beforeRead) await beforeRead();
     const options = sequentialReadOptions(Number(before.size));
     const sha256 = await hashStream(createReadStream(file, { ...options, fd: handle.fd, autoClose: false }));
     const after = await archiveStat(file);
@@ -187,14 +188,18 @@ async function importArchive(root, index, opts, repoInfo) {
   const target = path.join(root, issue, 'legacy', name);
   if (repoInfo) await checkArchiveLocations(root, target, repoInfo.worktrees, warnings);
   if (within(root, source)) throw new Error('來源已在封存庫內，不需要匯入：' + source);
-  const verified = await checkedHash(source);
-  const dir = await legacyDirectory(root, issue);
-  if (within(await realpath(root), await realpath(source))) throw new Error('來源已在封存庫內，不需要匯入：' + source);
   async function requireUnregistered() {
     const [state] = await readArchiveStates(index, { archive: target });
     if (state) throw new Error('索引已有這個封存檔：' + target);
   }
-  if (await exists(target)) await withIndexLock(index, requireUnregistered);
+  const verified = await checkedHash(source, async () => {
+    if (await exists(target)) {
+      if (within(await realpath(root), await realpath(source))) throw new Error('來源已在封存庫內，不需要匯入：' + source);
+      await withIndexLock(index, requireUnregistered);
+    }
+  });
+  const dir = await legacyDirectory(root, issue);
+  if (within(await realpath(root), await realpath(source))) throw new Error('來源已在封存庫內，不需要匯入：' + source);
   const stageDir = await mkdtemp(path.join(dir, '.bdd-import-'));
   const staged = path.join(stageDir, 'archive');
   let movedSource = false;

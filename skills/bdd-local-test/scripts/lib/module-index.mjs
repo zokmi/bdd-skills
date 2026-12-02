@@ -6,8 +6,23 @@ const relative = (root, file) => path.relative(root, file).split(path.sep).join(
 const compare = (a, b) => a.localeCompare(b);
 const compareEntries = (a, b) => compare(a.name, b.name);
 
+function readMetadataText(file) {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const buffer = Buffer.allocUnsafe(8192);
+    const length = fs.readSync(fd, buffer, 0, buffer.length, null);
+    const first = buffer.toString('utf8', 0, length);
+    // A complete closing line makes the remaining Markdown irrelevant.
+    if (/[\r\n][^\S\r\n]*---[^\S\r\n]*(?:\r|\n)/.test(first)) return first;
+    const rest = fs.readFileSync(fd);
+    return rest.length ? Buffer.concat([buffer.subarray(0, length), rest]).toString('utf8') : first;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function metadata(file) {
-  const text = fs.readFileSync(file, 'utf8');
+  const text = readMetadataText(file);
   const data = Object.create(null);
   let key, lineNumber = 0;
   // The prose following the closing delimiter can be much larger than the manifest.

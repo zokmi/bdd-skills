@@ -23,6 +23,13 @@ function archiveEntries() {
     { name: 'topic/bdd-manifest.json', data: Buffer.from(JSON.stringify(manifest)) }];
 }
 
+let historicalZip;
+async function writeHistoricalZip(archive) {
+  if (historicalZip) return fs.writeFileSync(archive, historicalZip, { flag: 'wx' });
+  await writeZip(archive, archiveEntries());
+  historicalZip = fs.readFileSync(archive);
+}
+
 test('large staged ZIP payloads group small decompressor chunks into bounded disk writes', async t => {
   const { to } = fixture(t);
   const chunk = Buffer.alloc(16 * 1024, 61);
@@ -100,7 +107,7 @@ test('restoring a deep missing directory checks its ancestors once before creati
 
 test('restores historical topic and independent alias files, skipping identical data on retry', async t => {
   const opts = fixture(t);
-  await writeZip(opts.archive, archiveEntries());
+  await writeHistoricalZip(opts.archive);
   const restored = await expandArchive(opts);
   assert.equal(restored.folder, path.join(opts.to, 'topic'));
   assert.equal(restored.verifiedFiles, 2);
@@ -175,7 +182,7 @@ test('identical restores verify legacy payloads and manifest aliases without wri
 
 test('an alias that disappears during publication is restored from the verified archive', async t => {
   const opts = fixture(t);
-  await writeZip(opts.archive, archiveEntries());
+  await writeHistoricalZip(opts.archive);
   const folder = path.join(opts.to, 'topic');
   fs.mkdirSync(folder, { recursive: true });
   const source = path.join(folder, 'source.txt'), alias = path.join(folder, 'copy.txt');
@@ -196,7 +203,7 @@ test('an alias that disappears during publication is restored from the verified 
 
 test('a fresh destination skips the payload prescan and preserves a concurrently created file', async t => {
   const opts = fixture(t);
-  await writeZip(opts.archive, archiveEntries());
+  await writeHistoricalZip(opts.archive);
   const folder = path.join(opts.to, 'topic');
   const source = path.join(folder, 'source.txt');
   const mkdir = fs.mkdirSync, lstat = fs.lstatSync;
@@ -222,7 +229,7 @@ test('a fresh destination skips the payload prescan and preserves a concurrently
 
 test('checks the shared parent once between publishing a source and its alias', async t => {
   const opts = fixture(t);
-  await writeZip(opts.archive, archiveEntries());
+  await writeHistoricalZip(opts.archive);
   const folder = path.join(opts.to, 'topic');
   const source = path.join(folder, 'source.txt');
   const alias = path.join(folder, 'copy.txt');
@@ -319,7 +326,7 @@ test('consecutive aliases reuse an exact source and still reject an alias as a s
 
 test('limits count both payloads and aliases before publishing', async t => {
   const opts = fixture(t);
-  await writeZip(opts.archive, archiveEntries());
+  await writeHistoricalZip(opts.archive);
   await assert.rejects(expandArchive({ ...opts, maxOutputBytes: data.length }), /位元組上限/);
   assert.equal(fs.existsSync(opts.to), false);
   await assert.rejects(expandArchive({ ...opts, maxEntries: 1 }), /ZIP 項目數上限/);

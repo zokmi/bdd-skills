@@ -1183,6 +1183,28 @@ test('grouped unmatched module paths round-trip base and explicit path queries i
   }
 });
 
+test('module metadata reads a bounded prefix and preserves long UTF-8 headers', t => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-metadata-'));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  const dir = path.join(repo, '.bdd', 'modules', 'shop');
+  fs.mkdirSync(dir, { recursive: true });
+  const manifest = path.join(dir, 'MODULE.md');
+  const read = fs.readSync;
+  let bytes = 0;
+  t.mock.method(fs, 'readSync', (...args) => {
+    const count = read(...args);
+    bytes += count;
+    return count;
+  });
+  fs.writeFileSync(manifest, '---\r\nprefix: SH\r\npaths:\r\n  - src/**\r\n---\r\n' + 'notes\n'.repeat(50000));
+  assert.deepEqual(moduleIndex(repo).modules[0].paths, ['src/**']);
+  assert.ok(bytes > 0 && bytes < 64 * 1024);
+  const header = '---\nprefix: SH\npaths:\n  - ';
+  const large = 'x'.repeat(8191 - Buffer.byteLength(header)) + '訂單/**';
+  fs.writeFileSync(manifest, header + large + '\r\n---');
+  assert.deepEqual(moduleIndex(repo).modules[0].paths, [large]);
+});
+
 test('next-id reads only the requested module and preserves removed and reserved IDs', t => {
   const repo = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-next-id-')));
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
@@ -1196,8 +1218,15 @@ test('next-id reads only the requested module and preserves removed and reserved
     fs.writeFileSync(path.join(dir, 'orders.feature'), dir === selected ? '@OR-15' : '@OR-02');
   }
   const reads = [], visits = [], output = [];
-  const read = fs.readFileSync, list = fs.readdirSync;
-  t.mock.method(fs, 'readFileSync', (file, ...args) => { reads.push(file); return read(file, ...args); });
+  const read = fs.readFileSync, open = fs.openSync, list = fs.readdirSync;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    if (typeof file === 'string' && path.basename(file).toLowerCase() === 'module.md') reads.push(file);
+    return open(file, ...args);
+  });
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (typeof file === 'string') reads.push(file);
+    return read(file, ...args);
+  });
   t.mock.method(fs, 'readdirSync', (dir, ...args) => { visits.push(dir); return list(dir, ...args); });
   t.mock.method(console, 'log', value => output.push(JSON.parse(value)));
   const run = name => modulesCommand(['--repo', repo, '--next-id', '--module', name]);
@@ -1258,14 +1287,14 @@ test('native module queries and quality plans share the same scenario index', t 
     { line: 6, title: 'core', tags: ['@OR-02', '@#1', '@core', '@DB', '@UI'], ids: ['OR-02'], methods: ['DB', 'UI'] },
   ]);
   assert.equal(plan('--full').selected[0].scenarios.length, 3);
-  const normal = (...extra) => run(0, 'quality-plan', '--base', 'HEAD', '--review-reason', 'reviewed',
-    '--static-passed', '--impact-complete', ...extra);
-  assert.equal(normal('--review-risk', 'MEDIUM').level, 'TARGETED');
-  assert.equal(normal('--review-risk', 'MEDIUM', '--issue', '99', '--issue-scope', 'issue').selected[0].scenarios.length, 3);
-  assert.equal(normal('--review-risk', 'HIGH').level, 'FULL');
+  const normal = (risk, options = {}) => buildQualityPlan({ repo, base: 'HEAD', 'review-reason': 'reviewed',
+    'static-passed': true, 'impact-complete': true, 'review-risk': risk, ...options });
+  assert.equal(normal('MEDIUM').level, 'TARGETED');
+  assert.equal(normal('MEDIUM', { issue: '99', 'issue-scope': 'issue' }).selected[0].scenarios.length, 3);
+  assert.equal(normal('HIGH').level, 'FULL');
   const config = path.join(repo, '.bdd/config.json');
   fs.writeFileSync(config, '{}');
-  assert.equal(normal('--review-risk', 'MEDIUM').level, 'FULL');
+  assert.equal(normal('MEDIUM').level, 'FULL');
   fs.unlinkSync(config);
   fs.appendFileSync(feature, '\n# Reviewed the changed order handler and existing feature');
   const sharedPlan = plan();
