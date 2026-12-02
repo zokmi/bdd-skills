@@ -3,21 +3,10 @@
 從同一份回執取得 `verificationPath`、零起算的 `roundIndex` 與受測 SHA。寫入回執使用 `head`，含 `commitExceptions` 的比對回執使用 `recorded.head`。在本機執行下列命令，只將 stdout 的結果交給接手者。
 
 ```sh
-node -e "
-const [file, indexText, expectedHead, fields] = process.argv.slice(1);
-const text = require('node:fs').readFileSync(file, 'utf8');
-const { rounds } = JSON.parse(text.replace(/^\uFEFF/, ''));
-const index = Number(indexText);
-if (!Array.isArray(rounds) || !Number.isSafeInteger(index) || index < 0 ||
-    String(index) !== indexText || index >= rounds.length) throw Error('roundIndex 無效');
-const round = rounds[index];
-if (round.head !== expectedHead) throw Error('受測 HEAD 與回執不符');
-if (fields !== 'round' && fields !== 'commits') throw Error('指定 round 或 commits');
-console.log(JSON.stringify(fields === 'round' ? round : { roundIndex: index, head: round.head, commits: round.commits }));
-" "<verificationPath>" "<roundIndex>" "<受測 SHA>" commits
+node "<skill 目錄>/scripts/bdd.mjs" verification-round --file "<verificationPath>" --index "<roundIndex>" --head "<受測 SHA>" --part commits
 ```
 
-`commits` 保留該輪每筆 commit 的原始順序及欄位，供還原例外對照。需要檔案、情境或工程檢查時，將最後一個參數改成 `round` 以取得完整單輪。
+`commits` 保留該輪每筆 commit 的原始順序及欄位，供還原例外對照。`--part scenarios` 讀取情境，`files` 讀取檔案版本、模式、範圍、比較基準（`base` 與 `baseRef`）及異動路徑，`engineering` 讀取工程檢查 ID 與來源。各投影均附 `roundIndex` 與 `head`，舊紀錄缺少的欄位維持省略。省略 `--part` 或指定 `round` 可取得完整單輪。索引或 HEAD 不符時命令以結束碼 2 停止。
 
 ## 還原精簡比對
 

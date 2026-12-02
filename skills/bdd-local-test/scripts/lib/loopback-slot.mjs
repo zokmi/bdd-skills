@@ -68,13 +68,13 @@ function readRegistry(file) {
   return { data, live };
 }
 
-function registeredSiblings(commonDir, gitDir) {
+function registeredSiblings(commonDir, gitDir, slotAt) {
   const trees = path.join(commonDir, 'worktrees');
   let entries = [];
   try { entries = fs.readdirSync(trees, { withFileTypes: true }); }
   catch (err) { if (err.code !== 'ENOENT') throw err; }
   const dirs = [commonDir, ...entries.filter(e => e.isDirectory()).map(e => path.join(trees, e.name))];
-  return dirs.filter(dir => dirKey(dir) !== dirKey(gitDir)).map(readSlot).filter(n => n !== null);
+  return dirs.filter(dir => dirKey(dir) !== dirKey(gitDir)).map(slotAt).filter(n => n !== null);
 }
 
 async function reserve(info, registry, listeners) {
@@ -83,9 +83,13 @@ async function reserve(info, registry, listeners) {
   fs.mkdirSync(directory, { recursive: true });
   return withAllocationLocks(directory, commonDir, async publish => {
     const { data, live } = readRegistry(registry);
-    const siblings = registeredSiblings(commonDir, gitDir);
+    // Both allocation locks are held. Only reuse validated live markers at
+    // their exact directory spelling; legacy or missing leases need a fresh read.
+    const registered = new Map(live.map(lease => [lease.gitDir, lease.slot]));
+    const slotAt = dir => registered.get(dir) ?? readSlot(dir);
+    const siblings = registeredSiblings(commonDir, gitDir, slotAt);
     const own = dirKey(gitDir);
-    const existing = readSlot(gitDir);
+    const existing = slotAt(gitDir);
     let slot = existing;
     if (slot === null) {
       const used = new Set([...live.map(lease => lease.slot), ...siblings]);

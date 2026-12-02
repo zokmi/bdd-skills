@@ -5,15 +5,61 @@ import { createHash } from 'node:crypto';
 import { syncBuiltinESMExports } from 'node:module';
 import { promisify } from 'node:util';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { changedPaths, readStatus } from '../scripts/lib/git-changes.mjs';
 import { qualityPlan } from '../scripts/lib/quality-plan.mjs';
 import { commitInfo, mapCommits } from '../scripts/lib/verification-git.mjs';
-import { briefCheck, verificationCommand } from '../scripts/lib/verification.mjs';
+import { briefCheck, readVerificationRound, verificationCommand } from '../scripts/lib/verification.mjs';
 import { captureWorktreeSnapshot } from '../scripts/lib/worktree-snapshot.mjs';
 import { cli, fixture } from './verification-fixture.mjs';
 
 const runAsync = promisify(execFile);
+
+test('verification-round reads the selected receipt index and projects original fields', t => {
+  const output = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-round-'));
+  t.after(() => fs.rmSync(output, { recursive: true, force: true }));
+  const head = 'a'.repeat(40);
+  const file = path.join(output, 'verification.json');
+  const round = {
+    head, base: 'b'.repeat(40), baseRef: 'origin/develop', fileScope: 'base',
+    fileModes: { '舊檔名.txt': null }, files: { '舊檔名.txt': null }, dirtyPaths: [], scenarios: [],
+    commits: [{ sha: head, subject: 'same' }, { sha: head, subject: 'again' }],
+    engineeringChecks: ['DB-01'], engineeringSources: [{ id: 'DB-01', path: '舊檔名.txt' }],
+  };
+  const original = '\uFEFF' + JSON.stringify({ rounds: [round, { head, files: {}, note: 'later' }] });
+  fs.writeFileSync(file, original);
+  const args = (index, head, ...extra) => ['--file', file, '--index=' + index, '--head', head, ...extra];
+  const cliRead = head => spawnSync(process.execPath, [cli, 'verification-round', ...args('0', head)], { encoding: 'utf8' });
+  const full = cliRead(head);
+  assert.equal(full.status, 0, full.stderr);
+  assert.deepEqual(JSON.parse(full.stdout), round);
+  const stale = cliRead('stale');
+  assert.equal(stale.status, 2);
+  assert.equal(stale.stdout, '');
+  assert.match(JSON.parse(stale.stderr).error, /HEAD/);
+
+  let printed;
+  t.mock.method(console, 'log', value => { printed = JSON.parse(value); });
+  function expectPart(index, part, fields) {
+    printed = null;
+    assert.equal(readVerificationRound(args(String(index), head, '--part', part)), 0);
+    assert.deepEqual(printed, { roundIndex: index, head, ...fields });
+  }
+  expectPart(0, 'commits', { commits: round.commits });
+  expectPart(0, 'scenarios', { scenarios: [] });
+  expectPart(0, 'engineering', { engineeringChecks: round.engineeringChecks, engineeringSources: round.engineeringSources });
+  expectPart(0, 'files', {
+    files: round.files, fileModes: round.fileModes, fileScope: 'base', base: round.base, baseRef: 'origin/develop', dirtyPaths: [],
+  });
+  expectPart(1, 'files', { files: {} });
+  expectPart(1, 'engineering', {});
+  for (const index of ['2', '0.0', '-1']) {
+    assert.throws(() => readVerificationRound(args(index, head)), /roundIndex/);
+  }
+  assert.throws(() => readVerificationRound(args('0', head, '--part', 'constructor')), /--part/);
+  assert.equal(fs.readFileSync(file, 'utf8'), original);
+});
 
 test('cross-branch checks stop after recent patch matches and search the rest before using a subject', async t => {
   const { repo, output, git, base } = fixture(t);

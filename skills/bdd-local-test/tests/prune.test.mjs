@@ -138,19 +138,34 @@ test('keeps evidence added while the original directory is being staged', async 
   assert.deepEqual(fs.readdirSync(f.output).sort(), ['REPORT.md', 'evidence']);
 });
 
+const batchArchives = new Map();
+async function writeBatchArchive(zip, name) {
+  // Each test gets its own writable ZIP. Only the immutable fixture bytes and hash are shared.
+  const cached = batchArchives.get(name);
+  if (cached) {
+    fs.writeFileSync(zip, cached.bytes, { flag: 'wx' });
+    return cached.sha256;
+  }
+  const file = 'evidence/a.txt';
+  const manifest = { schema: 2, topic: name, files: { [file]: { sha256: sha(payload) } } };
+  await writeZip(zip, [{ name: name + '/' + file, data: payload },
+    { name: name + '/bdd-manifest.json', data: Buffer.from(JSON.stringify(manifest)) }]);
+  const bytes = fs.readFileSync(zip), sha256 = sha(bytes);
+  batchArchives.set(name, { bytes, sha256 });
+  return sha256;
+}
+
 async function batchFixture(t, count) {
   const f = await fixture(t);
   await f.publish();
   const items = new Map([[topic, { zip: f.zip, evidence: f.evidence }]]);
   for (let i = 1; i < count; i++) {
-    const name = 'batch-' + i, file = 'evidence/a.txt';
+    const name = 'batch-' + i;
     const zip = path.join(f.root, name + '.zip'), evidence = path.join(f.repo, '.bdd', name, 'evidence');
     fs.mkdirSync(evidence, { recursive: true });
     fs.writeFileSync(path.join(evidence, 'a.txt'), payload);
-    const manifest = { schema: 2, topic: name, files: { [file]: { sha256: sha(payload) } } };
-    await writeZip(zip, [{ name: name + '/' + file, data: payload },
-      { name: name + '/bdd-manifest.json', data: Buffer.from(JSON.stringify(manifest)) }]);
-    const created = { event: 'created', archive: zip, repo: f.repo, topic: name, sha256: sha(fs.readFileSync(zip)) };
+    const sha256 = await writeBatchArchive(zip, name);
+    const created = { event: 'created', archive: zip, repo: f.repo, topic: name, sha256 };
     const status = { event: 'status', archive: zip, status: 'uploaded-verified', attachments: ['1'] };
     fs.appendFileSync(f.index, [created, status].map(event => JSON.stringify(event)).join('\n') + '\n');
     items.set(name, { zip, evidence });
