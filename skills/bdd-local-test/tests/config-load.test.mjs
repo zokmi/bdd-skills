@@ -26,6 +26,7 @@ test('loads schema examples and preserves unrelated legacy config', t => {
 const invalid = [
   [null, ''], [[], ''], [{ kit: null }, '/kit'],
   [{ kit: { apii: {} } }, '/kit/apii'],
+  [{ kit: { 'api~/old': {} } }, '/kit/api~0~1old'],
   [{ kit: { api: { timeoutMs: '30' } } }, '/kit/api/timeoutMs'],
   [{ kit: { api: { timeoutMs: 0 } } }, '/kit/api/timeoutMs'],
   [{ kit: { routing: {} } }, '/kit/routing'],
@@ -42,7 +43,9 @@ for (const [config, pointer] of invalid) {
     assert.throws(() => loadKitConfig(root), error => {
       assert.match(error.message, /Invalid BDD config/);
       assert.ok(error.message.includes(path.join(root, '.bdd/config.json')));
-      assert.ok(error.message.includes(pointer || '/'));
+      const issuePaths = error.message.split('\n').slice(1, -1).map(issue => issue.split(': ')[0]);
+      assert.ok(issuePaths.some(actual => actual === (pointer || '/') || (pointer && actual.startsWith(pointer + '/'))),
+        'Expected config error at ' + (pointer || '/') + ', received ' + issuePaths.join(', '));
       return true;
     });
   });

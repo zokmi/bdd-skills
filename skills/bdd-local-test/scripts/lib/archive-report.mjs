@@ -167,7 +167,9 @@ export async function verifyReportEvidence(entries, ledger, rounds, smallReport)
       const assertions = [...(plan.scenarios ?? []).flatMap(s => s.assertions ?? []), ...(plan.engineeringChecks ?? [])];
       for (const assertion of assertions) {
         if (typeof assertion.evidence !== 'string') continue;
-        for (const name of reportEvidence(assertion.evidence).attachments) required(name);
+        if (assertion.evidence.includes('[') || assertion.evidence.includes('<')) {
+          for (const name of reportEvidence(assertion.evidence).attachments) required(name);
+        }
         if (/^(?:\.\/)?evidence[\\/]/i.test(assertion.evidence)) required(assertion.evidence);
         if (requiresScreenshot(assertion.evidence)) throw new Error('派工指定保留截圖，evidence/ 缺少本機圖片：' + assertion.evidence);
       }

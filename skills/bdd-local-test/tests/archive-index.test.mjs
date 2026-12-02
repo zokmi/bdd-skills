@@ -82,9 +82,14 @@ async function fixture(t) {
   const index = path.join(root, 'index.jsonl');
   const env = { ...process.env, HOME: dir, USERPROFILE: dir, BDD_ARCHIVE_ROOT: '' };
   const run = async (...args) => JSON.parse((await exec(process.execPath, [cli, 'archive-index', ...args], { cwd: dir, env })).stdout);
-  await writeFile(source, 'original');
   const importArgs = ['--import', '--archive-root', 'store', '--issue', '42', '--topic', '42-test', '--archive', source];
   return { dir, root, index, source, importArgs, run };
+}
+
+async function importFixture(t) {
+  const f = await fixture(t);
+  await writeFile(f.source, 'original');
+  return f;
 }
 
 test('replays historical BOM-prefixed events, preserves the first issue hash and retains attachments', async t => {
@@ -199,7 +204,7 @@ test('issue and topic replay preserves first creation order and handles re-regis
 });
 
 test('archive list options reject writes and surface index errors without partial output', async t => {
-  const { index, root, importArgs, run } = await fixture(t);
+  const { index, root, importArgs, run } = await importFixture(t);
   await assert.rejects(archiveIndexCommand([...importArgs, '--brief']), /--list/);
   await assert.rejects(archiveIndexCommand([...importArgs, '--entry', 'older.zip']), /--list/);
   await assert.rejects(readdir(root), { code: 'ENOENT' });
@@ -248,7 +253,7 @@ test('the shared writer lock protects existing JSONL including an unterminated l
 });
 
 test('an upload needs an attachment identifier and marking never certifies a changed ZIP', async t => {
-  const { importArgs, run, index } = await fixture(t);
+  const { importArgs, run, index } = await importFixture(t);
   const { archive } = await run(...importArgs);
   const mark = ['--mark', '--archive', archive, '--status', 'uploaded-verified'];
   const before = await readFile(index);
@@ -261,7 +266,7 @@ test('an upload needs an attachment identifier and marking never certifies a cha
 });
 
 test('a second archive can be marked while the first archive is being hashed', async t => {
-  const { dir, root, index, importArgs, run } = await fixture(t);
+  const { dir, root, index, importArgs, run } = await importFixture(t);
   const first = (await run(...importArgs)).archive;
   const source = path.join(dir, 'second.zip');
   await writeFile(source, 'second');
@@ -299,7 +304,7 @@ test('a second archive can be marked while the first archive is being hashed', a
 });
 
 test('mark checks the current index contents when both lock acquisitions see identical metadata', async t => {
-  const { root, index, source } = await fixture(t);
+  const { root, index, source } = await importFixture(t);
   await mkdir(root);
   const sha256 = createHash('sha256').update(await readFile(source)).digest('hex');
   const created = { event: 'created', archive: source, sha256 };
@@ -342,7 +347,7 @@ test('mark checks the current index contents when both lock acquisitions see ide
 async function registeredArchive(t) {
   const f = await fixture(t);
   const archive = path.join(f.root, 'registered.zip');
-  const bytes = await readFile(f.source);
+  const bytes = Buffer.from('original');
   const sha256 = createHash('sha256').update(bytes).digest('hex');
   await mkdir(f.root);
   await writeFile(archive, bytes);
@@ -352,6 +357,7 @@ async function registeredArchive(t) {
 
 test('mark reads only registered files and replays an unchanged index once', async t => {
   const { root, source, index, archive } = await registeredArchive(t);
+  await writeFile(source, 'unregistered bytes');
   const mark = file => archiveIndexCommand(['--mark', '--archive-root', root, '--archive', file, '--status', 'local-only']);
   const stats = t.mock.method(fs.promises, 'lstat');
   const original = fs.createReadStream;
@@ -448,7 +454,7 @@ test('replays only proven cross-issue automatic replacements without changing th
 });
 
 test('concurrent imports publish one event and retain the source until a requested move succeeds', async t => {
-  const { root, index, source, importArgs, run } = await fixture(t);
+  const { root, index, source, importArgs, run } = await importFixture(t);
   const attempts = await Promise.allSettled([run(...importArgs), run(...importArgs)]);
   assert.equal(attempts.filter(a => a.status === 'fulfilled').length, 1);
   assert.match(attempts.find(a => a.status === 'rejected').reason.stderr, /已有/);
@@ -508,7 +514,7 @@ test('legacy original hashes require a linked recompression event and are exclud
 });
 
 test('a changed destination after the index append prevents deletion of the only verified source', async t => {
-  const { root, source } = await fixture(t);
+  const { root, source } = await importFixture(t);
   const target = path.join(root, '42', 'legacy', path.basename(source));
   const rename = fs.promises.rename;
   let altered = false, summary;
@@ -536,7 +542,7 @@ test('a changed destination after the index append prevents deletion of the only
 });
 
 test('failed imports never move the source, overwrite existing archives, or publish through a linked issue directory', async t => {
-  const { dir, root, source, importArgs, run } = await fixture(t);
+  const { dir, root, source, importArgs, run } = await importFixture(t);
   await assert.rejects(archiveIndexCommand(['--import', '--archive', source, '--archive-root', root,
     '--issue', '..', '--topic', 't', '--move']), /不安全/);
   await mkdir(root);

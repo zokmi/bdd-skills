@@ -45,8 +45,11 @@ async function verifyDigest(file, expected, size) {
 }
 
 function sourceDirectory(files, root, folder) {
+  const prefix = folder && folder + path.sep;
   let inferred;
   for (const { file } of files.values()) {
+    // Inventory paths are resolved; keep the platform comparison for alternate spellings.
+    if (prefix && file.startsWith(prefix)) continue;
     const relative = path.relative(root, file);
     const separator = relative.indexOf(path.sep);
     const first = separator === -1 ? null : relative.slice(0, separator);

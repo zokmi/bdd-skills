@@ -10,7 +10,7 @@
   資料庫是什麼、有沒有業務知識庫（例如 `llm-wiki` 的 `wiki_recall`）。
 - 環境設定檔（`appsettings.Development.json`、`environment.ts`、`.env` 之類）：前端打哪個 API、
   後端連哪個資料庫。**這一步是安全檢查**，見〈執行前的安全確認〉。
-- `.bdd/config.json`（存在時）：本機封存庫位置、截圖要遮蓋的個資元素、issue 附件大小上限。依需要查閱[遮罩設定](screenshot-masking.md#遮罩設定)或[封存設定](archive.md#專案設定-bddconfigjson選用)。
+- `.bdd/config.json`（存在時）：本機封存庫位置、截圖要遮蓋的個資元素、issue 附件大小上限。依需要查閱[遮罩設定](screenshot-masking.md#遮罩設定)或[封存設定](archive-configuration.md)。
 
 ---
 

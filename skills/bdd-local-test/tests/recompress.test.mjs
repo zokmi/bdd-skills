@@ -74,7 +74,11 @@ test('stages one physical payload for 64 logical files and checks the hash of ea
   const f = await fixture(t, archiveEntries());
   const staging = path.join(f.root, 'stage');
   await mkdir(staging);
+  const folder = path.join(staging, 'src', manifest.topic);
+  const relative = t.mock.method(path, 'relative');
   const { entries } = await stageArchiveEntries(f.archive, staging, 'indexed topic');
+  assert.equal(relative.mock.calls.filter(({ arguments: [a, b] }) => a === folder && b === folder).length, 0);
+  relative.mock.restore();
   assert.deepEqual(entries.map(e => e.name).sort(), [...names].sort());
   assert.equal((await readdir(staging)).length, 1);
   assert.equal(new Set(entries.map(e => e.path)).size, 1);
