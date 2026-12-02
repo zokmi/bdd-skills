@@ -66,11 +66,12 @@ test('summary adopts a recorded round and rejects the same result when its evide
   assert.equal(incomplete.counts['not-run'], 1);
   result.scenarios[0].evidence = ['REPORT.md#ss-13'];
   fs.writeFileSync(path.join(attempt, 'result.json'), JSON.stringify(result));
-  const missingSection = summarize(1, 'missing-section');
+  const collect = () => collectSummary([record], path.join(tmp, 'review'));
+  const missingSection = collect();
   assert.equal(missingSection.counts['not-run'], 1);
   assert.match(missingSection.issues.join('\n'), /REPORT\.md#ss-13/);
   fs.writeFileSync(path.join(output, 'REPORT.md'), '### SS-13\nObserved order completion\n');
-  assert.equal(summarize(0, 'valid-section').eligibleForReview, true);
+  assert.equal(collect().eligibleForReview, true);
 
   const report = path.join(output, 'REPORT.md');
   const fragments = Array.from({ length: 100 }, (_, i) => 'row-' + i);
@@ -79,7 +80,6 @@ test('summary adopts a recorded round and rejects the same result when its evide
   fs.writeFileSync(path.join(output, 'other.md'), '## Details');
   result.scenarios[0].evidence = ['./REPORT.md#row-0', 'other.md#details', ...fragments.map(id => 'REPORT.md#' + id)];
   fs.writeFileSync(path.join(attempt, 'result.json'), JSON.stringify(result));
-  const collect = () => collectSummary([record], path.join(tmp, 'review'));
   let reportStats = 0;
   const lstat = fs.lstatSync;
   t.mock.method(fs, 'lstatSync', function(file, ...args) {

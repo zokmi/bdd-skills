@@ -31,12 +31,13 @@ export function readVerificationRound(args) {
     return 0;
   }
   const parts = {
+    result: ['recordedAt', 'repo', 'branch', 'base', 'baseRef', 'result', 'dirtyPaths', 'revision', 'note'],
     commits: ['commits'],
     scenarios: ['scenarios'],
     files: ['files', 'fileModes', 'fileScope', 'base', 'baseRef', 'dirtyPaths'],
     engineering: ['engineeringChecks', 'engineeringSources'],
   };
-  if (!Object.hasOwn(parts, values.part)) throw new Error('--part 須為 round、commits、scenarios、files 或 engineering');
+  if (!Object.hasOwn(parts, values.part)) throw new Error('--part 須為 round、result、commits、scenarios、files 或 engineering');
   const result = { roundIndex: index, head: round.head };
   for (const field of parts[values.part]) result[field] = round[field];
   console.log(JSON.stringify(result));

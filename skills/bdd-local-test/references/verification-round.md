@@ -6,6 +6,8 @@
 node "<skill 目錄>/scripts/bdd.mjs" verification-round --file "<verificationPath>" --index "<roundIndex>" --head "<受測 SHA>" --part commits
 ```
 
+填寫版本表時用 `--part result` 讀取該輪時間、repo、分支、基準、四項計數、異動路徑、受測版本快照資訊（`revision`）與備註。
+
 `commits` 保留該輪每筆 commit 的原始順序及欄位，供還原例外對照。`--part scenarios` 讀取情境，`files` 讀取檔案版本、模式、範圍、比較基準（`base` 與 `baseRef`）及異動路徑，`engineering` 讀取工程檢查 ID 與來源。各投影均附 `roundIndex` 與 `head`，舊紀錄缺少的欄位維持省略。省略 `--part` 或指定 `round` 可取得完整單輪。索引或 HEAD 不符時命令以結束碼 2 停止。
 
 ## 還原精簡比對

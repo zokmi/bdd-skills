@@ -48,7 +48,7 @@ async function readManifest(entry) {
 }
 
 export async function planArchiveInventory(entries, destination, {
-  evidenceZip = false, maxEntries = entryLimit, maxOutputBytes = byteLimit,
+  evidenceZip = false, maxEntries = entryLimit, maxOutputBytes = byteLimit, includeFileRecords = false,
 } = {}) {
   destination = path.resolve(destination);
   if (entries.length > maxEntries) throw new Error('封存超出 ZIP 項目數上限：' + maxEntries);
@@ -107,6 +107,7 @@ export async function planArchiveInventory(entries, destination, {
         throw new Error('封存 SHA-256 無效：' + name);
       }
       item.expectedHash = record.sha256.toUpperCase();
+      if (includeFileRecords) item.record = record;
       verifiedFiles++;
     }
     if (manifest.schema === 2 && verifiedFiles !== files.size) {

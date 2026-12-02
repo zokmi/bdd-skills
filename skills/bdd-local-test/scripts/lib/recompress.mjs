@@ -3,7 +3,7 @@ import { copyFile, link, lstat, mkdtemp, readFile, realpath, rename, rm, unlink 
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { appendIndexEvents, archiveKey, findArchiveIndexRoot, readArchiveStates, withIndexLock } from './archive-index.mjs';
+import { appendIndexEvents, findArchiveIndexRoot, readArchiveStates, withIndexLock } from './archive-index.mjs';
 import { deduplicate, hashStream } from './archive-pack.mjs';
 import { writeVerifiedArchive } from './archive-store.mjs';
 import { isWebpCandidate, optimizeImages, webpDestination } from './archive-images.mjs';
@@ -74,7 +74,7 @@ export async function stageArchiveEntries(snapshot, staging, indexedTopic, { ski
   const zip = await openZip(snapshot);
   try {
     const virtualRoot = path.join(staging, 'src');
-    const { files, folder, manifest } = await planArchiveInventory(zip.entries, virtualRoot);
+    const { files, folder, manifest } = await planArchiveInventory(zip.entries, virtualRoot, { includeFileRecords: true });
     const source = sourceDirectory(files, virtualRoot, folder);
     const topic = safePathComponent(source === virtualRoot ? indexedTopic : path.basename(source));
     const logicalFiles = Array.from(files.values(), item => ({ item, name: path.relative(source, item.file).split(path.sep).join('/') }));
@@ -95,11 +95,9 @@ export async function stageArchiveEntries(snapshot, staging, indexedTopic, { ski
     }
     if (skipped !== null) return { entries: [], topic, manifest, skipped };
 
-    const records = new Map(Object.entries(manifest?.files ?? {}).map(([name, details]) =>
-      [archiveKey(path.join(source, name.replaceAll('\\', '/'))), details]));
     const entries = logicalFiles.map(({ item, name }) => {
       const payload = item.original ?? item;
-      const extra = { ...records.get(archiveKey(item.file)) };
+      const extra = { ...item.record };
       delete extra.size;
       delete extra.sha256;
       return { name, path: payload.staged, sha256: payload.hash, size: item.size, mtime: item.mtime, extra };

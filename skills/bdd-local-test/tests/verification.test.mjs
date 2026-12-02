@@ -23,6 +23,8 @@ test('verification-round reads the selected receipt index and projects original 
   const file = path.join(output, 'verification.json');
   const round = {
     head, base: 'b'.repeat(40), baseRef: 'origin/develop', fileScope: 'base',
+    recordedAt: '2026-01-02T03:04:05Z', repo: { name: 'orders', url: '' }, branch: 'main', note: 'reviewed',
+    result: { passed: 0, failed: 1, blocked: 0, notRun: 0 }, revision: { head, dirtySha256: null },
     fileModes: { '舊檔名.txt': null }, files: { '舊檔名.txt': null }, dirtyPaths: [], scenarios: [],
     commits: [{ sha: head, subject: 'same' }, { sha: head, subject: 'again' }],
     engineeringChecks: ['DB-01'], engineeringSources: [{ id: 'DB-01', path: '舊檔名.txt' }],
@@ -47,6 +49,11 @@ test('verification-round reads the selected receipt index and projects original 
     assert.deepEqual(printed, { roundIndex: index, head, ...fields });
   }
   expectPart(0, 'commits', { commits: round.commits });
+  expectPart(0, 'result', {
+    recordedAt: round.recordedAt, repo: round.repo, branch: round.branch, base: round.base, baseRef: round.baseRef,
+    result: round.result, dirtyPaths: [], revision: round.revision, note: round.note,
+  });
+  expectPart(1, 'result', { note: 'later' });
   expectPart(0, 'scenarios', { scenarios: [] });
   expectPart(0, 'engineering', { engineeringChecks: round.engineeringChecks, engineeringSources: round.engineeringSources });
   expectPart(0, 'files', {

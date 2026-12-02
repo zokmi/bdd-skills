@@ -166,19 +166,20 @@ test('text-only archives require populated report sections for the selected roun
   assert.equal(manifest.masked, true);
   assert.deepEqual(manifest.unmasked, []);
   await mkdir(f.evidence);
+  const checkArchive = (...args) => archiveCommand(['--dir', f.dir, '--archive-root', f.root, ...args]);
   for (const [value, problem] of [
     ['### OR-01\n操作後讀回 42。\n### OR-02\n\n## Notes\nUnrelated text.', /OR-02/i],
     [content + '\n[附件](evidence/missing.csv)', /missing\.csv/],
   ]) {
     await writeFile(report, value);
-    await assert.rejects(f.command(), problem);
+    await assert.rejects(checkArchive(), problem);
   }
   await writeFile(report, content);
   await writeFile(path.join(f.dir, 'masking.json'), JSON.stringify({ files: { 'evidence/lost.png': { sha256: '0'.repeat(64) } } }));
-  await assert.rejects(f.command('--allow-unmasked-reason', 'fixture'), /lost\.png/);
+  await assert.rejects(checkArchive('--allow-unmasked-reason', 'fixture'), /lost\.png/);
   await rm(path.join(f.dir, 'masking.json'));
   await writeFile(path.join(f.dir, 'screenshot.png'), bluePng);
-  await assert.rejects(f.command(), /screenshot\.png/);
+  await assert.rejects(checkArchive(), /screenshot\.png/);
   await rm(path.join(f.dir, 'screenshot.png'));
   const subgroup = path.join(f.dir, 'batch', 'groups', 'ui', 'coordination', 'attempt-1');
   await mkdir(subgroup, { recursive: true });

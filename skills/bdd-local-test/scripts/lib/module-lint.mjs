@@ -16,9 +16,10 @@ export function lint({ modules, orphans }) {
       prefixes.get(m.prefix).push(m.name);
     }
   }
-  for (const prefix of [...prefixes.keys()].sort((a, b) => a.localeCompare(b))) {
-    const names = prefixes.get(prefix);
-    if (names.length > 1) add('duplicate-prefix', names.join('、'), null, null, '前綴 ' + prefix + ' 被多個模組使用');
+  const duplicates = [];
+  for (const [prefix, names] of prefixes) if (names.length > 1) duplicates.push(prefix);
+  for (const prefix of duplicates.sort((a, b) => a.localeCompare(b))) {
+    add('duplicate-prefix', prefixes.get(prefix).join('、'), null, null, '前綴 ' + prefix + ' 被多個模組使用');
   }
   for (const file of orphans) add('orphan-feature', null, file, null, '情境檔所在目錄沒有 MODULE.md');
   for (const m of modules) {

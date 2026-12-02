@@ -53,7 +53,9 @@ test('stages one physical payload for 64 logical files and checks the hash of ea
   const mtime = new Date('2024-05-06T07:08:10Z');
   const names = Array.from({ length: 64 }, (_, i) => 'evidence/' + i + '.png');
   const aliases = Object.fromEntries(names.slice(1).map(name => [name, names[0]]));
-  const files = Object.fromEntries(names.map(name => [name, { sha256: digest, size: data.length, note: name }]));
+  const files = Object.fromEntries(names.map((name, i) => [
+    i === 1 ? name.replace('/', '\\') : name, { sha256: digest, size: data.length, note: name },
+  ]));
   const manifest = { schema: 2, topic: '歷史', files, aliases };
   const archiveEntries = () => [{ name: '歷史/' + names[0], data, mtime },
     { name: '歷史/bdd-manifest.json', data: Buffer.from(JSON.stringify(manifest)) }];
