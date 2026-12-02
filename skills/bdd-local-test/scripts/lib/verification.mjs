@@ -182,7 +182,8 @@ async function record(file, opts) {
   }
   const base = opts.base ? resolveCommit(opts.base) : null;
   const refs = (opts.commits || []).flatMap(s => s.split(/[,\s]+/)).filter(Boolean);
-  const changes = testedChanges(root, refs, base, head, { resolved: true });
+  const subjects = new Map();
+  const changes = testedChanges(root, refs, base, head, { resolved: true, subjects });
   const paths = [...new Set([...changes.paths, ...sources.map(s => s.path)])];
   const selections = [
     ...scenarioSelections(opts['changed-scenarios'], 'changed'),
@@ -195,7 +196,7 @@ async function record(file, opts) {
   const scenarios = scenarioRecords(root, selections, tree, historicalHead);
   const round = {
     recordedAt: recordedAt(new Date()), repo: repoIdentity(root), branch,
-    head, base, baseRef: opts.base || '', dirtyPaths: dirtyPaths(root, allPaths), commits: await commitInfo(root, changes.shas),
+    head, base, baseRef: opts.base || '', dirtyPaths: dirtyPaths(root, allPaths), commits: await commitInfo(root, changes.shas, subjects),
     fileScope: refs.length ? 'commits-first-parent' : 'base',
     fileModes: modes,
     files: Object.fromEntries(paths.map(p => [p, blobs[p]])), scenarios, result, note: opts.note || '',

@@ -6,7 +6,7 @@
 
 用回執的路徑與雜湊執行 `--read-preview <previewPath> --sha256 <sha256>`。預設回傳 `bddStatus`、`staticPassed`、`lint`、`unmatched`、`blockers` 五個診斷欄位。要查看明細時可選用以下其中一種查詢。
 
-- `--section features` 按計畫順序回傳 `features` 和 `requiresFullFeature` 兩份路徑清單。精簡回執的 `counts.requiresFullFeature` 大於零時，審核者依此清單逐檔讀取全文。
+- 只審核須讀全文的檔案時，看精簡回執的 `counts.requiresFullFeature`。大於零就用 `--section requires-full-feature` 取得 `requiresFullFeature` 路徑陣列，依序逐檔讀取。需要全部選入的路徑來分工時，用 `--section features` 取得 `features` 與 `requiresFullFeature`。
 - `--feature <路徑>` 使用 `features` 內的完整路徑。指定一次回傳該 Feature 物件，指定多次則按要求順序回傳陣列，重複路徑會保留。任一路徑未選入時整批失敗。加 `--compact` 可省略能由標籤還原的 `ids`、`methods`，保留每個 Feature 的選取理由與未掛接編號。舊列的標籤與欄位不一致時，保留原列。
 - `--section engineering` 回傳上述診斷與原計畫的 `engineeringChecks`，包含每項的 `id`、`path`、`action`、`expected`、`evidence`。沒有工程檢查時該欄為 `[]`。
 

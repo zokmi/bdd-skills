@@ -47,18 +47,17 @@ function compactPlan(plan) {
   return { ...plan, selected: plan.selected.map(f => compactFeature(f, compactRow, plan.reason)) };
 }
 
-function previewFeaturePaths(selected) {
-  const features = [];
-  const requiresFullFeature = [];
+function previewFeaturePaths(selected, section = 'features') {
+  const paths = section === 'features' ? { features: [], requiresFullFeature: [] } : { requiresFullFeature: [] };
   for (const row of selected) {
     if (typeof row?.feature !== 'string' || !row.feature.trim() ||
         (row.requiresFullFeature !== undefined && typeof row.requiresFullFeature !== 'boolean')) {
       throw new Error('無效的選測預覽檔：Feature 路徑或 requiresFullFeature 標記無效');
     }
-    features.push(row.feature);
-    if (row.requiresFullFeature) requiresFullFeature.push(row.feature);
+    paths.features?.push(row.feature);
+    if (row.requiresFullFeature) paths.requiresFullFeature.push(row.feature);
   }
-  return { features, requiresFullFeature };
+  return paths;
 }
 
 function preview(plan, output, brief) {
@@ -93,10 +92,9 @@ function readPreview(v) {
   const allowed = ['read-preview', 'sha256', 'feature', 'section', 'compact'];
   if (v.compact && !v.feature) throw new Error('--read-preview 的 --compact 須搭配 --feature');
   if (!v['read-preview']?.trim() || !/^[a-f\d]{64}$/i.test(v.sha256 ?? '') ||
-      v.feature?.some(name => !name.trim()) || (v.section !== undefined && (!['engineering', 'features'].includes(v.section) || v.feature)) ||
+      v.feature?.some(name => !name.trim()) || (v.section !== undefined && (!['engineering', 'features', 'requires-full-feature'].includes(v.section) || v.feature)) ||
       Object.keys(v).some(key => !allowed.includes(key))) {
-    const section = v.section === 'features' ? 'features' : 'engineering';
-    throw new Error('請單獨使用 --read-preview <檔案> --sha256 <回執雜湊>，可重複指定 --feature <路徑> 或改用 --section ' + section);
+    throw new Error('請單獨使用 --read-preview <檔案> --sha256 <回執雜湊>，可重複指定 --feature <路徑> 或改用 --section engineering、--section features 或 --section requires-full-feature');
   }
   const bytes = fs.readFileSync(v['read-preview']);
   if (sha256Of(bytes) !== v.sha256.toLowerCase()) throw new Error('預覽檔 SHA-256 與回執不同');
@@ -104,7 +102,7 @@ function readPreview(v) {
   if (!Array.isArray(plan?.selected) || !Array.isArray(plan.lint) || !Array.isArray(plan.unmatched) ||
       !['BLOCKED', 'SKIPPED', 'PENDING'].includes(plan.bddStatus)) throw new Error('無效的選測預覽檔');
   if (v.feature) return previewFeatures(plan.selected, v.feature, v.compact);
-  if (v.section === 'features') return previewFeaturePaths(plan.selected);
+  if (v.section === 'features' || v.section === 'requires-full-feature') return previewFeaturePaths(plan.selected, v.section);
   const { bddStatus, staticPassed, lint, unmatched, blockers = [] } = plan;
   const diagnostics = { bddStatus, staticPassed, lint, unmatched, blockers };
   if (v.section === 'engineering') {
@@ -151,7 +149,7 @@ export function qualityPlan(args) {
   const repo = fs.realpathSync.native(repoRoot(v.repo));
   const output = resolveNewOutput([repo], v.output, '--output');
   const revision = captureApprovedRevision(repo);
-  const plan = selectPlan(v, planContext(v, { root: repo, head: revision.head }));
+  const plan = selectPlan(v, planContext(v, { root: repo, head: revision.head }), revision);
   if (plan.bddStatus !== 'PENDING') {
     throw new Error('無法建立派工選測檔：' + plan.bddStatus + ' ' + [...(plan.blockers ?? []), ...plan.lint.map(p => p.message)].join('；'));
   }
@@ -243,11 +241,16 @@ function scenarioImpact(entries, affectedModules, index, paths) {
 
 const isDocumentation = p => /^(README\.md|docs\/[\p{L}\p{M}\p{N}\p{Pc}/.-]+\.md)$/u.test(p);
 
-function batchChangedPaths(repo, base, head) {
-  // At HEAD the staged intersection is just the full set of staged paths.
-  if (base === head) return changedPaths(repo, base, head);
+function batchChangedPaths(repo, base, head, revision) {
   const paths = args => git(repo, args).split('\0').filter(Boolean);
   const diff = ['diff', '--no-renames', '--name-only', '-z'];
+  if (revision?.dirtySha256 === null && revision.head === head) {
+    // Compare the approved commits so a transient working edit cannot alter selection.
+    if (base === head) return [];
+    return [...new Set(paths([...diff, base, head, '--']))].sort((a, b) => a.localeCompare(b));
+  }
+  // At HEAD the staged intersection is just the full set of staged paths.
+  if (base === head) return changedPaths(repo, base, head);
   const fromBase = paths([...diff, base, '--']);
   const collect = status => {
     const changed = new Set(fromBase);
@@ -396,10 +399,10 @@ export function buildQualityPlan(v) {
   return selectPlan(v, planContext(v));
 }
 
-function selectPlan(v, { repo, head, issueScope, risk, staticPassed, previous }) {
+function selectPlan(v, { repo, head, issueScope, risk, staticPassed, previous }, revision) {
   const snapshot = previous ? previousWorktreeChanges(repo, head, previous, v.issue) : null;
   const base = snapshot?.base ?? (v.base === 'HEAD' ? head : commit(repo, v.base));
-  const allPaths = snapshot?.paths ?? (issueScope === 'batch' ? batchChangedPaths(repo, base, head) : changedPaths(repo, base, head));
+  const allPaths = snapshot?.paths ?? (issueScope === 'batch' ? batchChangedPaths(repo, base, head, revision) : changedPaths(repo, base, head));
   let batchPaths;
   if (v['batch-path']) {
     const requested = new Set(v['batch-path'].map(p => p.replaceAll('\\', '/').replace(/^\.\//, '')));

@@ -326,6 +326,70 @@ test('batch quality-plan shares one status for staged and untracked paths and in
   plan('HEAD^', ['staged-only', 'untracked'], ['rev-parse', 'rev-parse', 'diff', 'status', 'diff', 'diff', 'ls-files']);
 });
 
+test('batch output reuses a clean revision for path selection and rechecks it before publishing', t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-batch-output-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const repo = path.join(tmp, 'repo');
+  fs.mkdirSync(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+  const commit = () => git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'feedback');
+  git('init', '-q');
+  git('config', 'core.autocrlf', 'false');
+  commit();
+  const source = path.join(repo, 'build.js');
+  fs.writeFileSync(source, 'build();\n');
+  git('add', '--', 'build.js');
+  commit();
+  const head = git('rev-parse', 'HEAD');
+  const checks = path.join(tmp, 'checks.json');
+  fs.writeFileSync(checks, JSON.stringify([{ id: 'build', path: 'build.js', action: 'Build', expected: 'Pass', evidence: 'build.log' }]));
+  const args = (output, base) => ['--repo', repo, '--base', base, '--issue', '42', '--run-id', '42-R2',
+    '--review-reason', 'build feedback', '--engineering-checks', checks, '--impact-complete', '--static-passed', '--output', output];
+  const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
+  const run = (name, base) => {
+    const output = path.join(tmp, name + '.json');
+    const trace = path.join(tmp, name + '.ndjson');
+    const result = spawnSync(process.execPath, [cli, 'quality-plan', ...args(output, base)], {
+      encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: trace },
+    });
+    const starts = fs.readFileSync(trace, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line)).filter(e => e.event === 'start');
+    const diffRanges = starts.filter(e => e.argv.includes('diff')).map(e => e.argv.slice(e.argv.indexOf('-z') + 1));
+    return { result, output, statuses: starts.filter(e => e.argv.includes('status')).length, diffRanges };
+  };
+  const clean = run('clean', 'HEAD^');
+  assert.equal(clean.result.status, 0, clean.result.stderr);
+  const saved = JSON.parse(fs.readFileSync(clean.output));
+  assert.deepEqual(saved.paths, ['build.js']);
+  assert.deepEqual(saved.revision, { head, dirtySha256: null });
+  assert.equal(clean.statuses, 2);
+  assert.deepEqual(clean.diffRanges, [[git('rev-parse', 'HEAD^'), head, '--']]);
+
+  const empty = run('same-head', 'HEAD');
+  assert.match(empty.result.stderr, /must reference a changed non-Feature path/);
+  assert.equal(fs.existsSync(empty.output), false);
+  assert.equal(empty.statuses, 1);
+
+  const late = path.join(tmp, 'late.json');
+  const read = fs.readFileSync;
+  const hook = t.mock.method(fs, 'readFileSync', (file, ...rest) => {
+    if (file === checks) {
+      hook.mock.restore();
+      fs.appendFileSync(source, 'test();\n');
+    }
+    return read(file, ...rest);
+  });
+  assert.throws(() => qualityPlan(args(late, 'HEAD^')), /建立選測檔期間候選版本已變更/);
+  assert.equal(fs.existsSync(late), false);
+
+  const dirty = run('dirty', 'HEAD');
+  assert.equal(dirty.result.status, 0, dirty.result.stderr);
+  const working = JSON.parse(fs.readFileSync(dirty.output));
+  assert.deepEqual(working.paths, ['build.js']);
+  assert.match(working.revision.dirtySha256, /^[a-f0-9]{64}$/);
+  assert.equal(dirty.statuses, 5);
+});
+
 test('reviewed batch paths separate two uncommitted feedback fixes at the same HEAD', t => {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-working-feedback-'));
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
@@ -668,6 +732,7 @@ test('compact quality plans round-trip and previews keep the full plan and block
     [['--feature', feature, '--compact'], compactPreview],
     [[], diagnostics],
     [['--section', 'engineering'], { ...diagnostics, engineeringChecks: [] }],
+    [['--section', 'requires-full-feature'], { requiresFullFeature: [feature] }],
   ]) {
     assert.equal(qualityPlan([...verifiedArgs, ...flags]), 0);
     assert.deepEqual(printed.splice(0), [expected]);
@@ -726,6 +791,10 @@ test('stored preview reads requested Features in order once and returns engineer
   assert.deepEqual(output.pop(), {
     features: [returns.feature, orders.feature, returns.feature], requiresFullFeature: [returns.feature, returns.feature],
   });
+  qualityPlan([...args, '--section', 'requires-full-feature']);
+  assert.deepEqual(output.pop(), { requiresFullFeature: [returns.feature, returns.feature] });
+  assert.throws(() => qualityPlan(['--read-preview', file, '--sha256', '0'.repeat(64),
+    '--section', 'requires-full-feature']), /SHA-256/);
   assert.throws(() => qualityPlan(['--read-preview', file, '--sha256', '0'.repeat(64),
     '--compact', '--feature', orders.feature, '--feature', 'missing.feature']), /SHA-256/);
   assert.throws(() => qualityPlan([...args, '--compact', '--feature', orders.feature, '--feature', 'missing.feature']), /未選入/);
@@ -736,6 +805,7 @@ test('stored preview reads requested Features in order once and returns engineer
     [...args, '--section', 'features', '--compact'],
     [...args, '--section', 'features', '--feature', orders.feature],
     [...args, '--section', 'features', '--brief'],
+    [...args, '--section', 'requires-full-feature', '--feature', orders.feature],
     [...args, '--section', 'unknown'],
     [...args, '--feature', ' ', '--feature', orders.feature],
     ['--section', 'engineering'],
@@ -744,11 +814,15 @@ test('stored preview reads requested Features in order once and returns engineer
   fs.writeFileSync(file, empty);
   qualityPlan(['--read-preview', file, '--sha256', createHash('sha256').update(empty).digest('hex'), '--section', 'features']);
   assert.deepEqual(output.pop(), { features: [], requiresFullFeature: [] });
+  qualityPlan(['--read-preview', file, '--sha256', createHash('sha256').update(empty).digest('hex'), '--section', 'requires-full-feature']);
+  assert.deepEqual(output.pop(), { requiresFullFeature: [] });
   for (const row of [null, { feature: ' ' }, { feature: orders.feature, requiresFullFeature: 'false' }]) {
     const malformed = JSON.stringify({ ...diagnostics, selected: [row] });
     fs.writeFileSync(file, malformed);
-    assert.throws(() => qualityPlan(['--read-preview', file, '--sha256',
-      createHash('sha256').update(malformed).digest('hex'), '--section', 'features']), /無效的選測預覽檔/);
+    for (const section of ['features', 'requires-full-feature']) {
+      assert.throws(() => qualityPlan(['--read-preview', file, '--sha256',
+        createHash('sha256').update(malformed).digest('hex'), '--section', section]), /無效的選測預覽檔/);
+    }
   }
   assert.deepEqual(output, []);
 });

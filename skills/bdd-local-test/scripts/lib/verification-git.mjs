@@ -110,17 +110,27 @@ async function patchIds(root, shas) {
   const ids = child(['patch-id', '--stable']);
   function completed(proc) {
     return new Promise((resolve, reject) => {
-      proc.once('error', reject);
-      proc.once('close', code => code === 0 ? resolve() : reject(new Error('git patch-id pipeline failed: ' + code)));
+      let failure;
+      proc.once('error', error => { failure = error; });
+      proc.once('close', code => {
+        if (failure) reject(failure);
+        else if (code === 0) resolve();
+        else reject(new Error('git patch-id pipeline failed: ' + code));
+      });
     });
   }
   const chunks = [];
   ids.stdout.on('data', chunk => chunks.push(chunk));
-  const work = Promise.all([
-    completed(show), completed(ids), pipeline(show.stdout, ids.stdin),
-    pipeline([shas.join('\n') + '\n'], show.stdin),
-  ]);
-  try { await work; } finally { show.kill(); ids.kill(); }
+  const children = [completed(show), completed(ids)];
+  try {
+    await Promise.all([...children, pipeline(show.stdout, ids.stdin), pipeline([shas.join('\n') + '\n'], show.stdin)]);
+  } catch (error) {
+    show.kill();
+    ids.kill();
+    // Both processes must release the repository before the caller handles the failure.
+    await Promise.allSettled(children);
+    throw error;
+  }
   const map = new Map();
   for (const line of Buffer.concat(chunks).toString('utf8').trim().split(/\r?\n/)) {
     const [patchId, sha] = line.split(' ');
@@ -142,24 +152,38 @@ function* readCommitBatches(root, args, shas) {
   }
 }
 
-export async function commitInfo(root, shas) {
-  const patchMap = await patchIds(root, shas);
+function commitSubjects(root, shas) {
   const subjects = new Map();
   for (const output of readCommitBatches(root, ['log', '--format=%H%x00%s', '-z'], shas)) {
     const fields = output.split('\0');
     for (let i = 0; i + 1 < fields.length; i += 2) subjects.set(fields[i], fields[i + 1].trim());
   }
+  return subjects;
+}
+
+export async function commitInfo(root, shas, subjects = commitSubjects(root, shas)) {
+  const patchMap = await patchIds(root, shas);
   return shas.map(sha => {
-    if (!subjects.has(sha)) throw new Error('git log did not return commit ' + sha);
+    if (!subjects.has(sha)) throw new Error('Git did not return commit ' + sha);
     return { sha, patchId: patchMap.get(sha) || '', subject: subjects.get(sha) };
   });
 }
 
-function changedPaths(root, shas, rangeDiff = '') {
+function changedPaths(root, shas, rangeDiff, subjects) {
   const files = new Set(rangeDiff.split('\0'));
-  const args = ['show', '--format=', '--name-only', '-z', '--no-renames', '--diff-merges=first-parent'];
+  const format = subjects ? '--format=%x00%H%x00%s' : '--format=';
+  const args = ['show', format, '--name-only', '-z', '--no-renames', '--diff-merges=first-parent'];
   for (const output of readCommitBatches(root, args, shas)) {
-    for (const p of output.split('\0')) files.add(p);
+    const fields = output.split('\0');
+    for (let i = 0; i < fields.length - 1; i++) {
+      if (subjects && fields[i] === '') {
+        // No path is empty. The next two fields are the SHA and the possibly empty subject.
+        const sha = fields[++i];
+        subjects.set(sha, fields[++i].trim());
+        // Git prefixes only the first path with LF, even if its name also begins with LF.
+        if (fields[i + 1]) files.add(fields[++i].slice(1));
+      } else files.add(fields[i]);
+    }
   }
   return [...files].filter(p => p && !p.startsWith('.bdd/')).sort((a, b) => a.localeCompare(b));
 }
@@ -252,6 +276,22 @@ function reachableCommits(root, head, commits) {
   return reachable;
 }
 
+async function matchingPatches(root, shas, pending) {
+  const matches = new Map();
+  // Check the newest candidates first. A miss needs at most one more Git pipeline.
+  for (let start = 0; start < shas.length && pending.size;) {
+    const end = start === 0 ? 16 : shas.length;
+    const batch = shas.slice(start, end);
+    const ids = await patchIds(root, batch);
+    for (const sha of batch) {
+      const id = ids.get(sha);
+      if (pending.delete(id)) matches.set(id, sha);
+    }
+    start = end;
+  }
+  return matches;
+}
+
 export async function mapCommits(root, head, last, depth) {
   const mapping = [];
   const reachable = reachableCommits(root, head, last.commits);
@@ -268,20 +308,14 @@ export async function mapCommits(root, head, last, depth) {
         const history = git(root, ['log', '--stdin', '--no-merges', '--format=%H%x00%s', '-z', '-n',
           String(depth), head, '--', ...multiline], [0], ['--', ...regular].join('\n') + '\n');
         const fields = history.split('\0');
-        const shas = [], subjects = new Map(), patches = new Map();
+        const shas = [], subjects = new Map();
         for (let i = 0; i + 1 < fields.length; i += 2) {
           shas.push(fields[i]);
           const subject = fields[i + 1].trim().toLowerCase();
           if (!subjects.has(subject)) subjects.set(subject, fields[i]);
         }
-        if (last.commits.some(c => c.patchId && !reachable.has(c.sha))) {
-          const ids = await patchIds(root, shas);
-          for (const sha of shas) {
-            const id = ids.get(sha);
-            if (id && !patches.has(id)) patches.set(id, sha);
-          }
-        }
-        index = { patches, subjects };
+        const pending = new Set(last.commits.filter(c => c.patchId && !reachable.has(c.sha)).map(c => c.patchId));
+        index = { patches: await matchingPatches(root, shas, pending), subjects };
       }
       if (entry.patchId && index.patches.has(entry.patchId)) {
         status = 'patch'; target = index.patches.get(entry.patchId);
@@ -302,10 +336,10 @@ function assertCompleteHistory(root, candidates) {
   if (candidates.some(sha => cutoffs.has(sha))) throw new Error('受測範圍的提交歷程不完整，請取得缺少的 Git 歷程');
 }
 
-export function selectedCommitPaths(root, shas) {
+export function selectedCommitPaths(root, shas, subjects) {
   if (!shas.every(sha => typeof sha === 'string' && fullCommitId.test(sha))) throw new Error('紀錄的 commit SHA 無效');
   assertCompleteHistory(root, shas);
-  return changedPaths(root, shas);
+  return changedPaths(root, shas, '', subjects);
 }
 
 function resolveCommitRefs(root, references) {
@@ -329,10 +363,10 @@ function resolveCommitRefs(root, references) {
   return references.map(ref => resolved.get(ref) ?? commit(root, ref));
 }
 
-export function testedChanges(root, references, base, head, { resolved = false } = {}) {
+export function testedChanges(root, references, base, head, { resolved = false, subjects } = {}) {
   if (references.length) {
     const shas = resolveCommitRefs(root, references);
-    return { shas, paths: selectedCommitPaths(root, shas) };
+    return { shas, paths: selectedCommitPaths(root, shas, subjects) };
   }
   if (!base) throw new Error('記錄模式需要 --base 或 --commits');
   if (resolved && base === head && fullCommitId.test(head)) return { shas: [], paths: [] };
@@ -349,5 +383,5 @@ export function testedChanges(root, references, base, head, { resolved = false }
     // incoming baseline. Capture that net delta from their common ancestor.
     if (ancestor) rangeDiff = git(root, ['diff', '--no-renames', '--name-only', '-z', ancestor, head, '--']);
   }
-  return { shas, paths: changedPaths(root, history.map(row => row[0]), rangeDiff) };
+  return { shas, paths: changedPaths(root, history.map(row => row[0]), rangeDiff, subjects) };
 }

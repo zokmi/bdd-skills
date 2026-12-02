@@ -276,8 +276,8 @@ test('mixed and truncated histories classify original SHAs, tag objects and miss
     [selected[0], selected[1], selected[2]]);
 });
 
-test('records touched paths and ordered subjects with one Git query each across explicit commits', t => {
-  const { repo, output, git, args } = fixture(t);
+test('records touched paths and ordered subjects in one Git query across explicit commits', t => {
+  const { repo, output, git, base, args } = fixture(t);
   git('config', 'core.logAllRefUpdates', 'true');
   git('switch', '-qc', 'side');
   fs.writeFileSync(path.join(repo, 'only-on-side'), 'side');
@@ -299,9 +299,17 @@ test('records touched paths and ordered subjects with one Git query each across 
   git('merge', '--no-ff', '-qm', 'merge side', 'side');
   const merge = git('rev-parse', 'HEAD');
 
+  // Construct the tree directly so even Windows can exercise names containing newlines.
+  const multiline = '\nfirst\npath';
+  const blob = git('rev-parse', base + ':readme');
+  const tree = execFileSync('git', ['mktree', '-z'], { cwd: repo, encoding: 'utf8',
+    input: [multiline, base, 'readme'].map(p => '100644 blob ' + blob + '\t' + p + '\0').join('') }).trim();
+  const unnamed = git('commit-tree', tree, '-p', base, '-m', '');
+  const empty = git('commit-tree', tree, '-p', unnamed, '-m', '');
+
   git('tag', '-a', '--no-sign', '測試/baseline', add, '-m', 'feature baseline');
-  const references = ['HEAD^1', 'HEAD', '測試/baseline', remove, 'HEAD@{0}'];
-  const selected = [remove, merge, add, remove, merge];
+  const references = ['HEAD^1', empty, 'HEAD', '測試/baseline', unnamed, remove, 'HEAD@{0}'];
+  const selected = [remove, empty, merge, add, unnamed, remove, merge];
   const trace = path.join(output, 'git-trace.ndjson');
   const res = spawnSync(process.execPath, args('--record', '--commits', references.join(',')), {
     cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: trace },
@@ -309,13 +317,14 @@ test('records touched paths and ordered subjects with one Git query each across 
   assert.equal(res.status, 0, res.stderr + res.stdout);
   const round = JSON.parse(res.stdout);
   assert.deepEqual(round.commits.map(c => c.sha), selected);
-  assert.deepEqual(round.commits.map(c => c.subject), ['remove', 'merge side', '加入暫存檔', 'remove', 'merge side']);
-  assert.deepEqual(round.files, { [name]: null, 'only-on-side': git('rev-parse', merge + ':only-on-side') });
+  assert.deepEqual(round.commits.map(c => c.subject), ['remove', '', 'merge side', '加入暫存檔', '', 'remove', 'merge side']);
+  assert.equal(round.commits[1].patchId, '');
+  assert.deepEqual(round.files, { [name]: null, [multiline]: null, [base]: null, 'only-on-side': git('rev-parse', merge + ':only-on-side') });
 
   const queries = fs.readFileSync(trace, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line))
     .filter(event => event.event === 'start').map(event => event.argv);
   assert.equal(queries.filter(argv => argv.includes('show') && argv.includes('--name-only')).length, 1);
-  assert.equal(queries.filter(argv => argv.includes('log')).length, 1);
+  assert.equal(queries.filter(argv => argv.includes('log')).length, 0);
   assert.equal(queries.filter(argv => argv.includes('cat-file') && argv.some(a => a.startsWith('--batch-check'))).length, 1);
   assert.ok(queries.filter(argv => argv.includes('rev-parse') && argv.includes('--verify')).length <= 2);
 

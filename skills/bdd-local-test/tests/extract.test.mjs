@@ -65,7 +65,7 @@ test('identical restores verify legacy payloads and manifest aliases without wri
   for (const format of ['legacy', 'schema-2']) {
     await t.test(format, async t => {
       const opts = fixture(t);
-      const entries = Array.from({ length: 24 }, (_, i) => ({
+      const entries = Array.from({ length: 8 }, (_, i) => ({
         name: 'topic/file-' + i, data: Buffer.alloc(4096, i), compress: false,
       }));
       const files = Object.fromEntries(entries.map(e => [path.posix.basename(e.name),

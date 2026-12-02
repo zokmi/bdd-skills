@@ -8,11 +8,56 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { changedPaths, readStatus } from '../scripts/lib/git-changes.mjs';
 import { qualityPlan } from '../scripts/lib/quality-plan.mjs';
+import { commitInfo, mapCommits } from '../scripts/lib/verification-git.mjs';
 import { briefCheck, verificationCommand } from '../scripts/lib/verification.mjs';
 import { captureWorktreeSnapshot } from '../scripts/lib/worktree-snapshot.mjs';
 import { cli, fixture } from './verification-fixture.mjs';
 
 const runAsync = promisify(execFile);
+
+test('cross-branch checks stop after recent patch matches and search the rest before using a subject', async t => {
+  const { repo, output, git, base } = fixture(t);
+  // Both ends contain the same A -> B patch, and every candidate has the same subject.
+  const values = ['old only', 'A', 'B', ...Array.from({ length: 16 }, (_, i) => 'filler ' + i), 'A', 'B'];
+  const commits = values.map((value, i) => ['commit refs/heads/rewritten', 'mark :' + (i + 1),
+    'committer Fixture <fixture@example.invalid> 1700000000 +0000', 'data <<END', 'shared subject', 'END',
+    'from ' + (i ? ':' + i : base), 'M 100644 inline readme', 'data <<END', value, 'END', '', ''].join('\n'));
+  execFileSync('git', ['fast-import', '--quiet'], { cwd: repo, input: commits.join('') + 'done\n' });
+  const history = git('rev-list', '--reverse', base + '..rewritten').split(/\r?\n/);
+  const recent = history.at(-1), sixteenth = history.at(-16), seventeenth = history.at(-17);
+  const entries = await commitInfo(repo, [recent, sixteenth, seventeenth]);
+  const [early, boundary, late] = entries.map((entry, i) => ({ ...entry, sha: String(i + 1).repeat(base.length) }));
+  const absent = { ...late, sha: '4'.repeat(base.length), patchId: 'f'.repeat(base.length) };
+  const subjectOnly = { ...absent, patchId: '' };
+  const launches = t.mock.method(childProcess, 'spawn');
+  syncBuiltinESMExports();
+  t.after(() => { launches.mock.restore(); syncBuiltinESMExports(); });
+  async function check(commits, pipelines, depth = history.length) {
+    launches.mock.resetCalls();
+    try {
+      const mapped = await mapCommits(repo, recent, { commits, files: { readme: null } }, depth);
+      assert.deepEqual(mapped.map(c => c.source), commits.map(c => c.sha));
+      return mapped.map(c => [c.status, c.target]);
+    } finally {
+      const starts = launches.mock.calls.map(call => call.arguments[1]);
+      assert.equal(starts.filter(argv => argv.includes('show') && argv.includes('--patch')).length, pipelines);
+      assert.equal(starts.filter(argv => argv.includes('patch-id')).length, pipelines);
+    }
+  }
+  assert.deepEqual(await check([early, late, early, absent], 2), [
+    ['patch', recent], ['patch', seventeenth], ['patch', recent], ['subject', recent],
+  ]);
+  assert.deepEqual(await check([absent], 1, 16), [['subject', recent]]);
+  assert.deepEqual(await check([subjectOnly], 0), [['subject', recent]]);
+
+  // The missing blob is needed only for older diffs. Reading those before stopping would fail.
+  const blob = git('rev-parse', base + ':readme');
+  fs.renameSync(path.join(repo, '.git', 'objects', blob.slice(0, 2), blob.slice(2)), path.join(output, 'old-blob'));
+  assert.deepEqual(await check([early, boundary, early, subjectOnly], 1), [
+    ['patch', recent], ['patch', sixteenth], ['patch', recent], ['subject', recent],
+  ]);
+  await assert.rejects(check([late], 2), /git patch-id pipeline failed/);
+});
 
 test('verification reads checkout metadata once per command and preserves detached and ambiguous HEADs', t => {
   const { repo, output, git, base, args, run } = fixture(t);
