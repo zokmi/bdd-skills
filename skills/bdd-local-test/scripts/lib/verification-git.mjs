@@ -245,9 +245,9 @@ export function isAncestor(root, source, head) {
   }
 }
 
-function reachableCommits(root, head, commits) {
+export function reachableCommits(root, head, commits, recordedHead = head) {
   const reachable = new Set([head]);
-  const requested = [...new Set(commits.map(entry => entry.sha))].filter(sha => sha !== head);
+  const requested = [...new Set([...commits.map(entry => entry.sha), recordedHead])].filter(sha => sha !== head);
   if (!requested.length) return reachable;
   if (!requested.every(sha => typeof sha === 'string' && fullCommitId.test(sha))) throw new Error('紀錄的 commit SHA 無效');
   if (requested.length === 1) {
@@ -296,9 +296,8 @@ async function matchingPatches(root, shas, pending) {
   return matches;
 }
 
-export async function mapCommits(root, head, last, depth) {
+export async function mapCommits(root, head, last, depth, reachable = reachableCommits(root, head, last.commits)) {
   const mapping = [];
-  const reachable = reachableCommits(root, head, last.commits);
   let index;
   for (const entry of last.commits) {
     let status = 'same', target = entry.sha;

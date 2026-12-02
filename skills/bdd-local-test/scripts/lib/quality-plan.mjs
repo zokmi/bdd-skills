@@ -193,17 +193,18 @@ function* impactRows(features) {
   }
 }
 
-function mappingOwner(scopes, count) {
+function mappingOwner(scopes, entries) {
   // Small requests can stop at the first matching scenario without building an index.
-  if (count < 16) return (file, id) => scopes.find(s => s.files.includes(file) &&
+  if (entries.size < 16) return (file, id) => scopes.find(s => s.files.includes(file) &&
     s.features.some(f => f.scenarios.some(row => row.ids.includes(id)) || f.unindexedScenarios?.some(row => row.ids.includes(id))));
 
   const byPath = new Map();
+  for (const entry of entries) {
+    const file = entry.slice(0, entry.lastIndexOf('=')).replaceAll('\\', '/');
+    if (!byPath.has(file)) byPath.set(file, []);
+  }
   for (const scope of scopes) {
-    for (const file of scope.files) {
-      if (!byPath.has(file)) byPath.set(file, []);
-      byPath.get(file).push(scope);
-    }
+    for (const file of scope.files) byPath.get(file)?.push(scope);
   }
   return (file, id) => byPath.get(file)?.find(scope => {
     if (!scope.ids) {
@@ -228,7 +229,7 @@ function scenarioImpact(entries, affectedModules, index, paths) {
     return { module: name, files, features, mappings: [] };
   });
   const unique = new Set(entries);
-  const ownerOf = mappingOwner(scopes, unique.size);
+  const ownerOf = mappingOwner(scopes, unique);
   for (const entry of unique) {
     const separator = entry.lastIndexOf('=');
     const file = entry.slice(0, separator).replaceAll('\\', '/');

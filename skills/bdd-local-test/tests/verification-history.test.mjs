@@ -123,7 +123,8 @@ test('checks reachable commits in a batch and preserves order and duplicate expl
   const { repo, git, base, output, run, args } = fixture(t);
   importHistory(repo, base, 4);
   git('switch', '-q', 'tested');
-  const commits = git('rev-list', base + '..HEAD').split(/\r?\n/);
+  // The tested checkout can include a commit omitted from the explicit selection.
+  const [, ...commits] = git('rev-list', base + '..HEAD').split(/\r?\n/);
   commits.push(commits[1]);
   run(0, '--record', '--commits', commits.join(','));
   assert.equal(run(0, '--check').verdict, 'current');
@@ -380,7 +381,6 @@ test('base rounds cover merge resolutions, rename endpoints and transient paths 
   write('component.js', 'component');
   git('add', '.');
   git('commit', '-qm', 'side');
-  const component = git('rev-parse', 'HEAD');
   git('switch', 'main');
   write('service.js', 'service');
   git('add', '.');
@@ -391,20 +391,19 @@ test('base rounds cover merge resolutions, rename endpoints and transient paths 
   write('temporary', 'only at first merge');
   git('add', '.');
   git('commit', '-qm', 'integrate');
-  const merge = git('rev-parse', 'HEAD');
   git('switch', '-qc', 'more');
   git('commit', '--allow-empty', '-qm', 'other');
   git('switch', 'main');
   git('merge', '--no-commit', '--no-ff', 'more');
   git('rm', '-q', 'temporary');
   git('commit', '-qm', 'finish integration');
-  const head = git('rev-parse', 'HEAD');
+  const [component, merge, head, policy] = git('rev-parse', 'side', 'HEAD^1', 'HEAD', 'HEAD:policy.js').split(/\r?\n/);
 
   const round = run(0, '--record', '--base', base);
   assert.deepEqual(Object.keys(round.files).sort(), ['component.js', 'policy.js', 'readme', 'renamed', 'service.js', 'temporary']);
   assert.equal(round.files.readme, null);
   assert.equal(round.files.temporary, null);
-  assert.equal(round.files['policy.js'], git('rev-parse', head + ':policy.js'));
+  assert.equal(round.files['policy.js'], policy);
   assert.ok(!round.commits.some(c => [merge, head].includes(c.sha)));
   assert.equal(run(0, '--check').verdict, 'current');
   write('policy.js', 'updated');

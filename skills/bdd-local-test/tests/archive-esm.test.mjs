@@ -253,7 +253,7 @@ test('dispatch text evidence binds custom report anchors and all referenced file
     evidence: ['REPORT.md#jobs'], reason: null }];
   await writeFile(path.join(f.dir, 'REPORT.md'), '## Jobs\nGenerated the matrix and found windows-build.\n');
   await persist();
-  assert.equal((await f.command('--destination', path.join(f.root, 'engineering-attempt.zip'))).masked, true);
+  await verifyEvidence();
   await rename(path.join(coord, 'result.json'), path.join(f.dir, 'result.json'));
   const assignment = contractExample('assignment');
   assignment.scenarios = [];
