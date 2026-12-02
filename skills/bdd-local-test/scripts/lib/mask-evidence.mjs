@@ -20,9 +20,14 @@ function listImages(dir) {
     const stat = fs.lstatSync(entry, { throwIfNoEntry: false });
     if (!stat) return;
     if (stat.isSymbolicLink()) throw new Error('Linked evidence not accepted: ' + relative);
-    if (stat.isDirectory()) {
-      for (const name of fs.readdirSync(entry).sort()) visit(relative + '/' + name);
-    } else if (stat.isFile() && isEvidenceImage(relative)) files.push(relative);
+    if (!stat.isDirectory()) return;
+    const children = fs.readdirSync(entry, { withFileTypes: true });
+    children.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+    for (const child of children) {
+      const name = relative + '/' + child.name;
+      if (child.isDirectory() || child.isSymbolicLink()) visit(name);
+      else if (child.isFile() && isEvidenceImage(name)) files.push(name);
+    }
   }
   const folder = evidenceFolder(dir);
   if (folder) visit(folder);

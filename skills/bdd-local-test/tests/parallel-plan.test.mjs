@@ -124,7 +124,7 @@ function repositorySeed() {
   if (seed) return seed;
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-approved-seed-'));
   try {
-    gitIn(repo, 'init', '--quiet');
+    gitIn(repo, 'init', '--quiet', '--template=');
     const featureFile = path.join(repo, featurePath);
     fs.mkdirSync(path.dirname(featureFile), { recursive: true });
     fs.writeFileSync(featureFile, '@OR-01\nScenario: First\n@OR-02\nScenario: Second\n');

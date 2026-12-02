@@ -137,6 +137,39 @@ test('brief masking status lists only changed and unregistered images with their
   assert.deepEqual(fs.readFileSync(ledger), saved);
 });
 
+test('status lists nested unregistered images in order without looking up every leaf', async t => {
+  const { dir, images } = fixture(t);
+  const nested = path.join(images, 'nested');
+  fs.mkdirSync(nested);
+  for (const name of ['z.jpg', 'nested/q.png', 'nested/a.GIF', 'nested/debug.log', 'A.bmp']) {
+    fs.writeFileSync(path.join(images, name), 'fixture');
+  }
+  const lookup = t.mock.method(fs, 'lstatSync');
+  let result;
+  t.mock.method(console, 'log', value => { result = JSON.parse(value); });
+  await maskCommand(['--dir', dir, '--status']);
+  assert.deepEqual(result.unmasked, ['evidence/A.bmp', 'evidence/nested/a.GIF', 'evidence/nested/q.png', 'evidence/z.jpg']);
+  const leafLookups = lookup.mock.calls.filter(call => call.arguments[0].startsWith(images + path.sep) &&
+    call.arguments[0] !== nested);
+  assert.equal(leafLookups.length, 0);
+});
+
+test('mask discovery accepts an absent evidence folder and rejects a nested directory link', async t => {
+  const { dir, images, ledger } = fixture(t);
+  let result;
+  t.mock.method(console, 'log', value => { result = JSON.parse(value); });
+  fs.rmdirSync(images);
+  await maskCommand(['--dir', dir, '--status', '--brief']);
+  assert.deepEqual(result, { dir, total: 0, masked: 0, problems: [] });
+  const nested = path.join(images, 'nested');
+  fs.mkdirSync(nested, { recursive: true });
+  const outside = path.join(dir, 'outside');
+  fs.mkdirSync(outside);
+  fs.symlinkSync(outside, path.join(nested, 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(maskCommand(['--dir', dir, '--mark', '--method', 'css']), /Linked evidence.*nested\/linked/);
+  assert.equal(fs.existsSync(ledger), false);
+});
+
 test('a restored Windows evidence directory retains its spelling for masking and summary verification', async t => {
   const { dir, images, ledger, run } = fixture(t);
   const restored = path.join(dir, 'EVIDENCE');

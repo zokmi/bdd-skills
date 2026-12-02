@@ -124,7 +124,7 @@ function repositorySeed() {
     fs.writeFileSync(path.join(repo, feature), '@' + id + '\nScenario: Read amount\n');
     fs.mkdirSync(path.join(repo, 'src'));
     fs.writeFileSync(path.join(repo, 'src', 'amount.txt'), 'original\n');
-    gitIn(repo, 'init', '-q');
+    gitIn(repo, 'init', '-q', '--template=');
     gitIn(repo, 'add', '-f', '--', feature);
     commitIn(repo);
     const revision = readRevision(repo);
