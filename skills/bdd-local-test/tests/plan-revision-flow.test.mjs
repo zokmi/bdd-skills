@@ -296,11 +296,16 @@ test('plan and recording reject scenario IDs absent from the tested feature', t 
   assert.match(f.usePlan(0, '--report'), /SS-99/);
   assert.deepEqual(JSON.parse(record(0, scenario.feature + '::SS-99')).scenarios[0].ids, ['SS-99']);
   assert.deepEqual(JSON.parse(record(0, scenario.feature)).scenarios[0].ids, ['SS-99']);
-  for (const id of ['SS-77', 'SS-78', 'SS-79']) {
-    assert.match(record(2, scenario.feature + '::' + id), new RegExp(id));
-    scenario.id = id;
-    save(f.planFile, f.plan);
-    assert.match(f.usePlan(2, '--report'), new RegExp(id));
+  const missingIds = ['SS-77', 'SS-78', 'SS-79'];
+  const recordError = record(2, scenario.feature + '::' + missingIds.join(','));
+  f.plan.groups = missingIds.map((id, index) => ({
+    ...f.group, groupId: 'group-' + (index + 1), scenarios: [{ ...scenario, id }],
+  }));
+  save(f.planFile, f.plan);
+  const reportError = f.usePlan(2, '--report');
+  for (const id of missingIds) {
+    assert.match(recordError, new RegExp(id));
+    assert.match(reportError, new RegExp(id));
   }
 });
 

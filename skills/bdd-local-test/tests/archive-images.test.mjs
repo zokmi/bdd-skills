@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
-import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import fs from 'node:fs';
+import fsPromises, { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -33,7 +34,8 @@ test('archive batches conversions, reuses validated images by content and format
     "  const type = input.toString().trim();",
     "  fs.appendFileSync(log, type + require('node:path').extname(source) + '\\n');",
     "  if (type === 'error' || source.endsWith('.jpg')) return console.log(JSON.stringify({error:'invalid image'}));",
-    "  fs.writeFileSync(destination, type === 'larger' ? Buffer.alloc(input.length + 1) : Buffer.from([1,2]));",
+    "  if (type === 'directory') fs.mkdirSync(destination);",
+    "  else fs.writeFileSync(destination, type === 'equal' ? input : type === 'larger' ? Buffer.alloc(input.length + 1) : Buffer.from([1,2]));",
     "  console.log(JSON.stringify({identical:type !== 'different'}));",
     "});",
   ].join('\n'));
@@ -45,28 +47,37 @@ test('archive batches conversions, reuses validated images by content and format
     assert.deepEqual(args, [helper, 'batch', '--check']);
     return nativeSpawn(process.execPath, [worker, log], opts);
   });
+  const readStream = t.mock.method(fs, 'createReadStream');
+  const stat = t.mock.method(fsPromises, 'lstat');
   syncBuiltinESMExports();
   try {
     const entries = [];
     const inputFiles = [
       ['alias.png', 'valid'], ['b.jpg', 'valid'], ['c.png', 'error'], ['d.png', 'larger'],
-      ['e.png', 'different'], ['other.png', 'valid'], ['taken.png', 'ignored'], ['taken.webp', 'existing'],
+      ['equal.png', 'equal'], ['e.png', 'different'], ['other.png', 'valid'], ['taken.png', 'ignored'], ['taken.webp', 'existing'],
     ];
     for (const [name, value] of inputFiles) {
       const source = path.join(dir, name);
       await writeFile(source, value);
       entries.push(await fileEntry('evidence/' + name, source, { note: name }));
     }
+    readStream.mock.resetCalls();
+    stat.mock.resetCalls();
     const ledger = parseMaskLedger('{}'), warnings = [];
     const { webp } = await optimizeImages(entries, ledger, 'auto', dir, warnings);
     assert.equal(spawn.mock.callCount(), 1);
     assert.equal(webp.encoder, 'pillow');
     assert.equal(webp.converted, 2);
     assert.deepEqual(webp.skipped.map(({ reason }) => reason),
-      ['encoder-failed', 'encoder-failed', 'not-smaller', 'not-identical', 'name-conflict']);
+      ['encoder-failed', 'encoder-failed', 'not-smaller', 'not-smaller', 'not-identical', 'name-conflict']);
     assert.deepEqual((await readFile(log, 'utf8')).trim().split('\n'), [
-      'start', 'valid.png', 'valid.jpg', 'error.png', 'larger.png', 'different.png',
+      'start', 'valid.png', 'valid.jpg', 'error.png', 'larger.png', 'equal.png', 'different.png',
     ]);
+    const webpPaths = spy => spy.mock.calls.map(call => call.arguments[0]).filter(file => file.endsWith('.webp'));
+    assert.deepEqual(webpPaths(readStream), [entries[0].path]);
+    const inspected = webpPaths(stat);
+    assert.equal(inspected.length, 3);
+    assert.equal(new Set(inspected).size, 3);
     const plan = deduplicate(entries);
     assert.equal(plan.aliases['evidence/other.webp'], 'evidence/alias.webp');
     const first = plan.files['evidence/alias.webp'];
@@ -76,9 +87,17 @@ test('archive batches conversions, reuses validated images by content and format
     assert.equal(first.originalName, 'evidence/alias.png');
     assert.equal(first.originalSha256, hashBytes(Buffer.from('valid')));
     for (const [name, value] of inputFiles) assert.equal(await readFile(path.join(dir, name), 'utf8'), value);
+    const invalidSource = path.join(dir, 'bad.png');
+    await writeFile(invalidSource, 'directory');
+    const invalid = await fileEntry('evidence/bad.png', invalidSource);
+    await assert.rejects(optimizeImages([invalid], ledger, 'auto', dir, []), /來源不是一般檔案/);
+    await writeFile(invalidSource, 'changed');
+    await assert.rejects(optimizeImages([invalid], ledger, 'auto', dir, []), /來源已變動/);
   } finally {
     spawn.mock.restore();
     probe.mock.restore();
+    readStream.mock.restore();
+    stat.mock.restore();
     syncBuiltinESMExports();
     if (previous === undefined) delete process.env.BDD_WEBP_ENCODER;
     else process.env.BDD_WEBP_ENCODER = previous;

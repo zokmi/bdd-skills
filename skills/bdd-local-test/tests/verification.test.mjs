@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
 import { changedPaths, readStatus } from '../scripts/lib/git-changes.mjs';
+import { qualityPlan } from '../scripts/lib/quality-plan.mjs';
 import { briefCheck, verificationCommand } from '../scripts/lib/verification.mjs';
 import { captureWorktreeSnapshot } from '../scripts/lib/worktree-snapshot.mjs';
 import { cli, fixture } from './verification-fixture.mjs';
@@ -201,16 +202,23 @@ test('recorded worktrees retain rollback, untracked and scenario deltas across s
   assert.equal(git('show', snapshot.tree + ':tracked-fixture.tmp'), 'working fixture');
   assert.deepEqual(execFileSync('git', ['cat-file', 'blob', snapshot.tree + ':src/retained.bin'], { cwd: repo }),
     Buffer.from([0, 1, 9, 255]));
-  for (const name of ['private.env', '.bdd/42-topic/evidence/private.txt', '.bdd/old-result', record, 'src/obsolete.js']) {
-    assert.equal(git('ls-tree', '-r', '--name-only', snapshot.tree, '--', name), '');
-  }
+  const excluded = ['private.env', '.bdd/42-topic/evidence/private.txt', '.bdd/old-result', record, 'src/obsolete.js'];
+  assert.equal(git('ls-tree', '-r', '--name-only', snapshot.tree, '--', ...excluded), '');
   assert.equal(git('rev-parse', 'HEAD'), head);
   assert.equal(stat(), staged);
   git('update-index', '--assume-unchanged', 'src/current.js');
   assert.match(command('verification', '--record', '--dir', 'src', '--base', head).stderr, /assume-unchanged/);
   git('update-index', '--no-assume-unchanged', 'src/current.js');
-  const args = ['quality-plan', '--issue', '42', '--previous-verification', record,
-    '--review-reason', 'batch change', '--impact-complete', '--static-passed'];
+  const review = ['--review-reason', 'batch change', '--impact-complete', '--static-passed'];
+  const args = ['quality-plan', '--issue', '42', '--previous-verification', record, ...review];
+  const printed = [];
+  t.mock.method(console, 'log', value => printed.push(value));
+  function previousPlan(planRepo = repo, issue = '42') {
+    assert.equal(qualityPlan(['--repo', planRepo, '--issue', issue,
+      '--previous-verification', path.join(repo, record), ...review]), 0);
+    assert.equal(printed.length, 1);
+    return JSON.parse(printed.pop());
+  }
   const headRef = snapshot.ref.replace(/\/tree$/, '/head');
   const trace = path.join(output, 'snapshot-refs.ndjson');
   const result = spawnSync(process.execPath, [cli, ...args], {
@@ -230,7 +238,7 @@ test('recorded worktrees retain rollback, untracked and scenario deltas across s
   fs.unlinkSync(path.join(repo, 'src/removed.js'));
   write(feature, original.replace('open', 'paid')); // restore OR-01, update OR-02
   git('gc', '--prune=now', '--quiet');
-  const noMappings = ok(...args);
+  const noMappings = previousPlan();
   assert.deepEqual(noMappings.paths, [feature, 'src/current.js', 'src/prior.js', 'src/removed.js']);
   assert.deepEqual([noMappings.base, noMappings.baseHead, noMappings.head], [snapshot.tree, head, head]);
   assert.equal(noMappings.bddStatus, 'BLOCKED');
@@ -242,27 +250,24 @@ test('recorded worktrees retain rollback, untracked and scenario deltas across s
   assert.equal(git('rev-parse', 'HEAD'), head);
 
   assert.match(command(...args, '--base', head).stderr, /--base/);
-  const wrongIssue = args.map(v => v === '42' ? '41' : v);
-  assert.match(command(...wrongIssue).stderr, /單號/);
+  assert.throws(() => previousPlan(repo, '41'), /單號/);
   const other = path.join(path.dirname(repo), 'other');
   git('clone', '-q', repo, other);
-  assert.notEqual(command(...args, '--repo', other).status, 0);
+  assert.throws(() => previousPlan(other), /所在 Git 儲存庫找不到上一輪登記的工作樹快照/);
   const rounds = fs.readFileSync(path.join(repo, record), 'utf8');
   fs.writeFileSync(path.join(repo, record), JSON.stringify({ rounds: [round, { head }] }));
-  assert.match(command(...args).stderr, /快照/);
+  assert.throws(() => previousPlan(), /快照/);
   fs.writeFileSync(path.join(repo, record), rounds);
   git('switch', '--detach', '-q', branchHead);
   git('reflog', 'expire', '--expire=now', '--all');
   git('gc', '--prune=now', '--quiet');
-  const next = ok(...args);
+  const next = previousPlan();
   assert.equal(next.baseHead, head);
   assert.equal(next.head, branchHead);
   assert.equal(ok('verification', '--record', '--dir', 'src', '--base', next.baseHead).base, head);
   fs.writeFileSync(path.join(repo, record), rounds);
   function assertInvalidRefs() {
-    const result = command(...args);
-    assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /所在 Git 儲存庫找不到上一輪登記的工作樹快照/);
+    assert.throws(() => previousPlan(), /所在 Git 儲存庫找不到上一輪登記的工作樹快照/);
   }
   git('update-ref', headRef, branchHead);
   assertInvalidRefs();

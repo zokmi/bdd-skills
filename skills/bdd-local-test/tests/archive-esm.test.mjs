@@ -544,13 +544,13 @@ test('archive batches Git lookups and restores exact bytes and roles for paths s
     const feature = '.bdd/modules/reports/' + name + '.feature';
     const bytes = i < 2 ? large : Buffer.alloc(0);
     await writeFile(path.join(f.repo, feature), bytes);
-    git(f.repo, 'add', '--', feature);
     scenarios.push({ path: feature, role: i % 2 ? 'regression' : 'changed' });
     contents.set(feature, bytes);
   }
+  git(f.repo, 'add', '--', ...scenarios.map(s => s.path));
   git(f.repo, '-c', 'user.name=bdd-test', '-c', 'user.email=test@example.test', 'commit', '-qm', 'shared blobs');
-  const head = git(f.repo, 'rev-parse', 'HEAD');
-  for (const scenario of scenarios) scenario.blob = git(f.repo, 'rev-parse', head + ':' + scenario.path);
+  const [head, ...blobs] = git(f.repo, 'rev-parse', 'HEAD', ...scenarios.map(s => 'HEAD:' + s.path)).split(/\r?\n/);
+  scenarios.forEach((scenario, i) => { scenario.blob = blobs[i]; });
   const verification = path.join(f.dir, 'verification.json');
   const save = () => writeFile(verification, JSON.stringify({ rounds: [{ head, scenarios }] }));
   await save();

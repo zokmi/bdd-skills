@@ -6,7 +6,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { findImpact, moduleIndex, nextId } from '../scripts/lib/module-index.mjs';
+import { findImpact, moduleIndex, nextId, parseFeature } from '../scripts/lib/module-index.mjs';
 import { modulesCommand } from '../scripts/lib/module-query.mjs';
 import { lint } from '../scripts/lib/module-lint.mjs';
 import { buildQualityPlan, qualityPlan } from '../scripts/lib/quality-plan.mjs';
@@ -422,6 +422,35 @@ test('module lint checks localized scenarios and reports both locations of a dup
   assert.ok(parsed.unindexedScenarios.some(row => row.line === 11 && row.unattached));
 });
 
+test('Feature steps bypass heading matching and pending tags keep their original scope', t => {
+  const step = 'Given the order is open';
+  const bytes = Buffer.from([
+    '@OR-01 @API', '# a comment', '', '場景：訂單', step, '| order |',
+    '@OR-02', 'When the order changes', 'Scénario: après modification',
+    '"""text', '@OR-90', 'Scenario: literal', '"""',
+    '@OR-03 @UI', 'Example: reviewed', '@OR-04',
+  ].join('\r\n'));
+  let stepHeadingMatches = 0;
+  const exec = RegExp.prototype.exec;
+  t.mock.method(RegExp.prototype, 'exec', function (value) {
+    if (value === step && this.ignoreCase) stepHeadingMatches++;
+    return exec.call(this, value);
+  });
+  const parsed = parseFeature(bytes, 'order.feature', true);
+  assert.deepEqual(parsed.scenarios, [
+    { line: 4, title: '訂單', tags: ['@OR-01', '@API'], ids: ['OR-01'], methods: ['API'] },
+    { line: 15, title: 'reviewed', tags: ['@OR-03', '@UI'], ids: ['OR-03'], methods: ['UI'] },
+  ]);
+  assert.deepEqual(parsed.unindexedScenarios, [
+    { line: 8, ids: ['OR-02'], unattached: true },
+    { line: 9, title: 'après modification', tags: [], ids: [], methods: [] },
+    { line: 16, ids: ['OR-04'], unattached: true },
+  ]);
+  assert.equal(parsed.requiresFullFeature, true);
+  assert.equal(parsed.sha256, createHash('sha256').update(bytes).digest('hex').toUpperCase());
+  assert.equal(stepHeadingMatches, 0);
+});
+
 test('compact module lint round-trips ordered diagnostics and preserves exit status', t => {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-compact-lint-'));
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
@@ -597,6 +626,15 @@ test('compact quality plans round-trip and previews keep the full plan and block
   assert.deepEqual(receipt.features, [feature]);
   assert.deepEqual(receipt.requiresFullFeature, [feature]);
   assert.equal(receipt.counts.indexedScenarios, 1);
+  assert.equal(Object.hasOwn(receipt.counts, 'requiresFullFeature'), false);
+  const briefFile = path.join(repo, 'plans', 'brief.json');
+  const brief = plan('--preview-output', briefFile, '--brief');
+  const { features, requiresFullFeature, ...header } = receipt;
+  assert.deepEqual(brief, {
+    ...header, previewPath: fs.realpathSync.native(briefFile),
+    counts: { ...header.counts, requiresFullFeature: requiresFullFeature.length },
+  });
+  assert.deepEqual(fs.readFileSync(briefFile), bytes);
   assert.match(run('--preview-output', output).stderr, /EEXIST/);
   assert.deepEqual(fs.readFileSync(output), bytes);
   assert.match(run('--preview-output', 'visible.json').stderr, /Git 忽略/);
@@ -612,6 +650,9 @@ test('compact quality plans round-trip and previews keep the full plan and block
   const readArgs = ['--read-preview', output];
   const verifiedArgs = [...readArgs, '--sha256', receipt.sha256];
   const readCli = args => spawnSync(process.execPath, [cli, 'quality-plan', ...args], { cwd: os.tmpdir(), encoding: 'utf8' });
+  const lists = readCli(['--read-preview', brief.previewPath, '--sha256', brief.sha256, '--section', 'features']);
+  assert.equal(lists.status, 0, lists.stderr);
+  assert.deepEqual(JSON.parse(lists.stdout), { features, requiresFullFeature });
   const selected = readCli([...verifiedArgs, '--feature', feature]);
   assert.equal(selected.status, 0, selected.stderr);
   assert.deepEqual(JSON.parse(selected.stdout), full.selected[0]);
@@ -633,6 +674,7 @@ test('compact quality plans round-trip and previews keep the full plan and block
   }
   for (const [flags, message] of [
     [['--sha256', '0'.repeat(64), '--section', 'engineering'], /SHA-256/],
+    [['--sha256', '0'.repeat(64), '--section', 'features'], /SHA-256/],
     [['--sha256', receipt.sha256, '--repo', '.'], /單獨使用/],
     [['--sha256', receipt.sha256, '--feature', 'other.feature', '--feature', feature], /未選入/],
   ]) {
@@ -640,6 +682,9 @@ test('compact quality plans round-trip and previews keep the full plan and block
   }
   for (const flags of [['--compact', '--preview-output', output], ['--compact', '--run-id', 'r'], ['--preview-output', output, '--output', output]]) {
     assert.throws(() => qualityPlan([...planArgs, ...flags]), /須分開使用/);
+  }
+  for (const flags of [[], ['--compact'], ['--output', output], ['--run-id', 'r']]) {
+    assert.throws(() => qualityPlan([...planArgs, '--brief', ...flags]), /--brief.*--preview-output/);
   }
   assert.deepEqual(printed, []);
   assert.equal(fs.existsSync(trace), false);
@@ -657,7 +702,7 @@ test('stored preview reads requested Features in order once and returns engineer
   const diagnostics = { bddStatus: 'BLOCKED', staticPassed: false, blockers: ['review pending'],
     lint: [{ rule: 'missing-method-tag' }], unmatched: ['other.js'] };
   const engineeringChecks = [{ id: 'ENG-01', path: 'config.json', action: 'parse', expected: 'valid JSON', evidence: 'parse.log' }];
-  const bytes = JSON.stringify({ selected: [orders, returns], engineeringChecks, ...diagnostics });
+  const bytes = JSON.stringify({ selected: [returns, orders, returns], engineeringChecks, ...diagnostics });
   fs.writeFileSync(file, bytes);
   const args = ['--read-preview', file, '--sha256', createHash('sha256').update(bytes).digest('hex')];
   const readFile = fs.readFileSync;
@@ -677,6 +722,10 @@ test('stored preview reads requested Features in order once and returns engineer
   assert.equal(reads, 2);
   qualityPlan([...args, '--section', 'engineering']);
   assert.deepEqual(output.pop(), { ...diagnostics, engineeringChecks });
+  qualityPlan([...args, '--section', 'features']);
+  assert.deepEqual(output.pop(), {
+    features: [returns.feature, orders.feature, returns.feature], requiresFullFeature: [returns.feature, returns.feature],
+  });
   assert.throws(() => qualityPlan(['--read-preview', file, '--sha256', '0'.repeat(64),
     '--compact', '--feature', orders.feature, '--feature', 'missing.feature']), /SHA-256/);
   assert.throws(() => qualityPlan([...args, '--compact', '--feature', orders.feature, '--feature', 'missing.feature']), /未選入/);
@@ -684,10 +733,23 @@ test('stored preview reads requested Features in order once and returns engineer
     [...args, '--compact'],
     [...args, '--section', 'engineering', '--compact'],
     [...args, '--section', 'engineering', '--feature', orders.feature],
+    [...args, '--section', 'features', '--compact'],
+    [...args, '--section', 'features', '--feature', orders.feature],
+    [...args, '--section', 'features', '--brief'],
     [...args, '--section', 'unknown'],
     [...args, '--feature', ' ', '--feature', orders.feature],
     ['--section', 'engineering'],
   ]) assert.throws(() => qualityPlan(flags));
+  const empty = JSON.stringify({ ...diagnostics, selected: [] });
+  fs.writeFileSync(file, empty);
+  qualityPlan(['--read-preview', file, '--sha256', createHash('sha256').update(empty).digest('hex'), '--section', 'features']);
+  assert.deepEqual(output.pop(), { features: [], requiresFullFeature: [] });
+  for (const row of [null, { feature: ' ' }, { feature: orders.feature, requiresFullFeature: 'false' }]) {
+    const malformed = JSON.stringify({ ...diagnostics, selected: [row] });
+    fs.writeFileSync(file, malformed);
+    assert.throws(() => qualityPlan(['--read-preview', file, '--sha256',
+      createHash('sha256').update(malformed).digest('hex'), '--section', 'features']), /無效的選測預覽檔/);
+  }
   assert.deepEqual(output, []);
 });
 
@@ -701,11 +763,15 @@ test('reviewed file-to-scenario mappings narrow only fully covered modules', t =
     fs.writeFileSync(target, content);
   };
   const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
-  const args = ['quality-plan', '--repo', repo, '--base', 'HEAD', '--review-risk', 'MEDIUM',
+  const args = ['--repo', repo, '--base', 'HEAD', '--review-risk', 'MEDIUM',
     '--review-reason', 'reviewed endpoint handlers and callers', '--static-passed', '--impact-complete'];
   const mapping = ['--impact-scenario', 'src/shared.js=OR-01', '--impact-scenario', 'src/orders.js=OR-01'];
+  const printed = [];
+  t.mock.method(console, 'log', value => printed.push(value));
   function plan(...options) {
-    return JSON.parse(execFileSync(process.execPath, [cli, ...args, ...options], { encoding: 'utf8' }));
+    assert.equal(qualityPlan([...args, ...options]), 0);
+    assert.equal(printed.length, 1);
+    return JSON.parse(printed.pop());
   }
   const ids = (plan, name) => plan.selected.filter(f => f.module === name).flatMap(f => f.scenarios.flatMap(s => s.ids));
   git('init', '-q');
@@ -721,7 +787,7 @@ test('reviewed file-to-scenario mappings narrow only fully covered modules', t =
   write('src/shared.js', 'changed shared handler');
   write('src/orders.js', 'changed order handler');
   const all = ['OR-01', 'OR-02', 'OR-03', 'OR-04', 'OR-05'];
-  const mapped = plan(...mapping);
+  const mapped = JSON.parse(execFileSync(process.execPath, [cli, 'quality-plan', ...args, ...mapping], { encoding: 'utf8' }));
   assert.equal(mapped.level, 'TARGETED');
   assert.deepEqual(plan(...mapping, '--compact').selected.map(f => f.reason), mapped.selected.map(f => f.reason));
   assert.deepEqual(ids(mapped, 'api/orders'), ['OR-01', 'OR-02', 'OR-03']);
@@ -759,7 +825,7 @@ test('reviewed file-to-scenario mappings narrow only fully covered modules', t =
   git('restore', '--', feature);
   write('unknown.js', 'changed external dependency');
   assert.equal(plan(...mapping, ...wholeIssue).level, 'FULL');
-  const invalid = spawnSync(process.execPath, [cli, ...args, '--impact-scenario', 'src/orders.js=IN-01'], { encoding: 'utf8' });
+  const invalid = spawnSync(process.execPath, [cli, 'quality-plan', ...args, '--impact-scenario', 'src/orders.js=IN-01'], { encoding: 'utf8' });
   assert.notEqual(invalid.status, 0);
   assert.match(invalid.stderr, /IN-01/);
 
@@ -944,6 +1010,43 @@ test('module impact skips the index when the resolved paths contain only BDD art
     assert.equal(run(...args, '--brief'), 0);
     assert.deepEqual(result, { repo, modules: [{ name: 'orders', fileCount: 2 }, { name: 'shared', fileCount: 1 }],
       unmatched: ['notes.md', 'unknown.js'] });
+  }
+});
+
+test('grouped unmatched module paths round-trip base and explicit path queries in order', t => {
+  const repo = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-group-unmatched-')));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  execFileSync('git', ['-C', repo, 'init', '-q']);
+  execFileSync('git', ['-C', repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'baseline']);
+  const mod = path.join(repo, '.bdd/modules/orders');
+  fs.mkdirSync(mod, { recursive: true });
+  fs.writeFileSync(path.join(mod, 'MODULE.md'), '---\nprefix: OR\npaths:\n  - src/**\n---');
+  let output;
+  t.mock.method(console, 'log', value => { output = JSON.parse(value); });
+  const query = (...args) => {
+    assert.equal(modulesCommand(['--repo', repo, ...args]), 0);
+    return output;
+  };
+  assert.deepEqual(query('--base', 'HEAD', '--group-unmatched'), { repo, modules: [], unmatchedCount: 0, unmatchedGroups: [] });
+  assert.throws(() => query('--lint', '--group-unmatched'), /--group-unmatched.*--base.*--path/);
+  const directory = 'reports/歷史資料/十二月/';
+  const files = ['a.txt', 'z.txt', 'archive/同名.txt', directory + '同名.txt', 'src/match.js',
+    ...Array.from({ length: 32 }, (_, i) => directory + i + '.txt')];
+  for (const file of files) {
+    fs.mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
+    fs.writeFileSync(path.join(repo, file), '');
+  }
+  for (const options of [['--base', 'HEAD', '--brief'], files.flatMap(file => ['--path', file])]) {
+    const flat = query(...options);
+    const grouped = query(...options, '--group-unmatched');
+    assert.deepEqual(grouped.modules, flat.modules);
+    assert.equal(grouped.unmatched, undefined);
+    assert.equal(grouped.unmatchedCount, files.length - 1);
+    assert.deepEqual(grouped.unmatchedGroups.map(group => group.directory), ['', 'archive/', directory, '']);
+    assert.deepEqual(grouped.unmatchedGroups.flatMap(({ directory, files }) =>
+      files.map(file => directory + file)), flat.unmatched);
+    assert.ok(Buffer.byteLength(JSON.stringify(grouped)) < Buffer.byteLength(JSON.stringify(flat)));
   }
 });
 

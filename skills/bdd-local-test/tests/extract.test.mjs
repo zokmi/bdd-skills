@@ -135,6 +135,32 @@ test('an alias that disappears during publication is restored from the verified 
   assert.deepEqual(fs.readFileSync(alias), data);
 });
 
+test('a fresh destination skips the payload prescan and preserves a concurrently created file', async t => {
+  const opts = fixture(t);
+  await writeZip(opts.archive, archiveEntries());
+  const folder = path.join(opts.to, 'topic');
+  const source = path.join(folder, 'source.txt');
+  const mkdir = fs.mkdirSync, lstat = fs.lstatSync;
+  let destinationCreated = false, earlySourceChecks = 0;
+  t.mock.method(fs, 'lstatSync', (file, ...args) => {
+    if (file === source && !destinationCreated) earlySourceChecks++;
+    return lstat(file, ...args);
+  });
+  t.mock.method(fs, 'mkdirSync', (dir, ...args) => {
+    if (dir === opts.to && !destinationCreated) {
+      mkdir(folder, { recursive: true });
+      fs.writeFileSync(source, 'concurrent edit');
+      destinationCreated = true;
+    }
+    return mkdir(dir, ...args);
+  });
+  await assert.rejects(expandArchive(opts), /不覆蓋/);
+  assert.equal(earlySourceChecks, 0);
+  assert.equal(fs.readFileSync(source, 'utf8'), 'concurrent edit');
+  assert.deepEqual(fs.readdirSync(opts.to), ['topic']);
+  assert.deepEqual(fs.readdirSync(folder), ['source.txt']);
+});
+
 test('checks the shared parent once between publishing a source and its alias', async t => {
   const opts = fixture(t);
   await writeZip(opts.archive, archiveEntries());

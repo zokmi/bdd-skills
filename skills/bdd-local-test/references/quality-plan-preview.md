@@ -2,10 +2,12 @@
 
 - **需要閱讀全部明細**時，在原有 `quality-plan` 命令加 `--compact`。省略的 Feature `reason` 沿用計畫的 `reason`。有 `tags` 的情境依原順序取符合 `^@[A-Z]{2,3}-\d{2,}$` 的標籤為 `ids`、取 `@UI`、`@API`、`@DB` 為 `methods`，兩者去掉開頭的 `@` 並保留重複項。未附在情境上的編號及需核對全文的標記都保留。現有完整 JSON 呼叫方式仍適用。
 - **只需分工或抽查**時，加 `--preview-output "<新檔路徑>"`，放在已存在的 Git 忽略目錄或工作區外。工具寫入完整原始計畫並回傳 `previewPath`、檔案 SHA-256、HEAD、閘門、狀態、計數及 Feature 路徑。先看 `bddStatus` 和 `staticPassed`，檢查 lint、未映射路徑及阻塞數量。即使 exit 0 且有選入情境，仍可能是 `BLOCKED`。`indexedScenarios` 只計已列出的情境，`requiresFullFeature` 中每個檔案都須讀取全文。
+- **只需狀態與數量**時，用 `--preview-output "<新檔路徑>" --brief`。回執省略兩份路徑清單，以 `counts.features` 表示選入檔數，`counts.requiresFullFeature` 表示需讀全文的檔數。其餘回執欄位及完整預覽檔與一般預覽相同。
 
 用回執的路徑與雜湊執行 `--read-preview <previewPath> --sha256 <sha256>`。預設回傳 `bddStatus`、`staticPassed`、`lint`、`unmatched`、`blockers` 五個診斷欄位。要查看明細時可選用以下其中一種查詢。
 
-- `--feature <路徑>` 使用回執 `features` 內的完整路徑。指定一次回傳該 Feature 物件，指定多次則按要求順序回傳陣列，重複路徑會保留。任一路徑未選入時整批失敗。加 `--compact` 可省略能由標籤還原的 `ids`、`methods`，保留每個 Feature 的選取理由與未掛接編號。舊列的標籤與欄位不一致時，保留原列。
+- `--section features` 按計畫順序回傳 `features` 和 `requiresFullFeature` 兩份路徑清單。精簡回執的 `counts.requiresFullFeature` 大於零時，審核者依此清單逐檔讀取全文。
+- `--feature <路徑>` 使用 `features` 內的完整路徑。指定一次回傳該 Feature 物件，指定多次則按要求順序回傳陣列，重複路徑會保留。任一路徑未選入時整批失敗。加 `--compact` 可省略能由標籤還原的 `ids`、`methods`，保留每個 Feature 的選取理由與未掛接編號。舊列的標籤與欄位不一致時，保留原列。
 - `--section engineering` 回傳上述診斷與原計畫的 `engineeringChecks`，包含每項的 `id`、`path`、`action`、`expected`、`evidence`。沒有工程檢查時該欄為 `[]`。
 
 ```sh

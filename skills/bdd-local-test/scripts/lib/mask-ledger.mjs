@@ -27,11 +27,14 @@ export function sha256File(file) {
   }
 }
 
-export function readMaskLedger(dir) {
-  const file = path.join(dir, 'masking.json');
+function existingMaskLedger(file) {
   const stat = fs.lstatSync(file, { throwIfNoEntry: false });
   if (stat && !stat.isFile()) throw new Error('Invalid masking ledger file: ' + file);
-  return parseMaskLedger(stat ? fs.readFileSync(file, 'utf8') : '{}');
+  return stat ? parseMaskLedger(fs.readFileSync(file, 'utf8')) : null;
+}
+
+export function readMaskLedger(dir) {
+  return existingMaskLedger(path.join(dir, 'masking.json')) ?? parseMaskLedger('{}');
 }
 
 export function parseMaskLedger(text) {
@@ -71,7 +74,7 @@ export function deleteMaskRecord(ledger, relative) {
 }
 
 // The lock doubles as the staged ledger. Readers can always open the last complete version.
-export async function updateMaskLedger(dir, edit) {
+export async function updateMaskLedger(dir, edit, hasChanges = () => true) {
   const file = path.join(dir, 'masking.json');
   const lock = file + '.lock';
   const deadline = Date.now() + 10000;
@@ -86,8 +89,10 @@ export async function updateMaskLedger(dir, edit) {
   }
   let published = false;
   try {
-    const ledger = readMaskLedger(dir);
+    const existing = existingMaskLedger(file);
+    const ledger = existing ?? parseMaskLedger('{}');
     const result = await edit(ledger);
+    if (existing && !hasChanges(result)) return result;
     ledger.files = Object.fromEntries(Object.entries(ledger.files).sort(([a], [b]) => a.localeCompare(b)));
     fs.writeFileSync(fd, JSON.stringify(ledger, null, 2) + '\n');
     fs.fsyncSync(fd);

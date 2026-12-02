@@ -65,9 +65,8 @@ async function convertImage(entry, batch, staging, cacheKey) {
     const result = await batch.convert(input, output);
     if (result.identical === false) return { reason: 'not-identical' };
     if (result.identical !== true) return { reason: 'encoder-failed' };
-    const image = await fileEntry('', output);
-    if (image.size >= entry.size) return { reason: 'not-smaller' };
-    return { image };
+    const image = await fileEntry('', output, {}, entry.size);
+    return image ? { image } : { reason: 'not-smaller' };
   } finally {
     await unlink(input);
   }

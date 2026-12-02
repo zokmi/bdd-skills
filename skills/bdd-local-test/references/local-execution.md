@@ -35,11 +35,9 @@
 
 依核准清單查出所需服務的原始 URL、設定來源、啟動命令及適用的 proxy／SSR 上游。worktree 自動隔離，多專案主 checkout 加 `--isolate`。各組共用本輪服務管理者交付的 IP 與有效埠。整輪只需 API 時，管理者可用 `node bdd.mjs loopback-slot --ports <API 原埠>` 取得對應。純 API 組直接核對服務版本、真實身分及資料範圍；瀏覽器及路由探測僅在操作或必要前置需要 UI 時準備。
 
-`@UI` 的前置套件為 Node.js 20 以上與 Microsoft 的 `@playwright/cli`。以 `npm install -g @playwright/cli@0.1.25` 安裝，再用 `playwright-cli --help` 確認命令可用。若 `open` 回報缺少瀏覽器，依錯誤訊息以 `playwright-cli install-browser <瀏覽器>` 安裝本輪設定使用的瀏覽器，再重試。[官方安裝與命令說明](https://github.com/microsoft/playwright-cli)
+操作或必要前置涉及 UI 時，依[Playwright 工作階段](worktree-playwright.md)準備工具。一般主 checkout 使用專案的 localhost 設定，隔離工作區使用本輪具名 session。
 
-**本輪需要 UI 時**，依 [worktree 隔離](worktree-loopback.md) 執行 `prepare-worktree-cli`，用 `--manifest <本輪 prepared.json> --brief` 保存完整設定，依回執的 `portMappings` 與 `effectivePorts` 啟動服務。一般單專案主 checkout 沿用專案的 localhost 流程。在本輪暫存目錄建立 CLI 設定 JSON，將 `outputDir` 設為該組暫存目錄的絕對路徑，從受測 checkout 執行 `playwright-cli -s=<名稱> open --config="<設定檔>"`。CLI 會自動保存可能含帳號或畫面內容的 snapshot 與日誌；各組使用 `.bdd/.playwright-cli/<本輪-組別>/` 或私有暫存目錄，與報告、`evidence/` 和封存來源分開。僅保留核准的遮罩證據，測試收尾時清理本輪 CLI 暫存檔。
-
-- 依本輪有效埠啟動服務。需要前端時設定 API／proxy／SSR。隔離工作區的 UI 組使用[專用 CLI 工作階段](worktree-loopback.md#啟動專用-cli-工作階段)，在路由探測通過後以同一個具名 session 導覽應用頁面。
+- 依本輪有效埠啟動服務。需要前端時設定 API／proxy／SSR。隔離工作區的 UI 組在[路由探測](worktree-playwright.md#啟動專用-cli-工作階段)通過後，以同一 session 導覽。
 - Node 專案若在 `npm run build` 時報埠號占用，檢查 `package.json` 的 `prebuild`、`build`、`postbuild` 及它們啟動的子程序。純建置可並行。啟動 dev server、preview 或 SSR 的命令須使用本輪有效埠；若流程可拆開，先完成 build，再以有效埠啟動提供建置產物的服務。建置時若會連到 API 或把 API URL 寫入產物，也要在建置程序中套用本輪 API 目標。
 - 核對受測服務的實際監聽位址、程序歸屬、版本及 HTTP 回應。UI 有呼叫 API 時也須確認請求進入本輪版本。若需要另起服務，從包含本輪待測異動的工作區建置，避免測到舊版本。缺少上述證據時，相關情境列為阻塞。
 - 報告記錄原 URL、原埠與有效埠、占用判定、實際 UI／API 網址及版本證據。清理時使用同一輪記錄的有效埠。

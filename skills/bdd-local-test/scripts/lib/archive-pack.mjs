@@ -16,9 +16,10 @@ export function hashBytes(data) {
   return createHash('sha256').update(data).digest('hex').toUpperCase();
 }
 
-export async function fileEntry(name, filePath, extra = {}) {
+export async function fileEntry(name, filePath, extra = {}, smallerThan = Infinity) {
   const stat = await lstat(filePath);
   if (!stat.isFile()) throw new Error(`來源不是一般檔案：${filePath}`);
+  if (stat.size >= smallerThan) return null;
   return { name, path: filePath, size: stat.size, mtime: stat.mtime,
     sha256: await hashStream(createReadStream(filePath, sequentialReadOptions(stat.size))), extra };
 }

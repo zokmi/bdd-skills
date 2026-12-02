@@ -152,7 +152,7 @@ export async function maskCommand(args) {
         setMaskRecord(ledger, file, { method, sha256: sha256File(evidenceFile(dir, file)), note: opts.note, at });
       }
       return { dir, method, marked };
-    });
+    }, result => !opts.apply || result.applied.length > 0);
   }
   console.log(JSON.stringify(result));
   return 0;

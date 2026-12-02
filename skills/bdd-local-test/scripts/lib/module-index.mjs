@@ -62,6 +62,7 @@ export function parseFeature(bytes, feature, hashFeatures = false) {
       lastTagLine = i + 1;
       continue;
     }
+    if (!tags.length && !line.includes(':') && !line.includes('：')) continue;
     const indexedTitle = line.match(/^(?:場景大綱|場景|劇本大綱|劇本|Scenario Outline|Scenario Template|Scenario|Example)\s*[:：]\s*(.*)$/i);
     const title = indexedTitle ?? line.match(/^(?:Démonstration|Scénario|Plan du scénario|Exemple|情境(?:大綱)?|场景(?:大纲)?|剧本(?:大纲)?)\s*[:：]\s*(\S.*)$/iu);
     const ids = scenarioIds(tags);

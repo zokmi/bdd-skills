@@ -190,7 +190,7 @@ export async function expandArchive({
   }
   const archivePath = path.resolve(archive);
   const destination = path.resolve(to);
-  inspect(destination, true);
+  const destinationExists = Boolean(inspect(destination, true));
   const zip = await openZip(archivePath, { maxEntries });
   let staging;
   const createdDirs = [];
@@ -201,8 +201,10 @@ export async function expandArchive({
       evidenceZip, maxEntries, maxOutputBytes,
     });
     const needed = new Set();
-    for (const item of files.values()) {
-      if (!inspect(item.file, false)) needed.add(item.original ?? item);
+    if (destinationExists) {
+      for (const item of files.values()) {
+        if (!inspect(item.file, false)) needed.add(item.original ?? item);
+      }
     }
     ensureDirectory(destination, createdDirs);
     let index = 0, written = 0, restoredAliases = 0, skippedIdentical = 0;
@@ -228,7 +230,7 @@ export async function expandArchive({
     }
     for (const item of files.values()) {
       if (item.original) item.hash = item.original.hash;
-      else if (needed.has(item)) {
+      else if (!destinationExists || needed.has(item)) {
         item.staged = stagedPath();
         item.hash = await stageEntry(item.entry, item.staged);
       } else {

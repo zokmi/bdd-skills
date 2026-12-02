@@ -61,6 +61,60 @@ test('an exemption requires a reason and applying a mask requires configured rec
   assert.equal(fs.readFileSync(file, 'utf8'), 'original');
 });
 
+for (const matches of [true, false]) {
+  test(`apply with ${matches ? 'already masked images' : 'no matching images'} leaves an existing ledger untouched`, async t => {
+    const { dir, images, ledger } = fixture(t);
+    const names = ['a.png', 'b.png'];
+    const files = {};
+    for (const name of names) {
+      const file = path.join(images, name);
+      fs.writeFileSync(file, name);
+      files['evidence/' + name] = { sha256: sha256File(file).toLowerCase(), method: 'css' };
+    }
+    const saved = '\uFEFF' + JSON.stringify({ schema: 1, files });
+    fs.writeFileSync(ledger, saved);
+    fs.writeFileSync(path.join(path.dirname(dir), 'config.json'), JSON.stringify({
+      mask: { rects: [{ glob: matches ? '*.png' : '*.gif', rect: [0, 0, 1, 1] }] },
+    }));
+    const lock = ledger + '.lock';
+    const reads = [];
+    const open = fs.openSync;
+    t.mock.method(fs, 'openSync', (file, flags, ...args) => {
+      if (flags === 'r' && path.dirname(file) === images) {
+        assert.ok(fs.existsSync(lock));
+        reads.push(path.basename(file));
+      }
+      return open(file, flags, ...args);
+    });
+    const write = t.mock.method(fs, 'writeFileSync');
+    const sync = t.mock.method(fs, 'fsyncSync');
+    const rename = t.mock.method(fs, 'renameSync');
+    const unlink = t.mock.method(fs, 'unlinkSync');
+    const compare = t.mock.method(String.prototype, 'localeCompare');
+    let result;
+    t.mock.method(console, 'log', value => { result = JSON.parse(value); });
+    await maskCommand(['--dir', dir, '--apply']);
+    assert.deepEqual(result, { dir, applied: [], skippedAlreadyMasked: matches ? Object.keys(files) : [] });
+    assert.deepEqual(reads, matches ? names : []);
+    assert.equal(compare.mock.callCount(), 0);
+    assert.deepEqual([write.mock.callCount(), sync.mock.callCount(), rename.mock.callCount()], [0, 0, 0]);
+    assert.ok(unlink.mock.calls.some(call => call.arguments[0] === lock));
+    assert.equal(fs.existsSync(lock), false);
+    assert.equal(fs.readFileSync(ledger, 'utf8'), saved);
+  });
+}
+
+test('apply with no matching images still creates the first ledger', async t => {
+  const { dir, images, ledger, run } = fixture(t);
+  fs.writeFileSync(path.join(images, 'unmatched.gif'), 'unmatched');
+  fs.writeFileSync(path.join(path.dirname(dir), 'config.json'), JSON.stringify({
+    mask: { rects: [{ glob: '*.png', rect: [0, 0, 1, 1] }] },
+  }));
+  assert.deepEqual(await run('--apply'), { dir, applied: [], skippedAlreadyMasked: [] });
+  assert.deepEqual(JSON.parse(fs.readFileSync(ledger)), { files: {} });
+  assert.equal(fs.existsSync(ledger + '.lock'), false);
+});
+
 test('brief masking status lists only changed and unregistered images with their original spelling', async t => {
   const { dir, ledger, run } = fixture(t);
   const first = 'evidence/舊圖.PNG';
@@ -176,5 +230,8 @@ test('rectangle masking clips to image bounds and refuses to certify invisible o
   await assert.rejects(run('--apply', '--force'), /opaque/);
   assert.deepEqual(fs.readFileSync(file), pixels);
   assert.deepEqual(fs.readFileSync(ledger), previous);
+  saveRule({});
+  assert.deepEqual((await run('--apply', '--force', '--note', 'refresh')).applied, ['evidence/截圖.bmp']);
+  assert.equal(JSON.parse(fs.readFileSync(ledger)).files['evidence/截圖.bmp'].note, 'refresh');
   assert.deepEqual(fs.readdirSync(dir).sort(), ['evidence', 'masking.json']);
 });

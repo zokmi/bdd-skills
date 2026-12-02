@@ -24,7 +24,7 @@
 
 ## 截圖時遮罩
 
-建立本輪 `evidence/`，從受測 worktree 使用實際操作畫面的具名 Playwright CLI session。隔離測試先完成[路由探測](worktree-loopback.md#啟動專用-cli-工作階段)。
+建立本輪 `evidence/`，從受測 worktree 使用實際操作畫面的具名 Playwright CLI session。隔離測試先完成[路由探測](worktree-playwright.md#啟動專用-cli-工作階段)。
 
 ```sh
 node "<skill 目錄>/scripts/bdd.mjs" cli-screenshot --session "<本輪 session 名稱>" --filename ".bdd/123-結帳/evidence/R2_IC-05_結帳結果.png" --target "#checkout-result"

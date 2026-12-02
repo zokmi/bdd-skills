@@ -204,13 +204,7 @@ async function record(file, opts) {
   if (sources.length) round.engineeringSources = sources;
   if (revision) round.revision = revision;
   if (head === currentHead) {
-    round.worktreeSnapshot = captureWorktreeSnapshot(root, head, file, opts.issue, checkout);
-    if (revision) {
-      const actual = captureApprovedRevision(root);
-      if (actual.head !== revision.head || actual.dirtySha256 !== revision.dirtySha256) {
-        throw new Error('受測版本在工作樹快照擷取期間變更，請重試');
-      }
-    }
+    round.worktreeSnapshot = captureWorktreeSnapshot(root, head, file, opts.issue, checkout, revision);
   }
   const roundIndex = await appendRound(file, round, root);
   if (!opts.brief) return round;

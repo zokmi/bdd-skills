@@ -47,7 +47,21 @@ function compactPlan(plan) {
   return { ...plan, selected: plan.selected.map(f => compactFeature(f, compactRow, plan.reason)) };
 }
 
-function preview(plan, output) {
+function previewFeaturePaths(selected) {
+  const features = [];
+  const requiresFullFeature = [];
+  for (const row of selected) {
+    if (typeof row?.feature !== 'string' || !row.feature.trim() ||
+        (row.requiresFullFeature !== undefined && typeof row.requiresFullFeature !== 'boolean')) {
+      throw new Error('無效的選測預覽檔：Feature 路徑或 requiresFullFeature 標記無效');
+    }
+    features.push(row.feature);
+    if (row.requiresFullFeature) requiresFullFeature.push(row.feature);
+  }
+  return { features, requiresFullFeature };
+}
+
+function preview(plan, output, brief) {
   const sha256 = savePlan(output, plan);
   const { head, level, bddStatus, reason, staticPassed, selected } = plan;
   return {
@@ -57,9 +71,9 @@ function preview(plan, output) {
       indexedScenarios: selected.reduce((sum, feature) => sum + feature.scenarios.length, 0),
       engineeringChecks: plan.engineeringChecks?.length ?? 0, lint: plan.lint.length,
       blockers: plan.blockers?.length ?? 0, unmatched: plan.unmatched.length,
+      ...(brief && { requiresFullFeature: selected.reduce((sum, f) => sum + (f.requiresFullFeature ? 1 : 0), 0) }),
     },
-    features: selected.map(f => f.feature),
-    requiresFullFeature: selected.filter(f => f.requiresFullFeature).map(f => f.feature),
+    ...(!brief && previewFeaturePaths(selected)),
   };
 }
 
@@ -79,9 +93,10 @@ function readPreview(v) {
   const allowed = ['read-preview', 'sha256', 'feature', 'section', 'compact'];
   if (v.compact && !v.feature) throw new Error('--read-preview 的 --compact 須搭配 --feature');
   if (!v['read-preview']?.trim() || !/^[a-f\d]{64}$/i.test(v.sha256 ?? '') ||
-      v.feature?.some(name => !name.trim()) || (v.section !== undefined && (v.section !== 'engineering' || v.feature)) ||
+      v.feature?.some(name => !name.trim()) || (v.section !== undefined && (!['engineering', 'features'].includes(v.section) || v.feature)) ||
       Object.keys(v).some(key => !allowed.includes(key))) {
-    throw new Error('請單獨使用 --read-preview <檔案> --sha256 <回執雜湊>，可重複指定 --feature <路徑> 或改用 --section engineering');
+    const section = v.section === 'features' ? 'features' : 'engineering';
+    throw new Error('請單獨使用 --read-preview <檔案> --sha256 <回執雜湊>，可重複指定 --feature <路徑> 或改用 --section ' + section);
   }
   const bytes = fs.readFileSync(v['read-preview']);
   if (sha256Of(bytes) !== v.sha256.toLowerCase()) throw new Error('預覽檔 SHA-256 與回執不同');
@@ -89,6 +104,7 @@ function readPreview(v) {
   if (!Array.isArray(plan?.selected) || !Array.isArray(plan.lint) || !Array.isArray(plan.unmatched) ||
       !['BLOCKED', 'SKIPPED', 'PENDING'].includes(plan.bddStatus)) throw new Error('無效的選測預覽檔');
   if (v.feature) return previewFeatures(plan.selected, v.feature, v.compact);
+  if (v.section === 'features') return previewFeaturePaths(plan.selected);
   const { bddStatus, staticPassed, lint, unmatched, blockers = [] } = plan;
   const diagnostics = { bddStatus, staticPassed, lint, unmatched, blockers };
   if (v.section === 'engineering') {
@@ -102,18 +118,19 @@ function readPreview(v) {
 export function qualityPlan(args) {
   const { values: v } = parseArgs({ args, options: {
     repo: string, base: string, 'previous-verification': string, 'review-risk': string, 'issue-scope': string,
-    output: string, 'run-id': string, 'engineering-checks': string, compact: boolean, 'preview-output': string,
+    output: string, 'run-id': string, 'engineering-checks': string, compact: boolean, 'preview-output': string, brief: boolean,
     'read-preview': string, sha256: string, feature: { type: 'string', multiple: true }, section: string,
     'review-reason': string, 'static-passed': boolean, 'impact-complete': boolean, issue: string, full: boolean,
     'impact-scenario': { type: 'string', multiple: true }, 'batch-path': { type: 'string', multiple: true },
   } });
+  const previewFile = v['preview-output'];
+  if (v.brief && previewFile === undefined) throw new Error('--brief 須搭配 --preview-output');
   if (v['read-preview'] !== undefined || v.sha256 !== undefined || v.feature !== undefined || v.section !== undefined) {
     console.log(JSON.stringify(readPreview(v)));
     return 0;
   }
   v.repo ??= '.';
   const batchOutput = v.output !== undefined || v['run-id'] !== undefined;
-  const previewFile = v['preview-output'];
   if ((v.compact && previewFile !== undefined) || (batchOutput && (v.compact || previewFile !== undefined))) {
     throw new Error('--compact、--preview-output 與批次 --output/--run-id 須分開使用');
   }
@@ -123,7 +140,7 @@ export function qualityPlan(args) {
     let result = plan;
     if (v.compact) result = compactPlan(plan);
     if (previewFile !== undefined) {
-      result = preview(plan, resolveNewOutput([context.repo], previewFile, '--preview-output'));
+      result = preview(plan, resolveNewOutput([context.repo], previewFile, '--preview-output'), v.brief);
     }
     console.log(JSON.stringify(result));
     return 0;

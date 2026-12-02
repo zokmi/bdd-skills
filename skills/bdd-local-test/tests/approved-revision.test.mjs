@@ -5,6 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { captureApprovedRevision } from '../scripts/lib/approved-revision.mjs';
+import { checkoutMetadata } from '../scripts/lib/verification-git.mjs';
+import { captureWorktreeSnapshot } from '../scripts/lib/worktree-snapshot.mjs';
+import { fixture as verificationFixture } from './verification-fixture.mjs';
 
 function fixture(t) {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-approved-revision-'));
@@ -37,6 +40,51 @@ test('captures HEAD and ignores generated output without refreshing the Git inde
   git('commit', '--allow-empty', '-qm', 'next');
   assert.deepEqual(capture(), { head: git('rev-parse', 'HEAD'), dirtySha256: null });
   assert.throws(() => captureApprovedRevision(path.join(repo, '.bdd')), /root/i);
+});
+
+test('a clean verification record samples raw status twice and pins only after the final checkout check', t => {
+  const { repo, output, args, git } = verificationFixture(t);
+  fs.writeFileSync(path.join(repo, 'story.feature'), 'Feature: Story\n@ST-01\nScenario: Saved\n');
+  git('add', 'story.feature');
+  git('commit', '-qm', 'story');
+  const trace = path.join(output, 'capture.ndjson');
+  const record = args('--record', '--brief', '--capture-revision', '--base', 'HEAD', '--changed-scenarios', 'story.feature', '--passed', '1');
+  const result = JSON.parse(execFileSync(process.execPath, record, {
+    cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: trace },
+  }));
+  assert.equal(result.dirtySha256, null);
+  const [round] = JSON.parse(fs.readFileSync(result.verificationPath, 'utf8')).rounds;
+  assert.deepEqual(round.revision, { head: git('rev-parse', 'HEAD'), dirtySha256: null });
+  assert.equal(git('rev-parse', round.worktreeSnapshot.ref), git('rev-parse', 'HEAD^{tree}'));
+
+  const calls = fs.readFileSync(trace, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line))
+    .filter(event => event.event === 'start').map(event => event.argv);
+  const statuses = calls.flatMap((args, i) => args.includes('--porcelain=v2') ? [i] : []);
+  assert.equal(statuses.length, 2, JSON.stringify(calls));
+  const checkout = calls.findIndex(args => args.includes('--show-prefix') && args.includes('HEAD'));
+  const files = calls.findIndex(args => args.includes('ls-files'));
+  const pin = calls.findIndex(args => args.includes('update-ref'));
+  assert.ok(statuses[0] < files && files < checkout && checkout < statuses[1] && statuses[1] < pin);
+});
+
+test('untracked BDD reports remain part of approval even when the product tree is clean', t => {
+  const { repo, write, capture } = fixture(t);
+  const dir = path.join(repo, '.bdd', 'run');
+  fs.mkdirSync(dir, { recursive: true });
+  const checkout = () => checkoutMetadata(repo, { forWorktreeSnapshot: true });
+  const snapshot = (start, approval) => captureWorktreeSnapshot(repo, start.head,
+    path.join(dir, 'verification.json'), undefined, start, approval);
+  const clean = checkout();
+  const approved = capture();
+  write('.bdd/run/report', 'first');
+  assert.throws(() => snapshot(clean, approved), /受測版本在工作樹快照擷取期間變更/);
+
+  const dirty = checkout();
+  const withReport = capture();
+  assert.match(withReport.dirtySha256, /^[0-9a-f]{64}$/);
+  assert.equal(snapshot(dirty, withReport).tree, clean.tree);
+  write('.bdd/run/report', 'other');
+  assert.throws(() => snapshot(dirty, withReport), /受測版本在工作樹快照擷取期間變更/);
 });
 
 test('hashes untracked, staged and unstaged bytes even with identical names and status codes', t => {

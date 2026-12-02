@@ -21,6 +21,21 @@ function groupLintProblems(problems) {
   return { problemCount: problems.length, problemGroups: groups };
 }
 
+function groupUnmatched(paths) {
+  const groups = [];
+  for (const file of paths) {
+    const split = file.lastIndexOf('/') + 1;
+    const directory = file.slice(0, split);
+    let group = groups.at(-1);
+    if (!group || group.directory !== directory) {
+      group = { directory, files: [] };
+      groups.push(group);
+    }
+    group.files.push(file.slice(split));
+  }
+  return { unmatchedCount: paths.length, unmatchedGroups: groups };
+}
+
 function moduleChanges(repo, ref, head) {
   if (ref === 'HEAD') {
     head ??= commit(repo, 'HEAD');
@@ -38,13 +53,14 @@ function moduleChanges(repo, ref, head) {
 export function modulesCommand(args) {
   const { values: v } = parseArgs({ args, options: {
     repo: repoOption, lint: boolean, compact: boolean, 'next-id': boolean, module: string,
-    path: { type: 'string', multiple: true }, base: string, brief: boolean,
+    path: { type: 'string', multiple: true }, base: string, brief: boolean, 'group-unmatched': boolean,
   } });
   const impact = v.path !== undefined || v.base !== undefined;
   if (v.brief && !impact) throw new Error('--brief 須搭配 --base 或 --path');
+  if (v['group-unmatched'] && !impact) throw new Error('--group-unmatched 須搭配 --base 或 --path');
   if (v.compact && !v.lint) throw new Error('--compact 須搭配 --lint');
   if ([v.lint, v['next-id'], impact].filter(Boolean).length !== 1) {
-    throw new Error('請擇一指定 --lint、--next-id 或 --path／--base');
+    throw new Error('請擇一指定 --lint、--next-id 或 --path／--base（可加 --brief、--group-unmatched）');
   }
   const checkout = v.base ? probeCheckoutMetadata(v.repo) : null;
   const repo = checkout?.root ?? repoRoot(v.repo);
@@ -63,7 +79,9 @@ export function modulesCommand(args) {
     console.log(JSON.stringify({ module: m.name, prefix: m.prefix, next: nextId(m) }));
   } else {
     const paths = (v.path || []).concat(v.base ? moduleChanges(repo, v.base, checkout?.head) : []);
-    console.log(JSON.stringify({ repo, ...repositoryImpact(repo, paths, { brief: v.brief }) }));
+    const { modules, unmatched } = repositoryImpact(repo, paths, { brief: v.brief });
+    const details = v['group-unmatched'] ? groupUnmatched(unmatched) : { unmatched };
+    console.log(JSON.stringify({ repo, modules, ...details }));
   }
   return 0;
 }

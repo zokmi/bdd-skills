@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { readStatus } from './approved-revision.mjs';
+import { captureApprovedRevision, readStatus } from './approved-revision.mjs';
 import { git, repoIdentity } from './verification-git.mjs';
 
 const splitPaths = output => output.split('\0').filter(Boolean);
@@ -62,7 +62,7 @@ function productStatus(repo, head, records, status = readStatus(repo)) {
 
 // Build from HEAD with a private index. Only paths visible to Git in the tested
 // worktree are staged, and BDD outputs are removed even when previously tracked.
-function worktreeTree(root, head, dir, checkout) {
+function worktreeTree(root, head, dir, checkout, willConfirmCleanRevision) {
   const repo = fs.realpathSync.native(root);
   const records = recordPaths(dir);
   // status intentionally hides these paths. A clean tree shortcut could otherwise
@@ -102,6 +102,9 @@ function worktreeTree(root, head, dir, checkout) {
       fs.rmSync(temporary, { recursive: true, force: true, maxRetries: 3 });
     }
   }
+  // The final approval check verifies the checkout root, HEAD and every raw status
+  // entry after the snapshot ref is built. Empty entries also prove the product is clean.
+  if (willConfirmCleanRevision && cleanStatus?.entries.length === 0) return tree;
   const after = productStatus(repo, head, records);
   if (files.size !== after.files.size || removed.size !== after.removed.size ||
       after.trackedOutputs.some(name => !exclusions.has(name)) ||
@@ -119,13 +122,21 @@ function issueFromPath(file) {
   return file.split(/[\\/]/).join('/').match(/(?:^|\/)\.bdd\/(\d+)(?=[/-]|$)/)?.[1] ?? null;
 }
 
-export function captureWorktreeSnapshot(repo, head, file, explicitIssue, checkout) {
+export function captureWorktreeSnapshot(repo, head, file, explicitIssue, checkout, revision) {
   const relative = path.relative(fs.realpathSync.native(repo), fs.realpathSync.native(path.dirname(file))).split(path.sep).join('/');
   const outputDir = relative === '..' || relative.startsWith('../') || path.isAbsolute(relative) ? null : relative;
   const inferred = issueFromPath(path.resolve(file));
   if (explicitIssue && inferred && explicitIssue !== inferred) throw new Error('受測單號與輸出目錄的單號不同');
-  const snapshot = { head, tree: worktreeTree(repo, head, outputDir, checkout), outputDir, issue: explicitIssue ?? inferred };
+  const confirmClean = revision?.dirtySha256 === null && revision.head === head;
+  const tree = worktreeTree(repo, head, outputDir, checkout, confirmClean);
+  const snapshot = { head, tree, outputDir, issue: explicitIssue ?? inferred };
   snapshot.ref = snapshotRef(snapshot);
+  if (revision) {
+    const actual = captureApprovedRevision(repo);
+    if (actual.head !== revision.head || actual.dirtySha256 !== revision.dirtySha256) {
+      throw new Error('受測版本在工作樹快照擷取期間變更，請重試');
+    }
+  }
   return snapshot;
 }
 
