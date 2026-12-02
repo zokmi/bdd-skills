@@ -827,7 +827,8 @@ test('engineering assignment binds selected source paths to this checkout even w
   assignment.scenarios = [];
   assignment.approvedPlan = { path: 'plan.json', sha256: 'a'.repeat(64) };
   assignment.engineeringChecks = [check('CFG', 'config.yml'), check('OLD', 'readme'), check('OTHER', 'other.yml')];
-  assignment.target = { ...assignment.target, repo, workDir: fs.realpathSync.native(repo), head };
+  const rootSpelling = fs.realpathSync.native(repo) + path.sep + '.';
+  assignment.target = { ...assignment.target, repo: rootSpelling, workDir: rootSpelling, head };
   const file = path.join(output, 'assignment.json');
   const save = () => fs.writeFileSync(file, JSON.stringify(assignment));
   save();

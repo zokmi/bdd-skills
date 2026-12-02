@@ -138,10 +138,10 @@ function intOption(value, name) {
 function assignedSources(file, ids, root, currentHead, head) {
   const { target, engineeringChecks = [] } = readContract(file, 'assignment');
   const checkout = fs.realpathSync.native(root);
-  const exactWorkDir = target.workDir === root && root === checkout;
+  const exactWorkDir = target.workDir === target.repo || (target.workDir === root && root === checkout);
   if (target.head !== head || currentHead !== head || !path.isAbsolute(target.repo) || !path.isAbsolute(target.workDir) ||
       fs.realpathSync.native(target.repo) !== checkout ||
-      fs.realpathSync.native(exactWorkDir ? root : repoRoot(target.workDir)) !== checkout) {
+      (!exactWorkDir && fs.realpathSync.native(repoRoot(target.workDir)) !== checkout)) {
     throw new Error('--engineering-assignment 的 checkout 與受測 HEAD 須符合目前工作區');
   }
   // The assignment carries the paths from the batch selection, including paths since deleted from HEAD.
@@ -250,12 +250,16 @@ async function check(last, depth) {
   const mapping = await mapCommits(root, head, last, depth, reachable);
   const descended = reachable.has(last.head);
   if (!descended) reasons.push('目前 HEAD 並非由受測版本前進');
-  const cherry = mapping.filter(m => m.status === 'patch');
-  const sameSubject = mapping.filter(m => m.status === 'subject');
-  const missing = mapping.filter(m => m.status === 'missing');
-  if (cherry.length) reasons.push(cherry.length + ' 個受測 commit 以 cherry-pick 形式存在（SHA 不同、內容相同）');
-  if (sameSubject.length) reasons.push(sameSubject.length + ' 個受測 commit 僅標題相符，須比對內容：' + sameSubject.map(m => m.subject).join('；'));
-  if (missing.length) reasons.push(missing.length + ' 個受測 commit 在搜尋範圍內找不到對應：' + missing.map(m => m.subject).join('；'));
+  let cherryCount = 0;
+  const sameSubject = [], missing = [];
+  for (const { status, subject } of mapping) {
+    if (status === 'patch') cherryCount++;
+    else if (status === 'subject') sameSubject.push(subject);
+    else if (status === 'missing') missing.push(subject);
+  }
+  if (cherryCount) reasons.push(cherryCount + ' 個受測 commit 以 cherry-pick 形式存在（SHA 不同、內容相同）');
+  if (sameSubject.length) reasons.push(sameSubject.length + ' 個受測 commit 僅標題相符，須比對內容：' + sameSubject.join('；'));
+  if (missing.length) reasons.push(missing.length + ' 個受測 commit 在搜尋範圍內找不到對應：' + missing.join('；'));
   const scenarios = last.scenarios ?? [];
   const { files: recordedFiles, fileModes } = checkedScope(root, last, sameRepo, reasons);
   const files = Object.keys(recordedFiles);

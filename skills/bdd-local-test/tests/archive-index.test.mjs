@@ -530,7 +530,8 @@ test('a changed destination after the index append prevents deletion of the only
 
 test('failed imports never move the source, overwrite existing archives, or publish through a linked issue directory', async t => {
   const { dir, root, source, importArgs, run } = await fixture(t);
-  await assert.rejects(run('--import', '--archive', source, '--archive-root', root, '--issue', '..', '--topic', 't', '--move'), /不安全/);
+  await assert.rejects(archiveIndexCommand(['--import', '--archive', source, '--archive-root', root,
+    '--issue', '..', '--topic', 't', '--move']), /不安全/);
   await mkdir(root);
   const outside = path.join(dir, 'separate');
   await mkdir(outside);
@@ -547,5 +548,5 @@ test('failed imports never move the source, overwrite existing archives, or publ
   assert.equal(await readFile(target, 'utf8'), 'preserve');
   assert.equal(await readFile(source, 'utf8'), 'original');
   assert.deepEqual(await readdir(legacy), [path.basename(source)]);
-  assert.equal((await run('--list', '--archive-root', root)).count, 0);
+  assert.deepEqual(await readArchiveStates(path.join(root, 'index.jsonl')), []);
 });

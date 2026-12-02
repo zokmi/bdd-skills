@@ -15,6 +15,7 @@ import { approvedRepoKey, compareApprovedPlan, loadApprovedPlan, parallelPlan } 
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
 const example = contractExample('assignment');
 const writeJson = (file, value) => fs.writeFileSync(file, '\uFEFF' + JSON.stringify(value));
+const planReference = file => ({ path: file, sha256: createHash('sha256').update(fs.readFileSync(file)).digest('hex') });
 
 test('engineering-only feedback can be reviewed and assigned with its changed paths and exact checks', async t => {
   const { dir, repo, git, file, plan, template, run } = fixture(t);
@@ -58,7 +59,7 @@ test('engineering-only feedback can be reviewed and assigned with its changed pa
   const [report, written] = reports.map(result => result.value);
   for (const value of Object.values(checks[0])) assert.ok(report.stdout.includes(value), value);
   assert.deepEqual(JSON.parse(written.stdout), {
-    runId: plan.runId, scope: 'batch', approvedPlan: loadApprovedPlan(file).reference,
+    runId: plan.runId, scope: 'batch', approvedPlan: planReference(file),
     reportPath: fs.realpathSync.native(reviewFile), groupCount: 1, scenarioCount: 0, assertionCount: 0, engineeringCheckCount: 1,
   });
   assert.equal(fs.readFileSync(reviewFile, 'utf8'), report.stdout);
@@ -336,7 +337,7 @@ test('an inaccessible workDir spelling cannot reuse a preceding valid subdirecto
   const f = fixture(t);
   const root = fs.realpathSync.native(f.repo);
   const valid = path.join(root, '.bdd', 'modules');
-  const approvedPlan = loadApprovedPlan(f.file).reference;
+  const approvedPlan = planReference(f.file);
   const output = [];
   t.mock.method(console, 'log', json => output.push(JSON.parse(json)));
   const components = ['invalid\0component'];
@@ -369,16 +370,14 @@ test('normal CLI emits approved assignments and report rows and prevents partial
     assert.equal(result.status, 0, result.stderr);
     const actual = JSON.parse(fs.readFileSync(output, 'utf8'));
     assert.deepEqual(actual.scenarios, group.scenarios);
-    assert.deepEqual(actual.approvedPlan, {
-      path: file, sha256: createHash('sha256').update(fs.readFileSync(file)).digest('hex'),
-    });
+    assert.deepEqual(actual.approvedPlan, planReference(file));
     files.push(output);
   }
   const whole = run('--assignment', files[1], '--assignment', files[0]);
   assert.equal(whole.status, 0, whole.stderr || whole.stdout);
   assert.deepEqual(JSON.parse(whole.stdout).issues, []);
   const reference = JSON.parse(whole.stdout).approvedPlan;
-  assert.deepEqual(reference, loadApprovedPlan(file).reference);
+  assert.deepEqual(reference, planReference(file));
   const briefPass = run('--brief', '--assignment', files[1], '--assignment', files[0]);
   assert.equal(briefPass.status, 0, briefPass.stderr);
   assert.deepEqual(JSON.parse(briefPass.stdout), { runId: plan.runId, approvedPlan: reference, issueCount: 0 });
@@ -774,7 +773,7 @@ test('one batch selection covers the union of assignments in linked worktrees at
   const report = run('--report');
   assert.equal(report.status, 0, report.stderr);
   assert.match(report.stdout, /issue #42/);
-  const approvedPlan = loadApprovedPlan(file).reference;
+  const approvedPlan = planReference(file);
   const shared = path.join(repo, '.bdd', 'modules');
   const files = plan.groups.map(group => {
     const output = path.join(dir, group.groupId + '.json');
