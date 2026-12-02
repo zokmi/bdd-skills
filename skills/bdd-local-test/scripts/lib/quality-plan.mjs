@@ -351,12 +351,20 @@ function feedbackPlan(repo, opts, index, result, currentSources) {
     for (const f of mod.features()) {
       if (!entries.size && !changed.has(f.feature)) continue;
       const scenarios = reviewableScenarios(f);
-      features.set(f.feature, { module: mod.name, feature: f, rows: scenarios });
+      const changedFeature = changed.has(f.feature);
+      const rows = changedFeature ? scenarios : [];
       if (entries.size) {
-        for (const s of scenarios) for (const id of s.ids) {
-          if (requestedIds.has(id)) scenarioById.set(id, scenarioById.has(id) ? null : f);
+        for (const scenario of scenarios) {
+          let requested = false;
+          for (const id of scenario.ids) {
+            if (!requestedIds.has(id)) continue;
+            requested = true;
+            scenarioById.set(id, scenarioById.has(id) ? null : f);
+          }
+          if (requested && !changedFeature) rows.push(scenario);
         }
       }
+      if (changedFeature || rows.length) features.set(f.feature, { module: mod.name, feature: f, rows });
     }
   }
   for (const entry of entries) {

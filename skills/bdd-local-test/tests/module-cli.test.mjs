@@ -50,6 +50,14 @@ test('batched Git reads preserve empty, repeated and individually large blobs', 
     assert.ok(blob.bytes.equals(inputs[index++]));
   }
   assert.equal(index, inputs.length);
+  const small = Buffer.from('shared feature');
+  const oid = execFileSync('git', ['-C', repo, 'hash-object', '-w', '--stdin'], { input: small, encoding: 'utf8' }).trim();
+  const entry = { oid, size: small.length };
+  const copies = readGitBlobs(repo, [entry, emptyEntry, entry]);
+  copies.next().value.bytes.fill(0);
+  assert.equal(copies.next().value.bytes.length, 0);
+  assert.deepEqual(copies.next().value.bytes, small);
+  assert.throws(() => [...readGitBlobs(repo, [entry, { oid, size: 1 }])], /Inconsistent Git blob size/);
 });
 
 test('feedback selection reads old Feature blobs in one process and preserves mapping decisions', t => {
@@ -360,7 +368,7 @@ test('batch output reuses a clean revision for path selection and rechecks it be
   fs.writeFileSync(source, 'build();\n');
   git('add', '--', 'build.js');
   commit();
-  const head = git('rev-parse', 'HEAD');
+  const [head, parent] = git('rev-parse', 'HEAD', 'HEAD^').split(/\r?\n/);
   const checks = path.join(tmp, 'checks.json');
   fs.writeFileSync(checks, JSON.stringify([{ id: 'build', path: 'build.js', action: 'Build', expected: 'Pass', evidence: 'build.log' }]));
   const args = (output, base) => ['--repo', repo, '--base', base, '--issue', '42', '--run-id', '42-R2',
@@ -382,7 +390,7 @@ test('batch output reuses a clean revision for path selection and rechecks it be
   assert.deepEqual(saved.paths, ['build.js']);
   assert.deepEqual(saved.revision, { head, dirtySha256: null });
   assert.equal(clean.statuses, 2);
-  assert.deepEqual(clean.diffRanges, [[git('rev-parse', 'HEAD^'), head, '--']]);
+  assert.deepEqual(clean.diffRanges, [[parent, head, '--']]);
 
   const empty = run('same-head', 'HEAD');
   assert.match(empty.result.stderr, /must reference a changed non-Feature path/);

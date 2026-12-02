@@ -297,10 +297,9 @@ test('recorded worktrees retain rollback, untracked and scenario deltas across s
   write('.gitignore', 'private.env\ntracked-fixture.tmp\n');
   git('add', '.');
   git('commit', '-qm', 'issue baseline');
-  const branchHead = git('rev-parse', 'HEAD');
-  git('switch', '--detach', '-q', branchHead);
+  git('switch', '--detach', '-q', 'HEAD');
   git('commit', '--allow-empty', '-qm', 'tested detached checkout');
-  const head = git('rev-parse', 'HEAD');
+  const [head, branchHead] = git('rev-parse', 'HEAD', 'main').split(/\r?\n/);
 
   write('src/prior.js', 'staged only\n');
   git('add', 'src/prior.js');

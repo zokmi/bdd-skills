@@ -9,7 +9,7 @@ import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { captureApprovedRevision } from '../scripts/lib/approved-revision.mjs';
 import { parallelPlan } from '../scripts/lib/parallel-plan.mjs';
-import { summarize } from '../scripts/lib/parallel-summary.mjs';
+import { parallelSummary, summarize } from '../scripts/lib/parallel-summary.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
 const examples = ['assignment', 'result'].map(contractExample);
@@ -164,19 +164,20 @@ function fixture(t, { cliDispatch = false } = {}) {
   delete template.approvedPlan;
   save(templateFile, template);
   save(planFile, plan);
-  function usePlan(code, ...args) {
-    const options = ['--plan', planFile, ...args];
-    if (cliDispatch) return invoke(code, 'parallel-plan', ...options);
+  function call(name, command, code, options) {
+    if (cliDispatch) return invoke(code, name, ...options);
     const output = t.mock.method(console, code === 2 ? 'error' : 'log', () => {});
     try {
-      assert.equal(parallelPlan(options), code, args.join(' '));
+      assert.equal(command(options), code, options.join(' '));
       assert.equal(output.mock.callCount(), 1);
       return output.mock.calls[0].arguments[0];
     } finally {
       output.mock.restore();
     }
   }
-  const summarize = (code, dir) => JSON.parse(invoke(code, 'parallel-summary', '--assignment', assignedFile, '--output-dir', path.join(temp, dir)));
+  const usePlan = (code, ...args) => call('parallel-plan', parallelPlan, code, ['--plan', planFile, ...args]);
+  const summarize = (code, dir) => JSON.parse(call('parallel-summary', parallelSummary, code,
+    ['--assignment', assignedFile, '--output-dir', path.join(temp, dir)]));
   function record(assignment, capture = true) {
     save(assignedFile, assignment);
     const round = JSON.parse(invokeFrom(repo, 0, 'verification', '--record', '--dir', outputDir,

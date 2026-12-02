@@ -1,6 +1,6 @@
 # 實測組派工與結果
 
-開啟主代理交付的本組 `assignment.json` 與 `instructions` 指定的報告、工具或前置材料。核對 `runId`、`groupId` 與從 1 起算的 `attempt`。每次複測保留先前 attempt。實測僅執行已通過獨立範圍審核的本組項目，缺少 PASS、額外需求或需拆組時回報主代理。
+收到派工後從本頁及本組 `assignment.json` 開始，開啟 `instructions` 指定的核准範圍、需求、報告、適用工具與前置材料。核對 `runId`、`groupId` 與從 1 起算的 `attempt`。每次複測保留先前 attempt。實測僅執行已通過獨立範圍審核的本組項目，缺少 PASS、額外需求或需拆組時回報主代理。
 
 ## 開始前
 

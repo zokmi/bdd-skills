@@ -5,8 +5,18 @@ const batchBytes = 8 * 1024 * 1024;
 const maxBlobBytes = 64 * 1024 * 1024;
 
 function* readBatch(repo, entries, outputBytes) {
+  const requests = new Map();
+  for (const entry of entries) {
+    const previous = requests.get(entry.oid);
+    if (!previous) requests.set(entry.oid, entry);
+    else {
+      if (previous.size !== entry.size) throw new Error('Inconsistent Git blob size: ' + entry.oid);
+      previous.copies = (previous.copies ?? 1) + 1;
+      outputBytes -= entry.header.length + entry.size + 1;
+    }
+  }
   const result = spawnSync('git', ['-C', repo, '--no-optional-locks', 'cat-file', '--batch'], {
-    input: entries.map(entry => entry.oid).join('\n') + '\n', windowsHide: true,
+    input: [...requests.keys()].join('\n') + '\n', windowsHide: true,
     maxBuffer: Math.max(outputBytes, 64 * 1024),
   });
   if (result.error) throw result.error;
@@ -15,14 +25,25 @@ function* readBatch(repo, entries, outputBytes) {
   const output = result.stdout;
   if (output.length !== outputBytes) throw new Error('Unexpected git cat-file batch length');
   let offset = 0;
-  for (const { oid, size, header } of entries) {
+  for (const request of requests.values()) {
+    const { oid, size, header } = request;
     const start = offset + header.length;
     const end = start + size;
     if (output.toString('ascii', offset, start) !== header || output[end] !== 10) {
       throw new Error('Invalid git cat-file batch response for ' + oid);
     }
-    yield { oid, bytes: output.subarray(start, end) };
+    request.bytes = output.subarray(start, end);
     offset = end + 1;
+  }
+  for (const entry of entries) {
+    const request = requests.get(entry.oid);
+    // Each occurrence must retain independent bytes, even when its consumer mutates the result.
+    let bytes = request.bytes;
+    if (request.copies > 1) {
+      bytes = Buffer.from(bytes);
+      request.copies--;
+    }
+    yield { oid: entry.oid, bytes };
   }
 }
 
