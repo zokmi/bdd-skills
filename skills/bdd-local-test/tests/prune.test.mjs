@@ -419,6 +419,26 @@ for (const change of ['replacement', 'replacement without file identity', 'in-pl
   });
 }
 
+test('an oversized tracked-evidence listing retries bounded halves before individual topics', async t => {
+  const f = await batchFixture(t, 6);
+  const blob = execFileSync('git', ['-C', f.repo, 'hash-object', '-w', '--stdin'], { input: '', encoding: 'utf8' }).trim();
+  const rows = [];
+  for (const item of f.ordered) {
+    const prefix = path.relative(f.repo, item.evidence).split(path.sep).join('/');
+    for (let i = 0; i < 1200; i++) rows.push('100644 ' + blob + '\t' + prefix + '/' + 'x'.repeat(140) + i);
+  }
+  execFileSync('git', ['-C', f.repo, 'update-index', '-z', '--index-info'], { input: rows.join('\0') + '\0' });
+  const trace = path.join(f.base, 'oversized-index.trace');
+  const { stdout } = await run(process.execPath, [cli, 'prune', ...f.args], {
+    windowsHide: true, env: { ...process.env, GIT_TRACE2_EVENT: trace },
+  });
+  const items = JSON.parse(stdout).items;
+  assert.equal(items.length, 6);
+  assert.ok(items.every(item => item.action === 'keep' && item.reason.includes('被 git 追蹤')));
+  const commands = fs.readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(commands.filter(row => row.event === 'start' && row.argv.includes('ls-files')).length, 3);
+});
+
 test('prune batches the literal Git preflight and reports tracked evidence per topic', async t => {
   const f = await batchFixture(t, 5);
   copyEmptyGitDir(f.root);

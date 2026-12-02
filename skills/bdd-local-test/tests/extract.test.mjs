@@ -386,25 +386,28 @@ test('invalid manifest references never publish payloads or read an existing fil
   const existing = path.join(to, 'topic', 'on-disk.txt');
   fs.mkdirSync(path.dirname(existing), { recursive: true });
   fs.writeFileSync(existing, data);
-  for (const change of [
-    m => { m.topic = '../outside'; },
-    m => { m.aliases = { '../outside.txt': 'source.txt' }; },
-    m => { m.aliases['copy.txt'] = '../outside.txt'; },
-    m => { m.aliases['copy.txt'] = 'on-disk.txt'; },
-    m => { m.files['../outside.txt'] = { sha256: hash }; },
-    m => { m.files['source.txt'].sha256 = '0'.repeat(64); },
-    m => { m.files['nested/file.txt'] = { sha256: hash }; m.files['nested\\file.txt'] = { sha256: hash }; },
+  for (const [change, reason] of [
+    [m => { m.topic = '../outside'; }, /topic 無效/],
+    [m => { m.aliases = { '../outside.txt': 'source.txt' }; }, /不安全的路徑/],
+    [m => { m.aliases['copy.txt'] = '../outside.txt'; }, /不安全的路徑/],
+    [m => { m.aliases['copy.txt'] = 'on-disk.txt'; }, /alias 無效/],
+    [m => { m.files['../outside.txt'] = { sha256: hash }; }, /不安全的路徑/],
+    [m => { m.files['source.txt'].sha256 = '0'.repeat(64); }, /內容不符/],
+    [(m, entries) => {
+      entries.push({ name: 'topic/nested/file.txt', data });
+      m.files['nested/file.txt'] = m.files['nested\\file.txt'] = { sha256: hash };
+    }, /檔案路徑重複/],
   ]) {
     const entries = archiveEntries();
     const manifest = JSON.parse(entries[1].data);
     delete manifest.legacy;
     manifest.topic = 'topic';
-    change(manifest);
+    change(manifest, entries);
     entries[1].data = Buffer.from(JSON.stringify(manifest));
     if (fs.existsSync(archive)) fs.unlinkSync(archive);
     // Each case changes the manifest, not the ZIP compression method.
     await writeZip(archive, entries.map(entry => ({ ...entry, compress: false })));
-    await assert.rejects(expandArchive({ archive, to }));
+    await assert.rejects(expandArchive({ archive, to }), reason);
     assert.deepEqual(fs.readdirSync(to), ['topic']);
     assert.deepEqual(fs.readdirSync(path.dirname(existing)), ['on-disk.txt']);
     assert.deepEqual(fs.readFileSync(existing), data);

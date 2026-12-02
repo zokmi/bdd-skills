@@ -135,16 +135,15 @@ export async function verifyReportEvidence(entries, ledger, rounds, smallReport)
   for (const section of populated) {
     // A titled scenario heading has the ID followed by its Markdown slug separator.
     const title = section.toLowerCase();
-    const prefixEnd = title.length <= longestId ? title.length : title.lastIndexOf('-', longestId);
-    if (prefixEnd < 0) continue;
-    const parts = title.slice(0, prefixEnd).split('-');
-    while (parts.length) {
-      const prefix = parts.join('-');
-      if (ids.has(prefix)) {
-        if (ids.get(prefix) === 1) named.add(prefix);
+    let end = title.length <= longestId ? title.length : title.lastIndexOf('-', longestId);
+    while (end > 0) {
+      const prefix = title.slice(0, end);
+      const count = ids.get(prefix);
+      if (count !== undefined) {
+        if (count === 1) named.add(prefix);
         break;
       }
-      parts.pop();
+      end = title.lastIndexOf('-', end - 1);
     }
   }
   const results = new Set(), attempts = await dispatches(entries);

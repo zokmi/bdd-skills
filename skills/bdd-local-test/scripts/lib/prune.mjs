@@ -63,13 +63,23 @@ function trackedFiles(repo, names) {
   return git(repo, ['--literal-pathspecs', 'ls-files', '-z', '--', ...names]);
 }
 
+function* trackedBatches(repo, batches, canSplit = true) {
+  for (const batch of batches) {
+    const result = trackedFiles(repo, batch);
+    if (result.error?.code === 'ENOBUFS' && canSplit && batch.length > 2) {
+      // One bounded retry per half avoids a process per topic without growing the output buffer.
+      const middle = Math.ceil(batch.length / 2);
+      yield* trackedBatches(repo, [batch.slice(0, middle), batch.slice(middle)], false);
+    } else if (result.status === 0 && !result.error) yield [batch, result.stdout];
+  }
+}
+
 function trackedPreflight(repo, topics) {
   const firstTracked = new Map();
-  for (const batch of pathspecBatches(topics.flatMap(({ item, roots }) => evidencePaths(repo, item.path, roots)))) {
-    const result = trackedFiles(repo, batch);
-    if (result.status !== 0 || result.error) continue; // Retry per topic, including when combined output exceeds maxBuffer.
+  const names = topics.flatMap(({ item, roots }) => evidencePaths(repo, item.path, roots));
+  for (const [batch, output] of trackedBatches(repo, pathspecBatches(names))) {
     const found = new Map(batch.map(name => [name, '']));
-    for (const file of result.stdout.split('\0')) {
+    for (const file of output.split('\0')) {
       if (!file) continue;
       // Each literal root is .bdd/<topic>/evidence or .bdd/<topic>/evidence.zip.
       const root = file.split('/', 3).join('/');
