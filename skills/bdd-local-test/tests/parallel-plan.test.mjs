@@ -7,7 +7,7 @@ import path from 'node:path';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { validateEngineeringChecks } from '../scripts/lib/engineering-checks.mjs';
-import { compareApprovedPlan, loadApprovedPlan, parallelPlan } from '../scripts/lib/parallel-plan.mjs';
+import { approvedRepoKey, compareApprovedPlan, loadApprovedPlan, parallelPlan } from '../scripts/lib/parallel-plan.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
 const guide = fs.readFileSync(new URL('../references/parallel-contract-examples.md', import.meta.url), 'utf8');
@@ -125,6 +125,7 @@ function repositorySeed() {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-approved-seed-'));
   try {
     gitIn(repo, 'init', '--quiet', '--template=');
+    fs.mkdirSync(path.join(repo, '.git', 'info'), { recursive: true });
     const featureFile = path.join(repo, featurePath);
     fs.mkdirSync(path.dirname(featureFile), { recursive: true });
     fs.writeFileSync(featureFile, '@OR-01\nScenario: First\n@OR-02\nScenario: Second\n');
@@ -531,8 +532,11 @@ test('batch comparison shares repeated paths and rechecks a retargeted directory
     lookups++;
     return realpath(value);
   });
+  const exists = t.mock.method(fs, 'existsSync');
   assert.deepEqual(compareApprovedPlan(plan, records), []);
   assert.equal(lookups, 4, 'sample the checkout and plan once, then recheck both');
+  assert.equal(exists.mock.callCount(), 0);
+  exists.mock.restore();
   measured.mock.restore();
 
   const missing = path.join(dir, 'missing');
@@ -562,6 +566,20 @@ test('batch comparison shares repeated paths and rechecks a retargeted directory
   assert.ok(moved);
   assert.ok(issues.some(issue => issue.includes(alias)), issues.join('\n'));
   assert.match(compareApprovedPlan(plan, records).join('\n'), /repo mismatch: G0/);
+});
+
+test('approved path keys retain unresolved paths and surface resolution errors for visible paths', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-path-key-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const missing = path.join(dir, 'absent');
+  const file = path.join(dir, 'file');
+  fs.writeFileSync(file, '');
+  assert.equal(approvedRepoKey(missing), missing);
+  assert.equal(approvedRepoKey(path.join(file, 'child')), path.join(file, 'child'));
+  const denied = Object.assign(new Error('access denied'), { code: 'EACCES' });
+  t.mock.method(fs.realpathSync, 'native', () => { throw denied; });
+  assert.equal(approvedRepoKey(missing), missing);
+  assert.throws(() => approvedRepoKey(file), error => error === denied);
 });
 
 test('bound assignments reject drift in scope, owner, assertions and the reviewed plan bytes', t => {

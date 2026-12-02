@@ -3,26 +3,48 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import { captureApprovedRevision } from '../scripts/lib/approved-revision.mjs';
 import { checkoutMetadata } from '../scripts/lib/verification-git.mjs';
 import { captureWorktreeSnapshot } from '../scripts/lib/worktree-snapshot.mjs';
 import { fixture as verificationFixture } from './verification-fixture.mjs';
 
+let seed;
+const removeDirectory = dir => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+after(() => { if (seed) removeDirectory(seed); });
+
+function runGit(repo, ...args) {
+  return execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trimEnd();
+}
+
+function repositorySeed() {
+  if (seed) return seed;
+  const source = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-approved-revision-seed-'));
+  try {
+    runGit(source, 'init', '-q', '--template=');
+    runGit(source, 'config', 'user.name', 'Fixture');
+    runGit(source, 'config', 'user.email', 'bdd@example.invalid');
+    runGit(source, 'config', 'commit.gpgsign', 'false');
+    runGit(source, 'config', 'core.autocrlf', 'false');
+    fs.writeFileSync(path.join(source, '.gitignore'), '/.bdd/output/\n');
+    fs.writeFileSync(path.join(source, 'source'), 'committed');
+    runGit(source, 'add', '.');
+    runGit(source, 'commit', '-qm', 'initial revision');
+    seed = source;
+    return seed;
+  } catch (error) {
+    removeDirectory(source);
+    throw error;
+  }
+}
+
 function fixture(t) {
+  const source = repositorySeed();
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-approved-revision-'));
-  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
-  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trimEnd();
+  t.after(() => removeDirectory(repo));
+  fs.cpSync(source, repo, { recursive: true, verbatimSymlinks: true });
+  const git = (...args) => runGit(repo, ...args);
   const write = (name, data) => fs.writeFileSync(path.join(repo, name), data);
-  git('init', '-q');
-  git('config', 'user.name', 'Fixture');
-  git('config', 'user.email', 'bdd@example.invalid');
-  git('config', 'commit.gpgsign', 'false');
-  git('config', 'core.autocrlf', 'false');
-  write('.gitignore', '/.bdd/output/\n');
-  write('source', 'committed');
-  git('add', '.');
-  git('commit', '-qm', 'initial revision');
   return { repo, git, write, capture: () => captureApprovedRevision(repo) };
 }
 

@@ -25,7 +25,12 @@ export function sameApprovedScenario(planned, actual, exact = false) {
 export function approvedRepoKey(repo) {
   if (typeof repo !== 'string' || !path.isAbsolute(repo)) return null;
   // Native realpath resolves aliases while preserving distinct names in case-sensitive directories.
-  return fs.existsSync(repo) ? fs.realpathSync.native(repo) : path.resolve(repo);
+  try { return fs.realpathSync.native(repo); }
+  catch (error) {
+    // Inaccessible paths historically used their lexical key if the existence check also failed.
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR' || !fs.existsSync(repo)) return path.resolve(repo);
+    throw error;
+  }
 }
 
 export function matchesPlanReference(plan, actual, resolveKey = approvedRepoKey) {
