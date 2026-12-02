@@ -22,4 +22,6 @@ node "<skill 目錄>/scripts/bdd.mjs" verification-round --file "<verificationPa
 node "<skill 目錄>/scripts/bdd.mjs" verification-round --expand-rerun "<精簡比對回執.json>"
 ```
 
+排查 `missing`、`subject` 與 `patch` 的原提交標題和位置時，在上述命令加 `--exceptions-only`。輸出只包含這些例外，附原輪次的零起算 `index`，按原順序排列。完整同步對照表沿用上述命令。
+
 回傳依原清單排序的 `source`、`target`、`status` 與 `subject`。回執與原輪次不符、對照索引重複或越界時，以結束碼 2 停止。

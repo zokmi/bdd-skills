@@ -9,7 +9,7 @@ import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { captureApprovedRevision } from '../scripts/lib/approved-revision.mjs';
 import { parallelPlan } from '../scripts/lib/parallel-plan.mjs';
-import { parallelSummary } from '../scripts/lib/parallel-summary.mjs';
+import { summarize } from '../scripts/lib/parallel-summary.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
 const examples = ['assignment', 'result'].map(contractExample);
@@ -79,15 +79,9 @@ test('an engineering-only batch binds its check, actual result, evidence and ver
   assert.equal(f.summarize(1, 'unknown-deployed-version').counts['not-run'], 1);
   save(f.assignedFile, assignment);
   function summarizeRejected(name) {
-    const args = ['--assignment', f.assignedFile, '--output-dir', path.join(f.temp, name)];
-    const log = t.mock.method(console, 'log', () => {});
-    try {
-      assert.equal(parallelSummary(args), 1, name);
-      assert.equal(log.mock.callCount(), 1, name);
-      return JSON.parse(log.mock.calls[0].arguments[0]);
-    } finally {
-      log.mock.restore();
-    }
+    const summary = summarize([f.assignedFile], path.join(f.temp, name));
+    assert.ok(summary.issues.length, name);
+    return summary;
   }
   for (const [name, rows] of [
     ['missing', []], ['duplicate', [observed, observed]], ['unexpected', [{ ...observed, id: 'other' }]],

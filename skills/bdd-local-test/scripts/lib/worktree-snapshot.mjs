@@ -11,15 +11,14 @@ const changed = () => new Error('工作樹在快照擷取期間變更，請重�
 const oid = /^(?:[a-f\d]{40}|[a-f\d]{64})$/;
 function recordPaths(dir) {
   if (dir === null) return [];
-  const record = path.posix.join(dir, 'verification.json');
+  const file = path.posix.join(dir, 'verification.json');
+  const record = process.platform === 'win32' ? file.toLowerCase() : file;
   return [record, record + '.lock'];
 }
 
 function isOutput(name, records) {
-  if (process.platform === 'win32') {
-    name = name.toLowerCase();
-    if (records.some(p => p.toLowerCase() === name)) return true;
-  } else if (records.includes(name)) return true;
+  if (process.platform === 'win32') name = name.toLowerCase();
+  if (records.includes(name)) return true;
   return name.startsWith('.bdd/') && name !== '.bdd/config.json' &&
     !(name.startsWith('.bdd/modules/') && /\/(?:[^/]+\.feature|module\.md)$/i.test(name));
 }

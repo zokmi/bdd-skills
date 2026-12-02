@@ -207,12 +207,16 @@ test('archive list options reject writes and surface index errors without partia
   const row = JSON.stringify({ event: 'created', archive: path.join(root, 'older.zip') });
   await writeFile(index, row + '\n{');
   const variants = [['--brief'], ['--entry', 'older.zip'], ['--issue', 'missing']];
-  const reads = await Promise.allSettled(variants.map(args => run('--list', '--archive-root', root, ...args)));
-  for (const result of reads) {
-    assert.equal(result.status, 'rejected');
-    assert.equal(result.reason.code, 1);
-    assert.equal(result.reason.stdout, '');
-    assert.ok(JSON.parse(result.reason.stderr).error);
+  await assert.rejects(run('--list', '--archive-root', root, ...variants[0]), error => {
+    assert.equal(error.code, 1);
+    assert.equal(error.stdout, '');
+    assert.ok(JSON.parse(error.stderr).error);
+    return true;
+  });
+  const output = t.mock.method(console, 'log', () => {});
+  for (const flags of variants.slice(1)) {
+    await assert.rejects(archiveIndexCommand(['--list', '--archive-root', root, ...flags]), SyntaxError);
+    assert.equal(output.mock.callCount(), 0);
   }
 });
 

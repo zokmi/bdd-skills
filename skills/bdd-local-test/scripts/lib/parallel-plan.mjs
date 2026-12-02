@@ -16,9 +16,10 @@ export const approvedScenarioKey = s => JSON.stringify([pathKey(s.feature), s.id
 const label = s => s.feature + '|' + s.id;
 
 export function sameApprovedScenario(planned, actual, exact = false) {
-  return approvedScenarioKey(planned) === approvedScenarioKey(actual) &&
-    (!exact || (planned.feature === actual.feature && planned.id === actual.id)) &&
-    planned.kind === actual.kind && isDeepStrictEqual(planned.assertions, actual.assertions);
+  if (planned.kind !== actual.kind) return false;
+  const samePath = planned.feature === actual.feature || (!exact && pathKey(planned.feature) === pathKey(actual.feature));
+  const sameId = planned.id === actual.id || (!exact && planned.id.toLowerCase() === actual.id.toLowerCase());
+  return samePath && sameId && isDeepStrictEqual(planned.assertions, actual.assertions);
 }
 
 // An assignment targets one checkout. Only duplicate scenario ownership spans linked worktrees.

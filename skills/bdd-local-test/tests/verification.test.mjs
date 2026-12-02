@@ -921,10 +921,17 @@ test('verification-round expands a bound compact rerun receipt and rejects confl
   const cmd = spawnSync(process.execPath, [cli, 'verification-round', '--expand-rerun', receiptFile], { encoding: 'utf8' });
   assert.equal(cmd.status, 0, cmd.stderr);
   assert.deepEqual(JSON.parse(cmd.stdout), mapping);
+  let printed;
+  t.mock.method(console, 'log', value => { printed = JSON.parse(value); });
+  const exceptions = () => readVerificationRound(['--expand-rerun', receiptFile, '--exceptions-only']);
+  assert.equal(await exceptions(), 0);
+  assert.deepEqual(printed, mapping.slice(1).map((row, i) => ({ index: i + 1, ...row })));
+  assert.throws(() => readVerificationRound(['--exceptions-only']), /須搭配/);
   const run = () => readVerificationRound(['--expand-rerun', receiptFile]);
   for (const changes of [{ missing: [1] }, { missing: [9] }, { patch: [[2]] }, { subject: null }]) {
     save({ ...receipt, commitMatches: { ...receipt.commitMatches, ...changes } });
     await assert.rejects(run, /回執/);
+    await assert.rejects(exceptions, /回執/);
   }
   save({ ...receipt, roundIndex: 1 });
   await assert.rejects(run, /原輪次/);

@@ -13,7 +13,7 @@ export function readVerificationDocument(file) {
   return doc;
 }
 
-async function expandRerun(file) {
+async function expandRerun(file, exceptionsOnly) {
   const receipt = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
   const { verificationPath, roundIndex, recorded, commitMatches } = receipt;
   if (receipt.verdict !== 'rerun' || typeof verificationPath !== 'string' || !verificationPath ||
@@ -27,7 +27,7 @@ async function expandRerun(file) {
       createHash('sha256').update(JSON.stringify(round)).digest('hex') !== receipt.roundSha256) {
     throw new Error('原輪次與回執不符');
   }
-  const rows = round.commits.map(({ sha, subject }) => ({ source: sha, target: sha, status: 'same', subject }));
+  const exceptions = new Map();
   for (const status of ['missing', 'patch', 'subject']) {
     if (!Array.isArray(commitMatches[status])) throw new Error('回執缺少 commitMatches.' + status);
     for (const match of commitMatches[status]) {
@@ -38,12 +38,19 @@ async function expandRerun(file) {
         }
         [index, target] = match;
       }
-      if (!Number.isSafeInteger(index) || index < 0 || rows[index]?.status !== 'same') {
+      if (!Number.isSafeInteger(index) || index < 0 || index >= round.commits.length || exceptions.has(index)) {
         throw new Error('回執的 commit 索引無效或重複');
       }
-      Object.assign(rows[index], { status, target });
+      exceptions.set(index, { status, target });
     }
   }
+  function mapping({ sha, subject }, index) {
+    const match = exceptions.get(index);
+    return { source: sha, target: match ? match.target : sha, status: match?.status ?? 'same', subject };
+  }
+  const rows = exceptionsOnly
+    ? [...exceptions.keys()].sort((a, b) => a - b).map(index => ({ index, ...mapping(round.commits[index], index) }))
+    : round.commits.map(mapping);
   console.log(JSON.stringify(rows));
   return 0;
 }
@@ -51,12 +58,15 @@ async function expandRerun(file) {
 export function readVerificationRound(args) {
   const string = { type: 'string' };
   const { values } = parseArgs({ args, options: {
-    file: string, index: string, head: string, part: string, 'expand-rerun': string,
+    file: string, index: string, head: string, part: string, 'expand-rerun': string, 'exceptions-only': { type: 'boolean' },
   } });
   if (values['expand-rerun'] !== undefined) {
-    if (Object.keys(values).length !== 1) throw new Error('--expand-rerun 須單獨使用');
-    return expandRerun(values['expand-rerun']);
+    if (Object.keys(values).some(key => !['expand-rerun', 'exceptions-only'].includes(key))) {
+      throw new Error('--expand-rerun 須單獨使用或搭配 --exceptions-only');
+    }
+    return expandRerun(values['expand-rerun'], values['exceptions-only']);
   }
+  if (values['exceptions-only']) throw new Error('--exceptions-only 須搭配 --expand-rerun');
   if (!values.file || !values.head) throw new Error('請以 --file 與 --head 指定回執的驗證紀錄及受測 HEAD');
   const index = Number(values.index);
   if (!Number.isSafeInteger(index) || index < 0 || String(index) !== values.index) throw new Error('roundIndex 無效');
