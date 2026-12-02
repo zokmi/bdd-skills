@@ -332,9 +332,19 @@ test('mark checks the current index contents when both lock acquisitions see ide
   }
 });
 
+async function registeredArchive(t) {
+  const f = await fixture(t);
+  const archive = path.join(f.root, 'registered.zip');
+  const bytes = await readFile(f.source);
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  await mkdir(f.root);
+  await writeFile(archive, bytes);
+  await writeFile(f.index, JSON.stringify({ event: 'created', archive, sha256 }) + '\n');
+  return { ...f, archive };
+}
+
 test('mark reads only registered files and replays an unchanged index once', async t => {
-  const { root, source, index, importArgs, run } = await fixture(t);
-  const { archive } = await run(...importArgs);
+  const { root, source, index, archive } = await registeredArchive(t);
   const mark = file => archiveIndexCommand(['--mark', '--archive-root', root, '--archive', file, '--status', 'local-only']);
   const original = fs.createReadStream;
   const reads = [];
@@ -367,8 +377,7 @@ test('mark reads only registered files and replays an unchanged index once', asy
 });
 
 test('mark rejects a file replaced with equal bytes after hashing and before appending', async t => {
-  const { root, index, importArgs, run } = await fixture(t);
-  const { archive } = await run(...importArgs);
+  const { root, index, archive } = await registeredArchive(t);
   const before = await readFile(index);
   const open = fs.promises.open;
   let lockAttempts = 0;

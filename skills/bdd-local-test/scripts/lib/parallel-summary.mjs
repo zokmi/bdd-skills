@@ -151,9 +151,11 @@ function engineeringResults(assigned, submitted, round, checkEvidence, total) {
 function historicalFeatureReader(submissions) {
   const revisions = new Map();
   function revision(repo, head) {
-    const key = JSON.stringify([repo, head]);
-    if (!revisions.has(key)) revisions.set(key, { paths: new Set(), ids: new Map() });
-    return revisions.get(key);
+    let heads = revisions.get(repo);
+    if (!heads) revisions.set(repo, heads = new Map());
+    let state = heads.get(head);
+    if (!state) heads.set(head, state = { paths: new Set(), ids: new Map() });
+    return state;
   }
   for (const { prepared, approved, bound } of submissions) {
     if (!bound || !approved.revision || !prepared || prepared.error ||

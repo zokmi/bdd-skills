@@ -12,12 +12,32 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { addSnapshots, fileEntry, sourceFiles } from '../scripts/lib/archive-pack.mjs';
 import { archiveCommand } from '../scripts/lib/archive.mjs';
+import { loadBddOutputConfig } from '../scripts/lib/bdd-output-config.mjs';
 import { verifyReportEvidence } from '../scripts/lib/archive-report.mjs';
 import { archiveLocation, outsideWorktrees, repository, resolveArchiveRoot } from '../scripts/lib/archive-store.mjs';
 import { expandArchive } from '../scripts/lib/extract.mjs';
 import { openZip, writeZip } from '../scripts/lib/zip-io.mjs';
 
 const exec = promisify(execFile);
+
+test('reads a present archive config without a separate existence query', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'bdd-output-config-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const checkout = path.join(dir, 'main');
+  const fallback = path.join(checkout, '.bdd', 'config.json');
+  const output = path.join(dir, 'work', 'topic');
+  const local = path.join(path.dirname(output), 'config.json');
+  await mkdir(path.dirname(fallback), { recursive: true });
+  await mkdir(output, { recursive: true });
+  await writeFile(fallback, '{"location":"main"}');
+  const exists = t.mock.method(fs, 'existsSync');
+  assert.deepEqual(loadBddOutputConfig(output, checkout), { file: fallback, config: { location: 'main' } });
+  await writeFile(local, '\uFEFF{"location":"local"}');
+  assert.deepEqual(loadBddOutputConfig(output, checkout), { file: local, config: { location: 'local' } });
+  assert.equal(exists.mock.callCount(), 0);
+  await writeFile(local, 'bad JSON');
+  assert.throws(() => loadBddOutputConfig(output, checkout), SyntaxError);
+});
 
 test('archive location resolves live worktrees directly and rejects dangling links', async t => {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'bdd-location-')));

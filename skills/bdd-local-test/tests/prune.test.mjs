@@ -178,6 +178,7 @@ async function batchFixture(t, count) {
   const f = await fixture(t);
   await f.publish();
   const items = new Map([[topic, { zip: f.zip, evidence: f.evidence }]]);
+  const events = [];
   for (let i = 1; i < count; i++) {
     const name = 'batch-' + i;
     const zip = path.join(f.root, name + '.zip'), evidence = path.join(f.repo, '.bdd', name, 'evidence');
@@ -186,9 +187,10 @@ async function batchFixture(t, count) {
     const sha256 = await writeBatchArchive(zip, name);
     const created = { event: 'created', archive: zip, repo: f.repo, topic: name, sha256 };
     const status = { event: 'status', archive: zip, status: 'uploaded-verified', attachments: ['1'] };
-    fs.appendFileSync(f.index, [created, status].map(event => JSON.stringify(event)).join('\n') + '\n');
+    events.push(created, status);
     items.set(name, { zip, evidence });
   }
+  if (events.length) fs.appendFileSync(f.index, events.map(event => JSON.stringify(event)).join('\n') + '\n');
   const ordered = fs.readdirSync(path.join(f.repo, '.bdd')).filter(name => items.has(name)).map(name => items.get(name));
   return { ...f, ordered };
 }
