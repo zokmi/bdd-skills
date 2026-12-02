@@ -26,6 +26,8 @@ node "<skill 目錄>/scripts/bdd.mjs" archive-index --list --repo . --issue <單
 node "<skill 目錄>/scripts/bdd.mjs" archive-index --list --repo . --entry "<archive 路徑>"
 ```
 
+盤點封存索引時，用 `--list --count-by-status` 取得命中總數 `count` 與依目前狀態分組的 `byStatus`。可搭配相同的單號、主題、路徑與狀態篩選。此模式只重播索引；核對實體檔案或附件時，再以 `--brief` 或 `--entry` 讀取明細，依交付規則另驗副本。
+
 只核對待下載確認的附件時，加 `--only-status uploaded`。此選項依索引重播後的目前狀態篩選，可搭配 `--brief`、單號、主題或單筆路徑，`count` 是命中數。其餘可用狀態見上表。
 
 `--list` 預設列出完整紀錄。`--issue`、`--topic` 和 `--entry` 可合併篩選，無符合紀錄時回傳空清單。`--archive` 用來定位索引。

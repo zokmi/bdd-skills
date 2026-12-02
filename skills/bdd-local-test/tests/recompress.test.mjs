@@ -41,9 +41,14 @@ test('archive text reuses strict decoders across encodings and after malformed e
   const constructors = t.mock.method(globalThis, 'TextDecoder');
   const utf8 = Buffer.from('內容'), little = Buffer.from('\uFEFF內容', 'utf16le');
   const big = Buffer.from(little).swap16();
-  for (let i = 0; i < 10; i++) {
-    for (const bytes of [utf8, little, big]) assert.equal(decodeArchiveText(bytes), '內容');
-    assert.throws(() => decodeArchiveText(Buffer.from([0xff])), TypeError);
+  for (const [valid, invalid] of [
+    [utf8, Buffer.from([0xe4, 0xb8])], // Incomplete UTF-8 character.
+    [little, Buffer.from([0xff, 0xfe, 0x00, 0xd8])], // Unpaired UTF-16LE high surrogate.
+    [big, Buffer.from([0xfe, 0xff, 0x51])], // Truncated UTF-16BE code unit.
+  ]) {
+    assert.equal(decodeArchiveText(valid), '內容');
+    assert.throws(() => decodeArchiveText(invalid), TypeError);
+    assert.equal(decodeArchiveText(valid), '內容');
   }
   assert.equal(constructors.mock.callCount(), 3);
 });

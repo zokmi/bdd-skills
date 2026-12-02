@@ -79,12 +79,18 @@ function trackedPreflight(repo, topics) {
   const names = topics.flatMap(({ item, roots }) => evidencePaths(repo, item.path, roots));
   for (const [batch, output] of trackedBatches(repo, pathspecBatches(names))) {
     const found = new Map(batch.map(name => [name, '']));
-    for (const file of output.split('\0')) {
-      if (!file) continue;
+    let previousPrefix;
+    for (let start = 0, end; start < output.length; start = end + 1) {
+      end = output.indexOf('\0', start);
+      if (end < 0) end = output.length;
+      // Only the first tracked file under each literal evidence root is reported.
+      if (start === end || (previousPrefix && output.startsWith(previousPrefix, start))) continue;
+      const file = output.slice(start, end);
       // Each literal root is .bdd/<topic>/evidence or .bdd/<topic>/evidence.zip.
       const root = file.split('/', 3).join('/');
       if (!found.has(root)) { found.clear(); break; } // Let Git resolve unexpected path spellings per topic.
       if (!found.get(root)) found.set(root, file);
+      previousPrefix = root + '/';
     }
     for (const [root, file] of found) firstTracked.set(root, file);
   }

@@ -169,6 +169,13 @@ test('brief listings round-trip root-relative and external archive paths to indi
       { archiveRoot: root, count: 1, archives: [full.archives[i]] });
   }
   const empty = { archiveRoot: root, count: 0, archives: [] };
+  assert.deepEqual(await query(...list, '--count-by-status'),
+    { archiveRoot: root, count: 2, byStatus: { 'uploaded-verified': 1, 'local-only': 1 } });
+  assert.deepEqual(await query(...list, '--count-by-status', '--only-status', 'uploaded-verified'),
+    { archiveRoot: root, count: 1, byStatus: { 'uploaded-verified': 1 } });
+  assert.deepEqual(await query(...list, '--count-by-status', '--issue', '24'),
+    { archiveRoot: root, count: 0, byStatus: {} });
+  await assert.rejects(archiveIndexCommand(['--import', '--count-by-status']), /--list/);
   assert.deepEqual(await query(...list, '--entry', relative, '--brief', '--issue', '24'), empty);
   assert.deepEqual(await run(...list, '--entry', 'missing.zip'), empty);
   assert.deepEqual(await query(...list, '--only-status', 'UPLOADED-VERIFIED', '--brief'),
@@ -201,6 +208,10 @@ test('issue and topic replay preserves first creation order and handles re-regis
   ]);
   const brief = await run('--list', '--archive-root', root, '--brief', '--issue', '42', '--topic', 'Ui');
   assert.deepEqual(brief.archives.map(s => s.archive), [first, second].map(name => path.relative(root, name)));
+  events.push(create(removed, '42', { toString: null, valueOf: null }, '7'));
+  await writeFile(index, events.map(row => JSON.stringify(row)).join('\n'));
+  const eligible = await readArchiveStates(index, { topics: new Set(['ui', 'api']) });
+  assert.deepEqual(eligible.map(s => s.archive), [first, second, newer]);
 });
 
 test('archive list options reject writes and surface index errors without partial output', async t => {

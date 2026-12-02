@@ -115,7 +115,7 @@ export async function readArchiveStates(index, { archive, issue, topic, topics, 
       const eventIssue = archiveIssue(event) || (event.issue ?? null);
       if ((wantedIssue && String(eventIssue ?? '').toLowerCase() !== wantedIssue) ||
           (wantedTopic && String(event.topic ?? '').toLowerCase() !== wantedTopic) ||
-          (topics && !topics.has(String(event.topic ?? '').toLowerCase()))) {
+          (topics && (typeof event.topic !== 'string' || !topics.has(event.topic.toLowerCase())))) {
         // Keep the original position if a later creation at this path matches the filters.
         states.set(key, null);
         continue;

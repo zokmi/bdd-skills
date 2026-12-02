@@ -652,6 +652,33 @@ test('bound assignments reject drift in scope, owner, assertions and the reviewe
   assert.match(compareApprovedPlan(loadApprovedPlan(file), records).join('\n'), /reference mismatch/);
 });
 
+test('review rechecks a shared checkout path before accepting its approved groups', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-review-path-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'approved.json');
+  const plan = contractExample('approved-plan');
+  plan.scope = 'non-batch';
+  delete plan.selections;
+  const first = plan.groups[0];
+  plan.groups = Array.from({ length: 5 }, (_, index) => ({
+    ...first, repo: dir, groupId: 'group-' + index,
+    scenarios: [{ ...first.scenarios[0], id: 'SS-' + (10 + index) }],
+  }));
+  writeJson(file, plan);
+  const resolve = fs.realpathSync.native;
+  let reads = 0, moved = false;
+  t.mock.method(fs.realpathSync, 'native', name => {
+    if (name !== dir) return resolve(name);
+    reads++;
+    return moved && reads === 2 ? path.join(dir, 'replacement') : resolve(name);
+  });
+  assert.equal(loadApprovedPlan(file).groups.length, 5);
+  assert.equal(reads, 2);
+  moved = true;
+  reads = 0;
+  assert.throws(() => loadApprovedPlan(file), /Approved repo changed during validation/);
+});
+
 test('invalid or ambiguous approved plans stop before assignments are created', t => {
   const { file, plan } = fixture(t);
   const cases = [

@@ -39,6 +39,11 @@ async function listArchives(index, opts) {
   const status = opts['only-status'] === undefined ? undefined : archiveStatus(opts['only-status']);
   const states = await readArchiveStates(index, { archive, issue: opts.issue, topic: opts.topic });
   const archives = status ? states.filter(state => state.status === status) : states;
+  if (opts['count-by-status']) {
+    const byStatus = Object.create(null);
+    for (const state of archives) byStatus[state.status] = (byStatus[state.status] ?? 0) + 1;
+    return { count: archives.length, byStatus };
+  }
   for (let start = 0; start < archives.length; start += 32) {
     const batch = archives.slice(start, start + 32);
     await Promise.all(batch.map(async state => { state.exists = await exists(state.archive); }));
@@ -237,11 +242,12 @@ async function importArchive(root, index, opts, repoInfo) {
 export async function archiveIndexCommand(args) {
   const flag = { type: 'boolean' }, string = { type: 'string' };
   const { values: opts } = parseArgs({ args, options: {
-    list: flag, brief: flag, entry: string, mark: flag, import: flag, move: flag, commit: string, archive: string, status: string,
+    list: flag, brief: flag, 'count-by-status': flag, entry: string, mark: flag, import: flag, move: flag, commit: string, archive: string, status: string,
     attachment: { ...string, multiple: true }, note: string, 'archive-root': string, repo: string, issue: string, topic: string, 'only-status': string,
   } });
   if ([opts.list, opts.mark, opts.import].filter(Boolean).length !== 1) throw new Error('請擇一指定 --list、--mark 或 --import');
   if (!opts.list && (opts.brief || opts.entry !== undefined)) throw new Error('--brief 與 --entry 僅適用於 --list');
+  if (!opts.list && opts['count-by-status']) throw new Error('--count-by-status 僅適用於 --list');
   if (!opts.list && opts['only-status'] !== undefined) throw new Error('--only-status 僅適用於 --list');
   if (opts.entry === '') throw new Error('--entry 需要指定封存路徑');
   for (const key of ['repo', 'archive', 'archive-root']) {

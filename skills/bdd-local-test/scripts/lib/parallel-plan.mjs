@@ -71,6 +71,7 @@ function checkoutFamilies() {
 function validateScope(groups, commonDir) {
   const groupIds = new Set();
   const owners = new Map();
+  const resolved = new Map(), sharedPaths = new Set();
   function addOwner(key, repo) {
     const previous = owners.get(key);
     if (previous === undefined) {
@@ -90,8 +91,13 @@ function validateScope(groups, commonDir) {
     const groupKey = group.groupId.toLowerCase();
     if (groupIds.has(groupKey)) throw new Error('Duplicate approved group: ' + group.groupId);
     groupIds.add(groupKey);
-    const repo = approvedRepoKey(group.repo);
-    if (!repo) throw new Error('Expected absolute approved repo for group: ' + group.groupId);
+    let repo = resolved.get(group.repo);
+    if (repo) sharedPaths.add(group.repo);
+    else {
+      repo = approvedRepoKey(group.repo);
+      if (!repo) throw new Error('Expected absolute approved repo for group: ' + group.groupId);
+      resolved.set(group.repo, repo);
+    }
     for (const scenario of group.scenarios) {
       if (path.win32.isAbsolute(scenario.feature) || /(^|[\\/])\.\.?([\\/]|$)|[\\:]/.test(scenario.feature) ||
           scenario.feature.includes('//')) {
@@ -106,6 +112,9 @@ function validateScope(groups, commonDir) {
         throw new Error('Duplicate approved engineering check: ' + group.groupId + '/' + check.id);
       }
     }
+  }
+  for (const name of sharedPaths) {
+    if (approvedRepoKey(name) !== resolved.get(name)) throw new Error('Approved repo changed during validation: ' + name);
   }
 }
 
