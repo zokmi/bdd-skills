@@ -26,7 +26,9 @@ test('an engineering-only batch binds its check, actual result, evidence and ver
   const f = fixture(t);
   const [{ feature, id }] = f.group.scenarios;
   fs.writeFileSync(path.join(f.repo, feature), '@' + id + ' @API @#1\nScenario: Amount\n');
-  fs.writeFileSync(path.join(f.repo, path.dirname(feature), 'MODULE.md'), '---\nprefix: SS\npaths:\n  - src/**\n---\n');
+  const manifest = path.join(path.dirname(feature), 'MODULE.md');
+  fs.writeFileSync(path.join(f.repo, manifest), '---\nprefix: SS\npaths:\n  - src/**\n---\n');
+  f.git('add', '-f', '--', manifest);
   f.commit();
   const base = f.git('rev-parse', 'HEAD');
   fs.writeFileSync(f.source, '42\n');
@@ -111,8 +113,7 @@ function gitIn(repo, ...args) {
 }
 
 function commitIn(repo) {
-  gitIn(repo, 'add', '--', '.');
-  gitIn(repo, '-c', 'user.name=Fixture', '-c', 'user.email=bdd@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'change');
+  gitIn(repo, '-c', 'user.name=Fixture', '-c', 'user.email=bdd@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qam', 'change');
 }
 
 const readRevision = repo => JSON.parse(invoke(0, 'parallel-plan', '--revision', repo));
@@ -127,7 +128,7 @@ function repositorySeed() {
     fs.mkdirSync(path.join(repo, 'src'));
     fs.writeFileSync(path.join(repo, 'src', 'amount.txt'), 'original\n');
     gitIn(repo, 'init', '-q', '--template=');
-    gitIn(repo, 'add', '-f', '--', feature);
+    gitIn(repo, 'add', '-f', '--', feature, 'src/amount.txt');
     commitIn(repo);
     const revision = readRevision(repo);
     assert.deepEqual(revision, { head: gitIn(repo, 'rev-parse', 'HEAD'), dirtySha256: null });

@@ -8,6 +8,15 @@ function headingSlug(title) {
   return visible.trim().toLowerCase().replace(/[^\p{L}\p{M}\p{N}\p{Pc} -]/gu, '').replaceAll(' ', '-');
 }
 
+function* reportLines(text) {
+  let start = text.charCodeAt(0) === 0xfeff ? 1 : 0;
+  for (const separator of text.matchAll(/\r\n?|\n/g)) {
+    yield text.slice(start, separator.index);
+    start = separator.index + separator[0].length;
+  }
+  yield text.slice(start);
+}
+
 // Collect line details only when an archive needs to check section contents.
 function scanReport(markdown, visitRow) {
   // A Setext underline promotes the preceding row to a heading.
@@ -20,7 +29,7 @@ function scanReport(markdown, visitRow) {
   const headings = new Set();
   const nextSuffix = new Map();
   let fence, inComment = false, previous = '';
-  for (let line of markdown.replace(/^\uFEFF/, '').split(/\r\n?|\n/)) {
+  for (let line of reportLines(markdown)) {
     line = line.replace(/^(?: {0,3}>[ \t]?)+/, '');
     const marker = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
     if (fence) {

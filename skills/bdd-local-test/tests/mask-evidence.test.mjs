@@ -277,9 +277,10 @@ test('rectangle masking clips to image bounds and refuses to certify invisible o
   assert.equal(JSON.parse(previous).files['evidence/截圖.bmp'].sha256, sha256File(file));
   assert.deepEqual((await run('--apply')).skippedAlreadyMasked, ['evidence/截圖.bmp']);
   saveRule({ rect: [9, 9, 10, 10] });
-  await assert.rejects(run('--apply', '--force'), /covers no pixels/);
+  const apply = () => maskCommand(['--dir', dir, '--apply', '--force']);
+  await assert.rejects(apply(), /covers no pixels/);
   saveRule({ color: 'Transparent' });
-  await assert.rejects(run('--apply', '--force'), /opaque/);
+  await assert.rejects(apply(), /opaque/);
   assert.deepEqual(fs.readFileSync(file), pixels);
   assert.deepEqual(fs.readFileSync(ledger), previous);
   saveRule({});

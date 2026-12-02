@@ -95,20 +95,19 @@ async function markArchive(index, opts) {
     if (!state) throw new Error(`索引裡沒有這個封存檔：${archive}`);
     return state;
   };
-  const initial = await withIndexLock(index, async () => {
+  const initial = await withIndexLock(index, async version => {
+    if (!version) throw new Error(`索引裡沒有這個封存檔：${archive}`);
     const digest = createHash('sha256');
-    const version = await archiveStat(index);
     const state = await registeredState(digest);
     return { version, state, sha256: digest.digest('hex').toUpperCase() };
-  });
+  }, { bigint: true });
   const { sha256, stat: verified } = await checkedHash(archive);
-  return withIndexLock(index, async stat => {
-    if (!stat) throw new Error(`索引裡沒有這個封存檔：${archive}`);
-    const version = await archiveStat(index);
+  return withIndexLock(index, async version => {
+    if (!version) throw new Error(`索引裡沒有這個封存檔：${archive}`);
     // Equal timestamps can hide an in-place edit while the ZIP was being hashed.
     let state;
     if (sameVersion(initial.version, version)) {
-      const digest = await hashStream(createReadStream(index, sequentialReadOptions(stat.size)));
+      const digest = await hashStream(createReadStream(index, sequentialReadOptions(version.size)));
       if (digest === initial.sha256) state = initial.state;
     }
     state ??= await registeredState();
@@ -116,10 +115,10 @@ async function markArchive(index, opts) {
     if (after.nlink !== 1n || !sameVersion(version, after)) throw new Error('封存索引已變動，請重試');
     assertArchiveVersion(archive, verified, await archiveStat(archive));
     if (sha256 !== String(state.sha256).toUpperCase()) throw new Error(`封存檔 SHA-256 與建立時不同（建立 ${state.sha256}、目前 ${sha256}），拒絕登記`);
-    await appendIndexEvents(index, stat, [{ event: 'status', archive: state.archive, status, attachments,
+    await appendIndexEvents(index, version, [{ event: 'status', archive: state.archive, status, attachments,
       note: opts.note ?? '', at: new Date().toISOString() }]);
     return { archive: state.archive, previousStatus: state.status, status, attachments, sha256 };
-  });
+  }, { bigint: true });
 }
 
 function within(root, file) {

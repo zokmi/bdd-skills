@@ -17,7 +17,7 @@ description: 用於撰寫或審核 BDD／Gherkin／feature 驗收情境、維護
 ## 選取本輪範圍
 
 - 固定基準與候選版本，做靜態檢查及 diff 審查。行為不變的純文件可走 FAST、局部行為走 TARGETED，高風險、PR／Release 或指定全套依閘門走 FULL。純工程批次用 `quality-plan --engineering-checks`，核准、派工與結果沿用相同 ID。[品質閘門](references/quality-gate.md)
-- 同單新回饋預設只驗本批。用 `--previous-verification` 對照上批快照，選直接修正、必要前置及受影響回歸。前批項目受影響、重現或被點名才重驗。缺基準或映射依 `blockers` 補正，以本輪 `runId`、選測檔、Feature 與情境 ID 核對送審及派工。[本批選測與擴大範圍](references/scenario-priority.md#同單多批回饋)
+- 同單新回饋預設只驗本批。用 `--previous-verification` 對照上批快照，選直接修正、必要前置及受影響回歸。前批項目受影響、重現或被點名才重驗。缺基準或映射依 `blockers` 補正，以本輪 `runId`、選測檔、Feature 與情境 ID 核對送審及派工。[本批選測與擴大範圍](references/quality-gate-batch.md)
 
 ## 執行與複測
 

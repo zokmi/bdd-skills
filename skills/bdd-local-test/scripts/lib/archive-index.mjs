@@ -6,10 +6,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { sequentialReadOptions } from './archive-limits.mjs';
 import { isCliEntry } from './cli-entry.mjs';
 
-async function indexStat(index) {
+async function indexStat(index, options) {
   try {
-    const stat = await lstat(index);
-    if (!stat.isFile() || stat.nlink !== 1) throw new Error(`封存索引不是獨立的一般檔案：${index}`);
+    const stat = await lstat(index, options);
+    if (!stat.isFile() || Number(stat.nlink) !== 1) throw new Error(`封存索引不是獨立的一般檔案：${index}`);
     return stat;
   } catch (err) {
     if (err.code !== 'ENOENT') throw err;
@@ -17,7 +17,7 @@ async function indexStat(index) {
   }
 }
 
-export async function withIndexLock(index, callback) {
+export async function withIndexLock(index, callback, statOptions) {
   await mkdir(path.dirname(index), { recursive: true });
   const lockPath = index + '.lock';
   const expiration = Date.now() + 5000;
@@ -31,7 +31,7 @@ export async function withIndexLock(index, callback) {
     }
   }
   try {
-    return await callback(await indexStat(index));
+    return await callback(await indexStat(index, statOptions));
   } finally {
     await lock.close();
     await unlink(lockPath);
@@ -181,7 +181,7 @@ export async function appendIndexEvents(index, stat, events) {
     let prefix = '';
     if (stat?.size) {
       const last = Buffer.alloc(1);
-      await output.read(last, 0, 1, stat.size - 1);
+      await output.read(last, 0, 1, Number(stat.size) - 1);
       if (last[0] !== 10) prefix = '\n';
     }
     const data = Buffer.from(prefix + events.map(event => JSON.stringify(event)).join('\n') + '\n');
@@ -189,7 +189,7 @@ export async function appendIndexEvents(index, stat, events) {
     await output.sync();
   } catch (err) {
     failed = true;
-    if (stat) await output.truncate(stat.size);
+    if (stat) await output.truncate(Number(stat.size));
     throw err;
   } finally {
     await output.close();

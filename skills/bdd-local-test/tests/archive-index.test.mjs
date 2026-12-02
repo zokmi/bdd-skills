@@ -346,6 +346,7 @@ async function registeredArchive(t) {
 test('mark reads only registered files and replays an unchanged index once', async t => {
   const { root, source, index, archive } = await registeredArchive(t);
   const mark = file => archiveIndexCommand(['--mark', '--archive-root', root, '--archive', file, '--status', 'local-only']);
+  const stats = t.mock.method(fs.promises, 'lstat');
   const original = fs.createReadStream;
   const reads = [];
   const parse = JSON.parse;
@@ -366,12 +367,15 @@ test('mark reads only registered files and replays an unchanged index once', asy
     assert.deepEqual(reads, [index]);
     reads.length = 0;
     createdEvents = 0;
+    stats.mock.resetCalls();
     await mark(archive);
+    assert.equal(stats.mock.calls.filter(({ arguments: [file] }) => file === index).length, 4);
     assert.deepEqual(reads, [index, archive, index]);
     assert.equal(createdEvents, 1);
   } finally {
     output.mock.restore();
     hook.mock.restore();
+    stats.mock.restore();
     syncBuiltinESMExports();
   }
 });
