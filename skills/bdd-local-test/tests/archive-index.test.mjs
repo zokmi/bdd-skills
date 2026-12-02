@@ -15,6 +15,25 @@ import { archiveIndexCommand } from '../scripts/lib/archive-manager.mjs';
 const exec = promisify(execFile);
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
 
+test('consecutive status events resolve an identical absolute archive path once', async t => {
+  const { root, index } = await fixture(t);
+  await mkdir(root);
+  const archive = path.join(root, '保留.zip');
+  const rows = [{ event: 'created', archive }, ...Array.from({ length: 40 }, (_, i) => ({
+    event: 'status', archive, status: 'uploaded', attachments: [i],
+  }))];
+  await writeFile(index, rows.map(row => JSON.stringify(row)).join('\n'));
+  const resolve = path.resolve;
+  let calls = 0;
+  t.mock.method(path, 'resolve', (...args) => {
+    if (args.length === 1 && args[0] === archive) calls++;
+    return resolve(...args);
+  });
+  const [state] = await readArchiveStates(index);
+  assert.deepEqual(state.attachments, [39]);
+  assert.equal(calls, 1);
+});
+
 test('large filtered index replay hashes only the captured bytes in bounded sequential reads', async t => {
   const { root, index } = await fixture(t);
   await mkdir(root);

@@ -60,7 +60,7 @@ function fixture(t, env = process.env) {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd cli 測試-'));
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', ['-C', repo, ...args]);
-  git('init', '-q');
+  git('init', '-q', '--template=');
   const run = (...args) => {
     const result = spawnSync(process.execPath, [cli, 'gitignore', '--repo', repo, ...args], { encoding: 'utf8', env });
     assert.ok(result.stdout, result.stderr);

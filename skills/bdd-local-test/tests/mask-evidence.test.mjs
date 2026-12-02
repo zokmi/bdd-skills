@@ -35,13 +35,17 @@ test('status and concurrent marks retain existing ledger fields and detect later
   fs.writeFileSync(ledger, '\uFEFF' + JSON.stringify({ schema: 1, files: {
     'evidence/舊.png': { sha256: sha256File(a).toLowerCase(), method: 'css', note: '歷史紀錄' },
   } }));
-  assert.equal((await run('--status')).masked, 1);
-  await assert.rejects(run('--mark', '--method', 'exempt'), /--note/);
+  let status;
+  t.mock.method(console, 'log', value => { status = JSON.parse(value); });
+  await maskCommand(['--dir', dir, '--status']);
+  assert.equal(status.masked, 1);
+  await assert.rejects(maskCommand(['--dir', dir, '--mark', '--method', 'exempt']), /--note/);
   await Promise.all([
     run('--mark', '--method', 'css', '--pattern', 'NEW#?.WEBP'),
     run('--mark', '--method', 'exempt', '--note', 'synthetic', '--pattern', 'evidence/othe[r].gif'),
   ]);
-  assert.equal((await run('--status')).masked, 3);
+  await maskCommand(['--dir', dir, '--status']);
+  assert.equal(status.masked, 3);
   const saved = JSON.parse(fs.readFileSync(ledger, 'utf8'));
   assert.equal(saved.schema, 1);
   assert.equal(saved.files['evidence/舊.png'].note, '歷史紀錄');

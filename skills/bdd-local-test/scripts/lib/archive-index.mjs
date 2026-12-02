@@ -100,8 +100,15 @@ export async function readArchiveStates(index, { archive, issue, topic, includeV
   const states = new Map();
   const wanted = archive && archiveKey(archive);
   const wantedIssue = issue?.toLowerCase(), wantedTopic = topic?.toLowerCase();
+  let previousArchive, previousKey;
   for await (const event of indexEvents(index, await indexStat(index), key => states.get(key)?.issue, digest)) {
-    const key = archiveKey(event.archive);
+    let key = previousKey;
+    if (!key || event.archive !== previousArchive) {
+      key = archiveKey(event.archive);
+      // Only absolute names remain independent of the caller's working directory between reads.
+      previousArchive = path.isAbsolute(event.archive) ? event.archive : undefined;
+      previousKey = previousArchive && key;
+    }
     if (wanted && wanted !== key) continue;
     if (event.event === 'created') {
       const eventIssue = archiveIssue(event) || (event.issue ?? null);

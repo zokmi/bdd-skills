@@ -1281,3 +1281,21 @@ test('native module queries and quality plans share the same scenario index', t 
   fs.writeFileSync(path.join(emptyModule, 'MODULE.md'), '---\nprefix: MT\npaths:\n  - other/**\n---\n');
   assert.equal(run(0, 'modules', '--next-id', '--module', 'empty').next, 'MT-01');
 });
+
+test('stored preview exposes the exact reviewed path scope independently of feature rows', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-preview-paths-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'preview.json');
+  const header = { bddStatus: 'BLOCKED', staticPassed: false };
+  const log = t.mock.method(console, 'log', () => {});
+  const run = paths => {
+    const bytes = JSON.stringify({ ...header, selected: [], lint: [], unmatched: [], paths });
+    fs.writeFileSync(file, bytes);
+    qualityPlan(['--read-preview', file, '--sha256', createHash('sha256').update(bytes).digest('hex'), '--section', 'paths']);
+  };
+  for (const paths of [[], ['退貨/A B.ts', 'old.ts', 'rename.ts', 'old.ts', ' ']]) {
+    run(paths);
+    assert.deepEqual(JSON.parse(log.mock.calls.at(-1).arguments[0]), { ...header, paths });
+  }
+  for (const invalid of [undefined, null, 'file', [''], [1]]) assert.throws(() => run(invalid), /paths/);
+});

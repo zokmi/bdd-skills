@@ -164,13 +164,13 @@ export function groupEvidenceChecker(root, rows) {
 // editablePaths uses PowerShell string wildcards: * and ? also match separators,
 // [a-z] is a character class, and a backtick quotes the following character.
 export function wildcard(pattern, ignoreCase = process.platform === 'win32') {
-  const tokens = pattern.match(/\x60[\s\S]|\[(?:\x60[\s\S]|[^\]])+\]|[\s\S]/g) || [];
+  const tokens = pattern.match(/\x60[\s\S]|\[(?:\x60[\s\S]|[^\]])+\]|[^\x60[*?]+|[\s\S]/g) || [];
   const escape = char => char.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&');
   const regex = tokens.map(token => {
     if (token === '*') return '[\\s\\S]*';
     if (token === '?') return '[\\s\\S]';
     if (token.length > 1 && token.startsWith('\x60')) return escape(token.slice(1));
-    if (token.length > 1) {
+    if (token.length > 1 && token[0] === '[') {
       const chars = token.slice(1, -1).match(/\x60[\s\S]|[\s\S]/g);
       return '[' + chars.map(c => c === '-' ? '-' : '\\u' + c.at(-1).charCodeAt(0).toString(16).padStart(4, '0')).join('') + ']';
     }
