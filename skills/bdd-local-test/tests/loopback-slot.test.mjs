@@ -20,7 +20,7 @@ function fixture(t) {
   const registry = path.join(tmp, 'registry');
   const repo = path.join(tmp, 'repo');
   const git = (...args) => execFileSync('git', args, { cwd: tmp, encoding: 'utf8' }).trim();
-  git('init', '-q', repo);
+  git('init', '-q', '--template=', repo);
   const env = { ...process.env, BDD_LOOPBACK_REGISTRY_DIR: registry };
   const allocate = async (...args) => {
     const { stdout } = await run(process.execPath, [cli, 'loopback-slot', ...args], { cwd: repo, env });

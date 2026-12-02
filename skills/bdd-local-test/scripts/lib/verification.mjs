@@ -161,7 +161,7 @@ async function record(file, opts) {
   }));
   const checkout = checkoutMetadata('.', { forWorktreeSnapshot: !opts.head || opts.head === 'HEAD' });
   const { root, head: currentHead, branch } = checkout;
-  const resolveCommit = ref => ref === 'HEAD' ? currentHead : commit(root, ref);
+  const resolveCommit = ref => ref === 'HEAD' || ref === currentHead ? currentHead : commit(root, ref);
   const head = resolveCommit(opts.head || 'HEAD');
   const sources = opts['engineering-assignment']
     ? assignedSources(opts['engineering-assignment'], opts['engineering-check'], root, currentHead, head) : [];

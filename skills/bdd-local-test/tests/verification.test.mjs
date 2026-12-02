@@ -661,7 +661,9 @@ test('same resolved commits skip empty Git ranges and keep working, staged and e
   assert.equal(recordQueries.filter(argv => argv.includes('HEAD^{commit}')).length, 1);
   assert.equal(previewQueries.filter(argv => argv.includes('HEAD^{commit}')).length, 1);
   assert.equal(previewQueries.filter(argv => argv.includes('--show-toplevel')).length, 1);
-  const explicit = run(0, '--record', '--base', 'HEAD', '--commits', 'HEAD');
+  const pinnedTrace = path.join(output, 'pinned.ndjson');
+  const explicit = traced(args('--record', '--head', base, '--base', base, '--commits', 'HEAD'), pinnedTrace);
+  assert.ok(!commands(pinnedTrace).some(argv => argv.includes(base + '^{commit}')));
   assert.deepEqual(explicit.commits.map(entry => entry.sha), [base]);
   assert.ok(Object.hasOwn(explicit.files, 'readme'));
   const missing = '1'.repeat(base.length);

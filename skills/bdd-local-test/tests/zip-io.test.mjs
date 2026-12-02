@@ -90,8 +90,9 @@ test('large evidence uses larger sequential reads and changed sources still fail
     assert.deepEqual(reads.get(large), [1024 ** 2, 1024 ** 2]);
     assert.deepEqual(reads.get(zip), [1024 ** 2]);
     assert.ok(reads.get(small).every(size => size < 1024 ** 2));
-    data[0] ^= 1;
-    await fs.writeFile(large, data);
+    const source = await fs.open(large, 'r+');
+    try { await source.write(Buffer.from([data[0] ^ 1]), 0, 1, 0); }
+    finally { await source.close(); }
     const failed = path.join(dir, 'failed.zip');
     await assert.rejects(writeVerifiedArchive(failed, plan, manifest), /封存內容不符/);
     await assert.rejects(fs.stat(failed), { code: 'ENOENT' });

@@ -464,6 +464,7 @@ function selectPlan(v, { repo, head, issueScope, risk, staticPassed, previous },
   }
   const selected = [];
   const issueTag = '@#' + v.issue;
+  const reviewedModules = new Map(scope.map(item => [item.module, item]));
   for (const m of index.modules) {
     if (level === 'FAST') continue;
     if (level === 'TARGETED' && !affected.has(m.name)) {
@@ -476,7 +477,7 @@ function selectPlan(v, { repo, head, issueScope, risk, staticPassed, previous },
       continue;
     }
     const features = m.features();
-    const reviewed = scope.find(s => s.module === m.name);
+    const reviewed = reviewedModules.get(m.name);
     const mappedIds = reviewed?.selection === 'mapped' ? new Set(reviewed.mappings.map(row => row.id)) : null;
     const byIssue = !reviewed && level === 'TARGETED' && v.issue && features.every(f => !f.requiresFullFeature) &&
       features.some(f => f.scenarios.some(s => s.tags.includes(issueTag))) &&

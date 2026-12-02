@@ -19,7 +19,7 @@ export function worktreeFixture({ defaultRegistry = false } = {}) {
   }
   function init(name) {
     const repo = path.join(root, name);
-    git('init', '-q', repo);
+    git('init', '-q', '--template=', repo);
     git('-C', repo, '-c', 'user.name=BDD', '-c', 'user.email=bdd@example.invalid', '-c', 'commit.gpgsign=false',
       'commit', '--allow-empty', '-qm', 'fixture');
     return repo;
