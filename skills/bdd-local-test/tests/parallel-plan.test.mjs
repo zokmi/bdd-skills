@@ -206,7 +206,7 @@ test('multi-template batch publishes complete assignments with bounded revision 
   t.mock.method(console, 'log', line => output.push(line));
   const oldTrace = process.env.GIT_TRACE2_EVENT;
   process.env.GIT_TRACE2_EVENT = trace;
-  try { assert.equal(parallelPlan(['--plan', f.file, ...args]), 0); }
+  try { assert.equal(parallelPlan(['--plan', f.file, ...args, '--relative-assignments']), 0); }
   finally {
     if (oldTrace === undefined) delete process.env.GIT_TRACE2_EVENT;
     else process.env.GIT_TRACE2_EVENT = oldTrace;
@@ -216,7 +216,11 @@ test('multi-template batch publishes complete assignments with bounded revision 
     .filter(event => event.event === 'start');
   assert.equal(queries.filter(event => event.argv.includes('status')).length, 2);
   assert.equal(queries.filter(event => event.argv.includes('--show-toplevel')).length, 1);
-  const { assignments } = JSON.parse(output[0]);
+  const receipt = JSON.parse(output[0]);
+  assert.equal(receipt.groupsDir, path.join(destination, 'groups'));
+  assert.equal(receipt.assignments, undefined);
+  assert.ok(receipt.assignmentPaths.every(file => !path.isAbsolute(file)));
+  const assignments = receipt.assignmentPaths.map(file => path.join(receipt.groupsDir, file));
   const paths = plan.groups.map(g => path.join(destination, 'groups', g.groupId, 'coordination', 'attempt-1', 'assignment.json'));
   assert.deepEqual(assignments, paths);
   for (const [index, file] of assignments.entries()) {

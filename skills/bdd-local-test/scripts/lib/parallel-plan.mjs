@@ -245,7 +245,7 @@ function checkPlanBeforePublication(plan) {
   }
 }
 
-function publishAssignments(plan, manifest, outputDir) {
+function publishAssignments(plan, manifest, outputDir, relativeAssignments) {
   const templates = parseJson(fs.readFileSync(manifest), manifest);
   if (!Array.isArray(templates) || !templates.length || templates.some(file => typeof file !== 'string' || !file.trim())) {
     throw new Error('Expected a nonempty JSON array of template file paths');
@@ -285,7 +285,9 @@ function publishAssignments(plan, manifest, outputDir) {
     const issues = liveRevisionIssues(plan.groups, records);
     if (issues.length) throw new Error(issues.join('\n'));
     fs.renameSync(staged, groupsDir);
-    return { runId: plan.runId, approvedPlan: plan.reference, assignments: paths.map(file => path.join(groupsDir, file)) };
+    const receipt = { runId: plan.runId, approvedPlan: plan.reference };
+    if (relativeAssignments) return { ...receipt, groupsDir, assignmentPaths: paths };
+    return { ...receipt, assignments: paths.map(file => path.join(groupsDir, file)) };
   } catch (error) {
     if (staged) fs.rmSync(staged, { recursive: true, force: true, maxRetries: 3 });
     fs.rmdirSync(destination);
@@ -343,7 +345,7 @@ export function parallelPlan(args) {
     const { values } = parseArgs({ args, options: {
       plan: { type: 'string' }, revision: { type: 'string' }, template: { type: 'string' }, report: { type: 'boolean' },
       templates: { type: 'string' }, 'output-dir': { type: 'string' }, assignment: { type: 'string', multiple: true }, output: { type: 'string' },
-      brief: { type: 'boolean' },
+      brief: { type: 'boolean' }, 'relative-assignments': { type: 'boolean' },
     } });
     if (values.revision !== undefined) {
       if (!values.revision || Object.keys(values).length !== 1) throw new Error('Use --revision <checkout root> on its own.');
@@ -354,6 +356,7 @@ export function parallelPlan(args) {
       throw new Error('Expected --plan and one of --template, --templates, --report, or --assignment.');
     }
     if (values.brief && !values.assignment) throw new Error('--brief requires --assignment.');
+    if (values['relative-assignments'] && !values.templates) throw new Error('--relative-assignments requires --templates.');
     if (values.output !== undefined && (!values.output || !(values.template || values.report))) {
       throw new Error('--output requires --template or --report and a new file path');
     }
@@ -373,7 +376,7 @@ export function parallelPlan(args) {
       if (values.output) writeNewFile(values.output, json + '\n');
       else console.log(json);
     } else if (values.templates) {
-      console.log(JSON.stringify(publishAssignments(plan, values.templates, values['output-dir'])));
+      console.log(JSON.stringify(publishAssignments(plan, values.templates, values['output-dir'], values['relative-assignments'])));
     } else if (values.report) {
       const issues = liveRevisionIssues(plan.groups);
       if (issues.length) throw new Error(issues.join('\n'));

@@ -245,6 +245,26 @@ test('a destination edited after verification keeps the edit and rolls back earl
   assert.deepEqual(fs.readFileSync(existing), edit);
 });
 
+test('consecutive aliases reuse an exact source and still reject an alias as a source', async t => {
+  const to = path.resolve('destination'), folder = path.join(to, 'topic');
+  const aliases = Object.fromEntries(Array.from({ length: 48 }, (_, i) => ['alias-' + i, 'nested/data']));
+  function inventory() {
+    const bytes = Buffer.from(JSON.stringify({ topic: 'topic', aliases }));
+    return planArchiveInventory([{ name: 'topic/nested/data', size: 1 },
+      { name: 'topic/bdd-manifest.json', size: bytes.length, open: async () => [bytes] }], to);
+  }
+  const join = path.join;
+  let sourceLookups = 0;
+  t.mock.method(path, 'join', (...parts) => {
+    if (parts[0] === folder && parts[1] === 'nested' && parts[2] === 'data') sourceLookups++;
+    return join(...parts);
+  });
+  assert.equal((await inventory()).files.size, 49);
+  assert.equal(sourceLookups, 1);
+  aliases.invalid = 'alias-0';
+  await assert.rejects(inventory(), /alias 無效/);
+});
+
 test('limits count both payloads and aliases before publishing', async t => {
   const opts = fixture(t);
   await writeZip(opts.archive, archiveEntries());

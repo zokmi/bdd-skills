@@ -245,10 +245,11 @@ test('mixed and truncated histories classify original SHAs, tag objects and miss
   const round = run(0, '--record', '--commits', selected.join(','));
   git('tag', '-a', '--no-sign', 'inside', selected[1], '-m', 'ancestor');
   git('tag', '-a', '--no-sign', 'outside', selected[5], '-m', 'divergent');
-  round.commits.push({ ...round.commits[1], sha: git('rev-parse', 'inside') },
-    { ...round.commits[5], sha: git('rev-parse', 'outside') }, { ...round.commits[5], sha: selected[5].toUpperCase() },
+  const [inside, outside, readme] = git('rev-parse', 'inside', 'outside', 'HEAD:readme').split(/\r?\n/);
+  round.commits.push({ ...round.commits[1], sha: inside },
+    { ...round.commits[5], sha: outside }, { ...round.commits[5], sha: selected[5].toUpperCase() },
     { sha: '0'.repeat(base.length), subject: 'absent object', patchId: '' },
-    { sha: git('rev-parse', 'HEAD:readme'), subject: 'not a commit', patchId: '' });
+    { sha: readme, subject: 'not a commit', patchId: '' });
   fs.writeFileSync(path.join(output, 'verification.json'), JSON.stringify({ rounds: [round] }));
 
   function checkFork(branch, from, expected, fallbackShas) {

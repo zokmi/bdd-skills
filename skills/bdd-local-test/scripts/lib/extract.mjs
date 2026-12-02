@@ -89,15 +89,18 @@ export async function planArchiveInventory(entries, destination, {
     for (const field of ['aliases', 'files']) {
       if (manifest[field] != null && !isObject(manifest[field])) throw new Error('封存 manifest 的 ' + field + ' 無效');
     }
+    let previousSource, previousOriginal;
     for (const [name, source] of Object.entries(manifest.aliases ?? {})) {
       const file = zipPath(folder, name);
       const key = pathKey(file);
-      const original = files.get(pathKey(zipPath(folder, source)));
+      const original = previousOriginal && source === previousSource ? previousOriginal : files.get(pathKey(zipPath(folder, source)));
       if (files.has(key) || !original?.entry || key === headerKey) {
         throw new Error('封存 manifest 的 alias 無效：' + name);
       }
       if (files.size >= maxEntries) throw new Error('封存超出還原檔案數上限：' + maxEntries);
       files.set(key, { file, original, size: original.size, mtime: original.mtime });
+      previousSource = source;
+      previousOriginal = original;
     }
     for (const [name, record] of Object.entries(manifest.files ?? {})) {
       const item = files.get(pathKey(zipPath(folder, name)));

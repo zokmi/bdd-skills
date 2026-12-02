@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
+import { promisify } from 'node:util';
 import { captureEvidence } from '../scripts/lib/evidence-screenshot.mjs';
 import { compactGitignoreResult, ensureGitignore } from '../scripts/lib/gitignore.mjs';
 
@@ -35,7 +36,7 @@ for (const entry of [cli, compatibilityCli]) {
   });
 }
 
-test('standalone ESM commands run through a linked installation directory', t => {
+test('standalone ESM commands run through a linked installation directory', async t => {
   const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd linked cli-'));
   const link = path.join(parent, 'plugin #1');
   t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
@@ -44,10 +45,13 @@ test('standalone ESM commands run through a linked installation directory', t =>
     ['bdd.mjs', 1], ['route-snippet.mjs', 2], ['probe-cli-route.mjs', 1],
     ['worktree-cli-session.mjs', 1], ['lib/archive-index.mjs', 1],
   ];
-  for (const [file, expected] of commands) {
-    const result = spawnSync(process.execPath, [path.join(link, file)], { encoding: 'utf8' });
-    assert.equal(result.status, expected, file);
-    assert.ok(result.stderr.trim(), file);
+  const execute = promisify(execFile);
+  const results = await Promise.allSettled(commands.map(([file]) =>
+    execute(process.execPath, [path.join(link, file)], { encoding: 'utf8' })));
+  for (const [i, [file, expected]] of commands.entries()) {
+    assert.equal(results[i].status, 'rejected', file);
+    assert.equal(results[i].reason.code, expected, file);
+    assert.ok(results[i].reason.stderr.trim(), file);
   }
 });
 

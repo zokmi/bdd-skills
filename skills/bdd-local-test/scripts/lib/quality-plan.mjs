@@ -327,7 +327,8 @@ function feedbackPlan(repo, opts, index, result, currentSources) {
   const features = new Map();
   const scenarioById = new Map();
   const entries = new Set(opts['impact-scenario']);
-  const prefixes = new Set([...entries].map(entry => entry.slice(entry.lastIndexOf('=') + 1).split('-')[0]));
+  const requestedIds = new Set([...entries].map(entry => entry.slice(entry.lastIndexOf('=') + 1)));
+  const prefixes = new Set([...requestedIds].map(id => id.split('-')[0]));
   const directories = new Set(result.paths.filter(p => /\.feature$/i.test(p)).map(p => path.posix.dirname(p)));
   for (const mod of index.modules) {
     if (!prefixes.has(mod.prefix) && !directories.has(path.posix.join('.bdd/modules', mod.name))) continue;
@@ -336,7 +337,9 @@ function feedbackPlan(repo, opts, index, result, currentSources) {
       const scenarios = reviewableScenarios(f);
       features.set(f.feature, { module: mod.name, feature: f, rows: scenarios });
       if (entries.size) {
-        for (const s of scenarios) for (const id of s.ids) scenarioById.set(id, scenarioById.has(id) ? null : f);
+        for (const s of scenarios) for (const id of s.ids) {
+          if (requestedIds.has(id)) scenarioById.set(id, scenarioById.has(id) ? null : f);
+        }
       }
     }
   }
