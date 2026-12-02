@@ -832,6 +832,15 @@ test('stored preview reads requested Features in order once and returns engineer
   assert.deepEqual(output.pop(), grouped);
   qualityPlan([...args, '--group-unmatched', '--section', 'engineering']);
   assert.deepEqual(output.pop(), { ...grouped, engineeringChecks });
+  const header = { bddStatus: diagnostics.bddStatus, staticPassed: diagnostics.staticPassed,
+    counts: { lint: 1, unmatched: unmatched.length, blockers: 1 } };
+  for (const name of ['blockers', 'lint', 'unmatched']) {
+    qualityPlan([...args, '--section', name]);
+    assert.deepEqual(output.pop(), { ...header, [name]: diagnostics[name] });
+  }
+  qualityPlan([...args, '--section', 'unmatched', '--group-unmatched']);
+  assert.deepEqual(output.pop(), { ...header, unmatchedCount: unmatched.length, unmatchedGroups: grouped.unmatchedGroups });
+  assert.throws(() => qualityPlan([...args, '--section', 'lint', '--group-unmatched']), /--group-unmatched/);
   assert.throws(() => qualityPlan(['--read-preview', file, '--sha256', '0'.repeat(64), '--group-unmatched']), /SHA-256/);
   for (const flags of [[], ['--base', 'HEAD'], [...args, '--feature', orders.feature],
     [...args, '--section', 'features'], [...args, '--section', 'requires-full-feature']]) {

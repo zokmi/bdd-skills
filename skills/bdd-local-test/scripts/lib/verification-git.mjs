@@ -330,8 +330,11 @@ export async function mapCommits(root, head, last, depth) {
 
 // Git treats shallow boundaries as roots and omits deletions from their missing parents.
 function assertCompleteHistory(root, candidates) {
-  if (!candidates.length || git(root, ['rev-parse', '--is-shallow-repository']).trim() !== 'true') return;
-  const shallowFile = git(root, ['rev-parse', '--git-path', 'shallow']).trimEnd();
+  if (!candidates.length) return;
+  const info = git(root, ['rev-parse', '--is-shallow-repository', '--git-path', 'shallow']);
+  const firstLine = info.indexOf('\n');
+  if (info.slice(0, firstLine).trim() !== 'true') return;
+  const shallowFile = info.slice(firstLine + 1).trimEnd();
   const cutoffs = new Set(readFileSync(path.resolve(root, shallowFile), 'utf8').trim().split(/\r?\n/));
   if (candidates.some(sha => cutoffs.has(sha))) throw new Error('受測範圍的提交歷程不完整，請取得缺少的 Git 歷程');
 }

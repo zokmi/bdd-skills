@@ -162,9 +162,14 @@ function nextId(m) {
 }
 
 function globRegex(glob) {
-  const pattern = glob.replaceAll('\\', '/').match(/\*\*\/|\*\*|\*|\?|[\s\S]/g) || [];
-  const wildcards = { '**/': '(?:.*/)?', '**': '.*', '*': '[^/]*', '?': '[^/]' };
-  return new RegExp('^' + pattern.map(c => wildcards[c] ?? c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('') + '$', 'i');
+  const pattern = glob.replaceAll('\\', '/').replace(/\*\*\/|\*\*|[*?]|[.+^${}()|[\]]/g, token => {
+    if (token === '**/') return '(?:.*/)?';
+    if (token === '**') return '.*';
+    if (token === '*') return '[^/]*';
+    if (token === '?') return '[^/]';
+    return '\\' + token;
+  });
+  return new RegExp('^' + pattern + '$', 'i');
 }
 
 function impactMatcher(modules, fileCount) {

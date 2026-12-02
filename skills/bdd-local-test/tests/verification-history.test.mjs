@@ -291,17 +291,15 @@ test('records touched paths and ordered subjects in one Git query across explici
   fs.writeFileSync(path.join(repo, '.bdd', 'note'), 'internal');
   git('add', '-f', '.');
   git('commit', '-qm', '加入暫存檔');
-  const add = git('rev-parse', 'HEAD');
   fs.unlinkSync(path.join(repo, name));
   git('add', '-u');
   git('commit', '-qm', 'remove');
-  const remove = git('rev-parse', 'HEAD');
   git('merge', '--no-ff', '-qm', 'merge side', 'side');
-  const merge = git('rev-parse', 'HEAD');
+  const [merge, remove, add, sideBlob, blob] = git('rev-parse',
+    'HEAD', 'HEAD^1', 'HEAD^1^', 'HEAD:only-on-side', base + ':readme').split(/\r?\n/);
 
   // Construct the tree directly so even Windows can exercise names containing newlines.
   const multiline = '\nfirst\npath';
-  const blob = git('rev-parse', base + ':readme');
   const tree = execFileSync('git', ['mktree', '-z'], { cwd: repo, encoding: 'utf8',
     input: [multiline, base, 'readme'].map(p => '100644 blob ' + blob + '\t' + p + '\0').join('') }).trim();
   const unnamed = git('commit-tree', tree, '-p', base, '-m', '');
@@ -319,7 +317,7 @@ test('records touched paths and ordered subjects in one Git query across explici
   assert.deepEqual(round.commits.map(c => c.sha), selected);
   assert.deepEqual(round.commits.map(c => c.subject), ['remove', '', 'merge side', '加入暫存檔', '', 'remove', 'merge side']);
   assert.equal(round.commits[1].patchId, '');
-  assert.deepEqual(round.files, { [name]: null, [multiline]: null, [base]: null, 'only-on-side': git('rev-parse', merge + ':only-on-side') });
+  assert.deepEqual(round.files, { [name]: null, [multiline]: null, [base]: null, 'only-on-side': sideBlob });
 
   const queries = fs.readFileSync(trace, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line))
     .filter(event => event.event === 'start').map(event => event.argv);
@@ -330,7 +328,7 @@ test('records touched paths and ordered subjects in one Git query across explici
 
   const record = path.join(output, 'verification.json');
   const published = fs.readFileSync(record);
-  for (const invalid of ['no-such-commit', git('rev-parse', merge + ':only-on-side'), '--not-a-revision']) {
+  for (const invalid of ['no-such-commit', sideBlob, '--not-a-revision']) {
     const rejected = spawnSync(process.execPath, args('--record', '--commits', 'HEAD,' + invalid + ',' + add), {
       cwd: repo, encoding: 'utf8',
     });
@@ -514,9 +512,14 @@ test('a shallow boundary inside a base range cannot stand in for complete histor
   // Both endpoints exist locally, as after separate depth-limited fetches.
   fs.writeFileSync(path.join(repo, '.git', 'shallow'), round.head + '\n');
   assert.equal(git('rev-list', '--count', base + '..HEAD'), '1');
-  const truncated = spawnSync(process.execPath, args('--record', '--base', base), { cwd: repo, encoding: 'utf8' });
+  const trace = path.join(output, 'shallow.ndjson');
+  const truncated = spawnSync(process.execPath, args('--record', '--base', base), {
+    cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: trace },
+  });
   assert.equal(truncated.status, 2);
   assert.match(truncated.stderr, /提交歷程不完整/);
+  const starts = fs.readFileSync(trace, 'utf8').trim().split(/\r?\n/).map(JSON.parse).filter(e => e.event === 'start');
+  assert.equal(starts.filter(e => e.argv.includes('--is-shallow-repository') || e.argv.includes('shallow')).length, 1);
   const legacy = { ...round };
   delete legacy.fileScope;
   fs.writeFileSync(path.join(output, 'verification.json'), JSON.stringify({ rounds: [legacy] }));

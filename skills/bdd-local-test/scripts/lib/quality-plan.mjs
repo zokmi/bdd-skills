@@ -91,11 +91,12 @@ function previewFeatures(selected, paths, compact) {
 
 function readPreview(v) {
   const allowed = ['read-preview', 'sha256', 'feature', 'section', 'compact', 'group-unmatched'];
+  const diagnosticSections = ['lint', 'blockers', 'unmatched'];
   if (v.compact && !v.feature) throw new Error('--read-preview 的 --compact 須搭配 --feature');
   if (!v['read-preview']?.trim() || !/^[a-f\d]{64}$/i.test(v.sha256 ?? '') ||
-      v.feature?.some(name => !name.trim()) || (v.section !== undefined && (!['engineering', 'features', 'requires-full-feature'].includes(v.section) || v.feature)) ||
+      v.feature?.some(name => !name.trim()) || (v.section !== undefined && (!['engineering', 'features', 'requires-full-feature', ...diagnosticSections].includes(v.section) || v.feature)) ||
       Object.keys(v).some(key => !allowed.includes(key))) {
-    throw new Error('請單獨使用 --read-preview <檔案> --sha256 <回執雜湊>，可重複指定 --feature <路徑> 或改用 --section engineering、--section features 或 --section requires-full-feature');
+    throw new Error('請單獨使用 --read-preview <檔案> --sha256 <回執雜湊>，可重複指定 --feature <路徑> 或用 --section engineering、features、requires-full-feature、lint、blockers、unmatched');
   }
   const bytes = fs.readFileSync(v['read-preview']);
   if (sha256Of(bytes) !== v.sha256.toLowerCase()) throw new Error('預覽檔 SHA-256 與回執不同');
@@ -105,6 +106,11 @@ function readPreview(v) {
   if (v.feature) return previewFeatures(plan.selected, v.feature, v.compact);
   if (v.section === 'features' || v.section === 'requires-full-feature') return previewFeaturePaths(plan.selected, v.section);
   const { bddStatus, staticPassed, lint, unmatched, blockers = [] } = plan;
+  if (diagnosticSections.includes(v.section)) {
+    if (!Array.isArray(blockers)) throw new Error('無效的選測預覽檔：blockers 須為陣列');
+    const details = v['group-unmatched'] ? groupUnmatched(unmatched) : { [v.section]: { lint, unmatched, blockers }[v.section] };
+    return { bddStatus, staticPassed, counts: { lint: lint.length, unmatched: unmatched.length, blockers: blockers.length }, ...details };
+  }
   const paths = v['group-unmatched'] ? groupUnmatched(unmatched) : { unmatched };
   const diagnostics = { bddStatus, staticPassed, lint, ...paths, blockers };
   if (v.section === 'engineering') {
@@ -124,8 +130,8 @@ export function qualityPlan(args) {
     'impact-scenario': { type: 'string', multiple: true }, 'batch-path': { type: 'string', multiple: true },
   } });
   const previewFile = v['preview-output'];
-  if (v['group-unmatched'] && (!v['read-preview'] || v.feature || (v.section !== undefined && v.section !== 'engineering'))) {
-    throw new Error('--group-unmatched 須搭配 --read-preview 的診斷查詢或 --section engineering');
+  if (v['group-unmatched'] && (!v['read-preview'] || v.feature || (v.section !== undefined && !['engineering', 'unmatched'].includes(v.section)))) {
+    throw new Error('--group-unmatched 須搭配 --read-preview 的診斷查詢或 --section engineering／unmatched');
   }
   if (v.brief && previewFile === undefined) throw new Error('--brief 須搭配 --preview-output');
   if (v['read-preview'] !== undefined || v.sha256 !== undefined || v.feature !== undefined || v.section !== undefined) {

@@ -48,7 +48,7 @@ test('an archive modified since indexing is preserved together with the existing
 });
 
 test('stages one physical payload for 64 logical files and checks the hash of each alias', async t => {
-  const data = Buffer.alloc(1024 * 1024, 42);
+  const data = Buffer.alloc(128 * 1024 + 1, 42); // A shared stream still spans multiple chunks.
   const digest = sha(data);
   const mtime = new Date('2024-05-06T07:08:10Z');
   const names = Array.from({ length: 64 }, (_, i) => 'evidence/' + i + '.png');
