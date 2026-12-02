@@ -895,3 +895,31 @@ test('engineering assignment binds selected source paths to this checkout even w
   save();
   reject(...flags);
 });
+
+test('verification-round expands a bound compact rerun receipt and rejects conflicting mappings', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-expand-rerun-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'history.json'), receiptFile = path.join(dir, '回執.json');
+  const head = '1'.repeat(40), other = '2'.repeat(40);
+  const round = { head, commits: ['a', 'b', 'c', 'd'].map(subject => ({ sha: head, subject })) };
+  const mapping = ['same', 'subject', 'patch', 'missing'].map((status, i) => ({
+    source: head, target: status === 'same' ? head : status === 'missing' ? null : other, status, subject: round.commits[i].subject,
+  }));
+  const receipt = briefCheck({ verdict: 'rerun', recorded: { head }, commits: mapping }, true, file, 0, round);
+  fs.writeFileSync(file, JSON.stringify({ rounds: [round, { head }] }));
+  const save = value => fs.writeFileSync(receiptFile, '\uFEFF' + JSON.stringify(value));
+  save(receipt);
+  const cmd = spawnSync(process.execPath, [cli, 'verification-round', '--expand-rerun', receiptFile], { encoding: 'utf8' });
+  assert.equal(cmd.status, 0, cmd.stderr);
+  assert.deepEqual(JSON.parse(cmd.stdout), mapping);
+  const run = () => readVerificationRound(['--expand-rerun', receiptFile]);
+  for (const changes of [{ missing: [1] }, { missing: [9] }, { patch: [[2]] }, { subject: null }]) {
+    save({ ...receipt, commitMatches: { ...receipt.commitMatches, ...changes } });
+    await assert.rejects(run, /回執/);
+  }
+  save({ ...receipt, roundIndex: 1 });
+  await assert.rejects(run, /原輪次/);
+  save({ ...receipt, recorded: { head: other } });
+  await assert.rejects(run, /原輪次/);
+  assert.throws(() => readVerificationRound(['--expand-rerun', receiptFile, '--part', 'round']), /單獨/);
+});

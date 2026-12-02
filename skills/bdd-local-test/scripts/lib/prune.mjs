@@ -115,6 +115,7 @@ async function sourceHashes(topic, files) {
 async function archiveCoverage(state, worktrees) {
   const file = state.archive;
   if (!path.isAbsolute(file)) throw new Error('索引封存位置不是絕對路徑');
+  if (typeof state.sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(state.sha256)) throw new Error('封存 SHA-256 不符');
   await outsideWorktrees(file, worktrees);
   checkPhysical(file);
   const version = stat(file);

@@ -17,17 +17,7 @@ node "<skill 目錄>/scripts/bdd.mjs" verification-round --file "<verificationPa
 `commitMatches.missing` 列缺少對應的索引。`patch` 與 `subject` 各列 `[索引, 目標 SHA]`。其餘索引代表 `same`，來源與目標均為原 SHA。每個索引指向原清單的一筆，重複的 SHA 也依位置保留。需要完整明細時可執行以下命令。
 
 ```sh
-node -e "
-const read = file => JSON.parse(require('node:fs').readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
-const { verificationPath, roundIndex, recorded, roundSha256, commitMatches } = read(process.argv[1]);
-const round = read(verificationPath).rounds[roundIndex];
-if (!Number.isSafeInteger(roundIndex) || roundIndex < 0 || !round || round.head !== recorded.head ||
-    require('node:crypto').createHash('sha256').update(JSON.stringify(round)).digest('hex') !== roundSha256)
-  throw Error('原輪次與回執不符');
-const rows = round.commits.map(({ sha, subject }) => ({ source: sha, target: sha, status: 'same', subject }));
-for (const i of commitMatches.missing) Object.assign(rows[i], { status: 'missing', target: null });
-for (const status of ['patch', 'subject'])
-  for (const [i, target] of commitMatches[status]) Object.assign(rows[i], { status, target });
-console.log(JSON.stringify(rows));
-" "<精簡比對回執.json>"
+node "<skill 目錄>/scripts/bdd.mjs" verification-round --expand-rerun "<精簡比對回執.json>"
 ```
+
+回傳依原清單排序的 `source`、`target`、`status` 與 `subject`。回執與原輪次不符、對照索引重複或越界時，以結束碼 2 停止。

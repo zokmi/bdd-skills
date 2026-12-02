@@ -455,14 +455,19 @@ function selectPlan(v, { repo, head, issueScope, risk, staticPassed, previous },
   }
   const affected = new Set(impact.modules.map(m => m.name));
   const scope = problems.length || issueScope === 'batch' ? [] : scenarioImpact(v['impact-scenario'], impact.modules, index, paths);
-  const mappedFeatures = new Set(scope.filter(s => s.mappings.length).flatMap(s => s.changedFeatures));
-  const reviewedFeatures = new Set();
-  if (v.issue) {
-    for (const m of index.modules.filter(m => affected.has(m.name))) {
-      for (const f of m.features()) reviewedFeatures.add(f.feature);
+  const unreviewed = new Set(paths.filter(p => p.startsWith('.bdd/')));
+  if (unreviewed.size) {
+    for (const item of scope) {
+      if (item.mappings.length) for (const file of item.changedFeatures) unreviewed.delete(file);
+    }
+    if (v.issue) {
+      for (const m of index.modules) {
+        if (!unreviewed.size) break;
+        if (affected.has(m.name)) for (const f of m.features()) unreviewed.delete(f.feature);
+      }
     }
   }
-  const requiresFull = paths.some(p => p.startsWith('.bdd/') && !mappedFeatures.has(p) && !reviewedFeatures.has(p));
+  const requiresFull = unreviewed.size > 0;
   let level = 'FULL';
   let reason = '高風險、要求完整驗證或無法可靠界定影響範圍';
   if (!v.full && risk !== 'HIGH' && !problems.length) {

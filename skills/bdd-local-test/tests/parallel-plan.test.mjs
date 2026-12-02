@@ -254,11 +254,15 @@ test('multi-template dispatch cleans up failed staging and preserves an existing
   fs.rmdirSync(destination);
   const secondFile = path.join(f.dir, files[1]);
   const second = JSON.parse(fs.readFileSync(secondFile, 'utf8').replace(/^\uFEFF/, ''));
+  const errors = [];
+  t.mock.method(console, 'error', message => errors.push(message));
+  const publish = () => parallelPlan(['--plan', f.file, ...args]);
   writeJson(secondFile, { ...second, outputDir: f.dir });
-  assert.match(f.run(...args).stderr, /direct child/);
+  assert.equal(publish(), 2);
+  assert.match(errors.pop(), /direct child/);
   assert.ok(!fs.existsSync(destination));
   writeJson(secondFile, { ...second, outputDir: path.join(destination, 'groups', 'A') });
-  assert.equal(f.run(...args).status, 2);
+  assert.equal(publish(), 2);
   assert.ok(!fs.existsSync(destination));
   writeJson(secondFile, second);
   const feature = path.join(f.repo, f.plan.groups[0].scenarios[0].feature);
@@ -272,11 +276,9 @@ test('multi-template dispatch cleans up failed staging and preserves an existing
     }
     return result;
   });
-  const errors = [];
-  t.mock.method(console, 'error', message => errors.push(message));
-  assert.equal(parallelPlan(['--plan', f.file, ...args]), 2);
+  assert.equal(publish(), 2);
   assert.ok(staged);
-  assert.match(errors.join('\n'), /Candidate revision changed/);
+  assert.match(errors.pop(), /Candidate revision changed/);
   assert.ok(!fs.existsSync(destination));
 });
 
