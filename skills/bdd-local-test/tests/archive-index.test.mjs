@@ -15,6 +15,33 @@ import { archiveIndexCommand } from '../scripts/lib/archive-manager.mjs';
 const exec = promisify(execFile);
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
 
+test('large filtered index replay hashes only the captured bytes in bounded sequential reads', async t => {
+  const { root, index } = await fixture(t);
+  await mkdir(root);
+  const row = value => JSON.stringify(value) + '\r\n';
+  const created = { event: 'created', archive: '保留.zip', issue: '42', topic: 'UI', sha256: 'v1' };
+  const ignored = { event: 'created', archive: 'other.zip', issue: '7', topic: 'UI' };
+  const status = { event: 'status', archive: created.archive, status: 'uploaded-verified', attachments: ['1234'] };
+  const header = Buffer.from('\uFEFF' + row(created) + row(ignored));
+  const other = row({ ...status, archive: ignored.archive, attachments: ['x'.repeat(1000)] });
+  const block = Buffer.from(other.repeat(64));
+  const blocks = [header, ...Array(Math.ceil(8 * 1024 ** 2 / block.length)).fill(block), Buffer.from(row(status))];
+  await writeFile(index, blocks);
+  const expected = createHash('sha256');
+  for (const bytes of blocks) expected.update(bytes);
+
+  const digest = createHash('sha256');
+  let reads = 0;
+  const states = await readArchiveStates(index, { issue: '42', topic: 'ui', digest: { update(bytes) {
+    if (++reads === 1) fs.appendFileSync(index, row({ ...status, status: 'superseded' }));
+    digest.update(bytes);
+  } } });
+  assert.equal(digest.digest('hex'), expected.digest('hex'));
+  assert.deepEqual(states.map(s => [s.archive, s.sha256, s.status, s.attachments]),
+    [[created.archive, 'v1', 'uploaded-verified', ['1234']]]);
+  assert.ok(reads <= 16, 'large snapshot was read in ' + reads + ' chunks');
+});
+
 test('group archives infer their issue from both documented dispatch layouts', () => {
   const issueFor = (sourceDir, issue) => archiveIssue({ issue, sourceDir, topic: 'ui' }, { includeBatchDirectory: true });
   assert.equal(issueFor('repo/.bdd/5410-topic/dispatch-R1/groups/ui'), '5410');

@@ -103,43 +103,51 @@ test('parallel summary checks masking hashes and verification rounds, deduplicat
   const stdout = [], stderr = [];
   t.mock.method(console, 'log', line => stdout.push(line));
   t.mock.method(console, 'error', line => stderr.push(line));
-  function checkRejection(name, reason) {
-    const dir = path.join(temp, name);
-    const code = parallelSummary(['--output-dir', dir, '--assignment', assignment]);
-    assert.equal(code, 1, stderr.join('\n') || name);
-    assert.deepEqual(stderr, [], name);
-    const summary = JSON.parse(fs.readFileSync(path.join(dir, 'summary.json'), 'utf8'));
-    assert.equal(stdout.length, 1, name);
-    assert.deepEqual(JSON.parse(stdout.pop()), summary, name);
-    assert.equal(summary.eligibleForReview, false, name);
-    assert.match(summary.issues[0], reason, name);
+  const rejections = [
+    ['interrupted', { result: { taskStatus: 'interrupted' } }, /Task incomplete/],
+    ['stale-attempt', { result: { attempt: a.attempt + 1 } }, /identity mismatch: attempt/],
+    ['wrong-version', { result: { execution: { ...r.execution, serviceVersion: 'old-build' } } }, /Actual version differs/],
+    ['invalid-status', { result: { scenarios: [{ ...r.scenarios[0], status: 'green' }] } }, /Invalid result schema/],
+    ['duplicate-scenario', { result: { scenarios: [...r.scenarios, r.scenarios[0]] } }, /Duplicate result scenario/],
+    ['outside-evidence', { result: { scenarios: [{ ...r.scenarios[0], evidence: ['../outside.json'] }] } }, /Artifact escapes outputDir/],
+    ['missing-evidence', { result: { scenarios: [{ ...r.scenarios[0], evidence: ['missing.json'] }] } }, /Missing artifact/],
+    ['dirty-version', { round: { dirtyPaths: ['src/login.cs'] } }, /Dirty version/],
+    ['missing-dirty-paths', { round: { dirtyPaths: undefined } }, /Incomplete verification round structure/],
+    ['wrong-count', { round: { result: { ...round.result, passed: 2 } } }, /Verification count mismatch/],
+  ];
+  const assignments = rejections.map(([groupId, overrides], index) => {
+    const id = 'SS-' + (20 + index);
+    const caseDir = path.join(group, 'coordination', groupId);
+    const file = path.join(caseDir, 'assignment.json');
+    const verification = { ...r.verification, path: 'verification-' + groupId + '.json' };
+    const result = { ...r, ...overrides.result, groupId, verification };
+    fs.mkdirSync(caseDir);
+    json(file, { ...a, groupId, scenarios: [{ ...scenario, id }] });
+    json(path.join(caseDir, 'result.json'), { ...result, scenarios: result.scenarios.map(row => ({ ...row, id })) });
+    json(path.join(group, verification.path), { rounds: [{
+      ...round, ...overrides.round, scenarios: [{ ...round.scenarios[0], ids: [id] }],
+    }] });
+    return file;
+  });
+  const rejectedDir = path.join(temp, 'rejected');
+  const code = parallelSummary(['--output-dir', rejectedDir, ...assignments.flatMap(file => ['--assignment', file])]);
+  assert.equal(code, 1, stderr.join('\n'));
+  assert.deepEqual(stderr, []);
+  const rejected = JSON.parse(fs.readFileSync(path.join(rejectedDir, 'summary.json'), 'utf8'));
+  assert.equal(stdout.length, 1);
+  assert.deepEqual(JSON.parse(stdout.pop()), rejected);
+  assert.equal(rejected.eligibleForReview, false);
+  assert.deepEqual(rejected.groups.map(group => group.groupId), rejections.map(([name]) => name));
+  for (const [name, , reason] of rejections) {
+    const firstIssue = rejected.issues.find(issue => issue.startsWith(name + ': '));
+    assert.match(firstIssue ?? '', reason, name);
   }
   json(roundFile, { rounds: [round] });
-  for (const [name, overrides, reason] of [
-    ['interrupted', { taskStatus: 'interrupted' }, /Task incomplete/],
-    ['stale-attempt', { attempt: a.attempt + 1 }, /identity mismatch: attempt/],
-    ['wrong-version', { execution: { ...r.execution, serviceVersion: 'old-build' } }, /Actual version differs/],
-    ['invalid-status', { scenarios: [{ ...r.scenarios[0], status: 'green' }] }, /Invalid result schema/],
-    ['duplicate-scenario', { scenarios: [...r.scenarios, r.scenarios[0]] }, /Duplicate result scenario/],
-    ['outside-evidence', { scenarios: [{ ...r.scenarios[0], evidence: ['../outside.json'] }] }, /Artifact escapes outputDir/],
-    ['missing-evidence', { scenarios: [{ ...r.scenarios[0], evidence: ['missing.json'] }] }, /Missing artifact/],
-  ]) {
-    json(resultPath, { ...r, ...overrides });
-    checkRejection(name, reason);
-  }
   fs.unlinkSync(resultPath);
   const missing = run('missing-result', 1, ['--brief']);
   assert.equal(missing.counts['not-run'], 1);
   assert.ok(missing.issues.length > 1);
   json(resultPath, r);
-  for (const [name, overrides, reason] of [
-    ['dirty-version', { dirtyPaths: ['src/login.cs'] }, /Dirty version/],
-    ['missing-dirty-paths', { dirtyPaths: undefined }, /Incomplete verification round structure/],
-    ['wrong-count', { result: { ...round.result, passed: 2 } }, /Verification count mismatch/],
-  ]) {
-    json(roundFile, { rounds: [{ ...round, ...overrides }] });
-    checkRejection(name, reason);
-  }
   const nonexistent = '1'.repeat(head.length);
   json(assignment, { ...a, target: { ...a.target, head: nonexistent } });
   json(roundFile, { rounds: [{ ...round, head: nonexistent }] });

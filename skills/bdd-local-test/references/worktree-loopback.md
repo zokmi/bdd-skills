@@ -1,6 +1,6 @@
 # 在 git worktree 裡測：用 loopback IP 分流
 
-本文件適用 `node scripts/bdd.mjs loopback-slot` 回傳 `isolated=true` 的工作區：worktree 自動隔離。多專案的主 checkout 在 `loopback-slot` 與清理用的 `stop-slot-services` 都加 `--isolate`。一般單專案主 checkout 沿用原 localhost 解析（可能是 IPv6）。啟動或沿用服務前先做[環境確認](local-execution.md)。
+本文件適用 `node scripts/bdd.mjs loopback-slot` 回傳 `isolated=true` 的工作區：worktree 自動隔離。多專案的主 checkout 在 `loopback-slot` 與清理用的 `stop-slot-services` 都加 `--isolate`。一般單專案主 checkout 沿用原 localhost 解析（可能是 IPv6）。啟動或沿用服務前先做[環境確認](environment-confirmation.md)。
 
 多專案同時使用相同 port 時使用同一使用者的 `%USERPROFILE%/.bdd-loopback/registry-v1/` 共用登記與檔案鎖，在服務啟動前預約不同 IP；不使用可能因 sandbox 而不同的 TEMP。`preflight.registryPath` 必須指向相同登記檔。`BDD_LOOPBACK_REGISTRY_DIR` 僅供隔離測試 fixture 覆寫；正式多專案不可各自設成不同目錄。不同使用者、未使用此分配器的服務及綁全部 IP 的程序仍須核對占用；沒有共用登記存取權時先處理權限，不降級為 repo 私有分配。無法取得隔離 IP 時列為阻塞。其他工作區的服務維持運作。
 

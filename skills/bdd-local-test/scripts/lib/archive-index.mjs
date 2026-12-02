@@ -3,6 +3,7 @@ import { lstat, mkdir, open, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
+import { sequentialReadOptions } from './archive-limits.mjs';
 import { isCliEntry } from './cli-entry.mjs';
 
 async function indexStat(index) {
@@ -57,7 +58,7 @@ export function archiveKey(archive) {
 
 async function* indexEvents(index, stat, priorIssue, digest) {
   if (!stat?.size) return;
-  const input = createReadStream(index, { end: stat.size - 1 });
+  const input = createReadStream(index, { ...sequentialReadOptions(stat.size), end: stat.size - 1 });
   // Hash the exact bytes replayed below, before readline decodes UTF-8 and removes line endings.
   if (digest) input.on('data', chunk => digest.update(chunk));
   const lines = createInterface({ input, crlfDelay: Infinity });

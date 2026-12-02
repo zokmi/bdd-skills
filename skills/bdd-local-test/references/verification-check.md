@@ -34,7 +34,7 @@ node "<skill 目錄>/scripts/bdd.mjs" verification --check --brief-rerun --dir "
   只重跑「看起來相關」的情境，等於又用推測取代驗證。
 - `missing` 時核對來源異動與目標版本，本輪需要的情境照跑。確認缺少異動時，在報告〈同步對照〉列出 commit 與實測結果，供使用者決定是否補同步。
 - `subject` 時比對同標題候選與來源 commit 的實際差異。無法跨 repo 執行 git diff 時比對兩邊檔案，差異處優先檢查。
-- 跨 repo 時，[步驟 4 的環境安全確認](local-execution.md#4-執行前的安全確認)要重新做一次——另一個 repo 的連線字串、資料庫、帳號都可能不同。
+- 跨 repo 時，[步驟 4 的環境安全確認](environment-confirmation.md)要重新做一次——另一個 repo 的連線字串、資料庫、帳號都可能不同。
 - 輪次遞增：新一輪的證據檔名加 `R<輪次>_` 前綴（如 `R2_IC-05_列表單價顯示.png`），不覆蓋前一輪的證據。
   舊輪次若有 `evidence.zip`，依舊封存指引保留及核對；要從本機舊封存接續時，
   用 `node "<skill 目錄>/scripts/bdd.mjs" extract --archive <封存檔> --to <repo>/.bdd` 還原（見 [BDD 封存、遮罩與清理](archive.md)）。
