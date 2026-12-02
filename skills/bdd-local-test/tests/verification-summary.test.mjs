@@ -24,7 +24,7 @@ test('summary adopts a recorded round and rejects the same result when its evide
   fs.mkdirSync(path.dirname(feature), { recursive: true });
   fs.writeFileSync(feature, 'Feature: Checkout\n@' + scenario.id + ' @#1 @API\nScenario: Complete order\n');
   const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
-  git('init', '-q');
+  git('init', '-q', '--template=');
   git('add', '.');
   git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
     '-c', 'commit.gpgsign=false', 'commit', '-qm', 'feature');

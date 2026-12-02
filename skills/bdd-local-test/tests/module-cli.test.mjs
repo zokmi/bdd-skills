@@ -278,16 +278,16 @@ test('successive feedback commits select their own cases and reviewed dependenci
   assert.deepEqual(ids(saved), ['PY-02']);
   assert.deepEqual(saved.revision, run('parallel-plan', '--revision', repo));
   assert.ok(saved.revision.dirtySha256);
-  const invalidOutput = (file, base) => spawnSync(process.execPath, [cli, 'quality-plan', '--base', base,
+  const invalidOutput = (file, base) => qualityPlan(['--repo', repo, '--base', base,
     '--issue', '42', '--review-reason', 'batch two', '--static-passed', '--impact-complete',
-    '--run-id', '42-R2', '--output', file], { cwd: repo, encoding: 'utf8' });
-  assert.notEqual(invalidOutput(selectionPath, secondHead).status, 0);
+    '--run-id', '42-R2', '--output', file]);
+  assert.throws(() => invalidOutput(selectionPath, secondHead), { code: 'EEXIST' });
   assert.deepEqual(fs.readFileSync(selectionPath), selectionBytes);
   const visibleFile = path.join(repo, 'selected.json');
-  assert.notEqual(invalidOutput(visibleFile, secondHead).status, 0);
+  assert.throws(() => invalidOutput(visibleFile, secondHead), /被 Git 忽略/);
   assert.equal(fs.existsSync(visibleFile), false);
   const blockedFile = path.join(repo, priorOutput, 'blocked.json');
-  assert.match(invalidOutput(blockedFile, initial).stderr, /BLOCKED/);
+  assert.throws(() => invalidOutput(blockedFile, initial), /BLOCKED/);
   assert.equal(fs.existsSync(blockedFile), false);
 
   // A saved feedback snapshot can be ahead of a checkout restored to an earlier revision.

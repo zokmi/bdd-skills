@@ -66,9 +66,14 @@ export function parseFeature(bytes, feature, hashFeatures = false) {
   let tags = [];
   let lastTagLine;
   let docString;
-  const lines = bytes.toString('utf8').split(/\r\n?|\n/);
-  for (const [i, raw] of lines.entries()) {
-    const line = raw.trim();
+  const text = bytes.toString('utf8');
+  const newline = /\r\n?|\n/g;
+  let next, lineNumber = 0;
+  do {
+    const start = newline.lastIndex;
+    next = newline.exec(text);
+    const line = text.slice(start, next?.index ?? text.length).trim();
+    lineNumber++;
     const delimiter = line.slice(0, 3);
     if (docString) {
       if (delimiter === docString) docString = undefined;
@@ -81,7 +86,7 @@ export function parseFeature(bytes, feature, hashFeatures = false) {
     if (!line || line.startsWith('#')) continue;
     if (line.startsWith('@')) {
       tags.push(...line.split(/\s+/).filter(tag => tag.startsWith('@')));
-      lastTagLine = i + 1;
+      lastTagLine = lineNumber;
       continue;
     }
     if (!tags.length && !line.includes(':') && !line.includes('：')) continue;
@@ -94,14 +99,14 @@ export function parseFeature(bytes, feature, hashFeatures = false) {
         else if (scenarioIdTag.test(tag)) ids.push(tag.slice(1));
       }
       const rows = indexedTitle ? scenarios : unindexedScenarios;
-      rows.push({ line: i + 1, title: title[1], tags, ids, methods });
+      rows.push({ line: lineNumber, title: title[1], tags, ids, methods });
     } else {
       const ids = scenarioIds(tags);
       // Reserve stray IDs for number allocation without treating them as scenarios.
-      if (ids.length) unindexedScenarios.push({ line: i + 1, ids, unattached: true });
+      if (ids.length) unindexedScenarios.push({ line: lineNumber, ids, unattached: true });
     }
     tags = [];
-  }
+  } while (next);
   const result = { feature, scenarios };
   const trailingIds = scenarioIds(tags);
   if (trailingIds.length) unindexedScenarios.push({ line: lastTagLine, ids: trailingIds, unattached: true });

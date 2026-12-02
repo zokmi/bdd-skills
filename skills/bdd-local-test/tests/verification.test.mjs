@@ -745,7 +745,7 @@ test('quality-plan retains the pinned HEAD, submodule ignore and deleted intent-
   git('reset', '-q', '--', 'readme');
 
   // The pinned diffs honor the project's submodule ignore configuration.
-  git('init', '-q', 'nested');
+  git('init', '-q', '--template=', 'nested');
   fs.writeFileSync(file('nested/readme'), 'clean child\n');
   git('-C', 'nested', 'add', 'readme');
   git('-C', 'nested', '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid',

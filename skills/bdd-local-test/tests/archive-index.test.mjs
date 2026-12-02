@@ -122,7 +122,7 @@ test('resolves literal home paths for an archive root and a repository', async t
   const { dir, root, run } = await fixture(t);
   const repo = path.join(dir, 'repo');
   await mkdir(path.join(repo, '.bdd'), { recursive: true });
-  await exec('git', ['-C', repo, 'init', '-q']);
+  await exec('git', ['-C', repo, 'init', '-q', '--template=']);
   await writeFile(path.join(repo, '.bdd', 'config.json'), JSON.stringify({ archiveRoot: '~/store' }));
   assert.equal((await run('--list', '--archive-root', '~/store')).archiveRoot, root);
   assert.equal((await run('--list', '--repo', '~/repo')).archiveRoot, root);
@@ -372,7 +372,7 @@ test('mark reads only registered files and replays an unchanged index once', asy
     createdEvents = 0;
     stats.mock.resetCalls();
     await mark(archive);
-    assert.equal(stats.mock.calls.filter(({ arguments: [file] }) => file === index).length, 4);
+    assert.equal(stats.mock.calls.filter(({ arguments: [file] }) => file === index).length, 3);
     assert.deepEqual(reads, [index, archive, index]);
     assert.equal(createdEvents, 1);
   } finally {

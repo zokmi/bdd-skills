@@ -169,7 +169,7 @@ test('captures a large dirty file in bounded sequential reads, including the las
 
 test('binds the checked-out submodule revision and its actual dirty content', t => {
   const { repo, git, write, capture } = fixture(t);
-  git('init', '-q', 'nested');
+  git('init', '-q', '--template=', 'nested');
   git('-C', 'nested', '-c', 'user.name=Fixture', '-c', 'user.email=bdd@example.invalid',
     '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'nested');
   write('.gitmodules', '[submodule "nested"]\n\tpath = nested\n\turl = ./nested\n');

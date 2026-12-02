@@ -90,15 +90,15 @@ async function markArchive(index, opts) {
   if (status.startsWith('uploaded') && !attachments.length) throw new Error(status + ' 必須以 --attachment 指定 issue 附件 ID 或網址');
   const archive = opts.archive;
   if (!(await exists(index))) throw new Error(`索引裡沒有這個封存檔：${archive}`);
-  const registeredState = async digest => {
-    const [state] = await readArchiveStates(index, { archive, digest });
+  const registeredState = async (version, digest) => {
+    const [state] = await readArchiveStates(index, { archive, digest }, version);
     if (!state) throw new Error(`索引裡沒有這個封存檔：${archive}`);
     return state;
   };
   const initial = await withIndexLock(index, async version => {
     if (!version) throw new Error(`索引裡沒有這個封存檔：${archive}`);
     const digest = createHash('sha256');
-    const state = await registeredState(digest);
+    const state = await registeredState(version, digest);
     return { version, state, sha256: digest.digest('hex').toUpperCase() };
   }, { bigint: true });
   const { sha256, stat: verified } = await checkedHash(archive);
@@ -110,7 +110,7 @@ async function markArchive(index, opts) {
       const digest = await hashStream(createReadStream(index, sequentialReadOptions(version.size)));
       if (digest === initial.sha256) state = initial.state;
     }
-    state ??= await registeredState();
+    state ??= await registeredState(version);
     const after = await archiveStat(index);
     if (after.nlink !== 1n || !sameVersion(version, after)) throw new Error('封存索引已變動，請重試');
     assertArchiveVersion(archive, verified, await archiveStat(archive));
@@ -187,8 +187,8 @@ async function importArchive(root, index, opts, repoInfo) {
   const target = path.join(root, issue, 'legacy', name);
   if (repoInfo) await checkArchiveLocations(root, target, repoInfo.worktrees, warnings);
   if (within(root, source)) throw new Error('來源已在封存庫內，不需要匯入：' + source);
-  async function requireUnregistered() {
-    const [state] = await readArchiveStates(index, { archive: target });
+  async function requireUnregistered(stat) {
+    const [state] = await readArchiveStates(index, { archive: target }, stat);
     if (state) throw new Error('索引已有這個封存檔：' + target);
   }
   const verified = await checkedHash(source, async () => {
@@ -207,7 +207,7 @@ async function importArchive(root, index, opts, repoInfo) {
     const stagedHash = await checkedHash(staged);
     if (stagedHash.sha256 !== verified.sha256) throw new Error('複製後 SHA-256 不符，保留來源：' + source);
     await withIndexLock(index, async stat => {
-      await requireUnregistered();
+      await requireUnregistered(stat);
       let published;
       try {
         let linked = false;

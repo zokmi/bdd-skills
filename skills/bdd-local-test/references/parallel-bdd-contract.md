@@ -19,7 +19,7 @@
 
 ## 停止確認：resource-release.json
 
-主代理發出停止要求時提供唯一 `requestId`、`runId`／`groupId`／`attempt`、`resourceIds` 與原因。核對[停止回覆](parallel-worker.md#收到停止要求時)的身分與 requestId，要求的所有資源均須列出且 `released=true`、`testProcessesStopped=true`、結果檔可讀，才可確認已釋放這些資源。代理中斷或無回應時，實查程序與資源並記錄依據。[停止確認範例](../assets/examples/resource-release.json)
+依[資源釋放確認](parallel-resource-release.md)發出停止要求並核對回覆。
 
 ## 從核准清單產生派工
 

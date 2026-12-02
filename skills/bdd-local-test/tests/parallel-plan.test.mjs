@@ -674,7 +674,7 @@ test('same scenario cannot be dispatched twice through linked worktrees', t => {
   writeJson(file, plan);
   assert.throws(() => loadApprovedPlan(file), /Duplicate approved scenario/);
   const other = path.join(dir, 'unrelated');
-  git('init', '--quiet', other);
+  git('init', '--quiet', '--template=', other);
   plan.groups[1].repo = other;
   writeJson(file, plan);
   assert.equal(loadApprovedPlan(file).groups.length, 2);

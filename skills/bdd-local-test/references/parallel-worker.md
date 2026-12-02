@@ -26,4 +26,4 @@
 
 ## 收到停止要求時
 
-核對本輪身分、要求的 `resourceIds`、原因與唯一的 `requestId`。保存當輪結果並停止相關測試程序，依[停止確認範例](../assets/examples/resource-release.json)回傳 `resource-release.json`。逐項如實填寫要求的資源是否已釋放、`testProcessesStopped` 與可讀的 `savedResult` 路徑。不同要求使用各自的 requestId。釋放僅表示本組停止使用該資源。
+依[實測組停止回覆](parallel-resource-release.md#實測組回覆)逐一核對資源、保存結果並回覆本次要求。
