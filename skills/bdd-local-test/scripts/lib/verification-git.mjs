@@ -375,7 +375,8 @@ function resolveCommitRefs(root, references) {
 
 export function testedChanges(root, references, base, head, { resolved = false, subjects } = {}) {
   if (references.length) {
-    const shas = resolveCommitRefs(root, references);
+    const pinned = resolved && references.every(ref => (ref === head || ref === base) && fullCommitId.test(ref));
+    const shas = pinned ? references.map(ref => ref.toLowerCase()) : resolveCommitRefs(root, references);
     return { shas, paths: selectedCommitPaths(root, shas, subjects) };
   }
   if (!base) throw new Error('記錄模式需要 --base 或 --commits');

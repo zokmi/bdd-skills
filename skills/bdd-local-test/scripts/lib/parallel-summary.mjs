@@ -311,7 +311,7 @@ function collectSummary(assignments, destination, planFile, queries) {
     const group = approvedGroups.get(a.groupId);
     if (group) group.submissions++;
   }
-  const seen = new Set();
+  const seenByRepo = new Map();
   const versions = new Map();
   const identities = new Set();
   const repos = new Map();
@@ -349,6 +349,11 @@ function collectSummary(assignments, destination, planFile, queries) {
     const { scenarios: results, engineering } = groupResults(a, prepared, approved?.revision && historicalFeatures, groupIssues);
     for (const issue of groupIssues) issues.push(issue);
     const assigned = new Set();
+    let seen = seenByRepo.get(checkout.repoId);
+    if (!seen) {
+      seen = new Set();
+      seenByRepo.set(checkout.repoId, seen);
+    }
     for (const check of a.engineeringChecks ?? []) {
       const planned = approved?.checks.get(check.id);
       if (bound && plan.scope === 'batch' && planned && isDeepStrictEqual(check, planned.check)) {
@@ -361,13 +366,12 @@ function collectSummary(assignments, destination, planFile, queries) {
       const id = scenarioKey(s);
       if (assigned.has(id)) issues.push('Duplicate assigned scenario: ' + label(s));
       assigned.add(id);
-      const globalId = JSON.stringify([checkout.repoId, id]);
-      if (seen.has(globalId)) {
+      if (seen.has(id)) {
         issues.push('Repeated cross-group scenario requires manual review: ' + label(s));
         // A stray submission cannot reserve a scenario owned by an approved group.
         if (!plan) continue;
       }
-      seen.add(globalId);
+      seen.add(id);
       let status = 'not-run';
       const actual = results.get(id);
       if (!actual) issues.push('Missing or unacceptable scenario result: ' + a.groupId + '/' + label(s));

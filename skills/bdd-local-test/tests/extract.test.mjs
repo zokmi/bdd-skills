@@ -34,6 +34,9 @@ test('large staged ZIP payloads group small decompressor chunks into bounded dis
   const { to } = fixture(t);
   const chunk = Buffer.alloc(16 * 1024, 61);
   const chunks = Array(512).fill(chunk);
+  // Mark the boundary between two 1 MiB batches so reordered writes are visible on disk.
+  chunks[63] = Buffer.alloc(chunk.length, 21);
+  chunks[64] = Buffer.alloc(chunk.length, 87);
   const size = chunks.length * chunk.length;
   const counter = { writes: 0 };
   const output = fs.createWriteStream;
@@ -47,7 +50,14 @@ test('large staged ZIP payloads group small decompressor chunks into bounded dis
   const digest = await stageEntry({ size, open: () => Readable.from(chunks) }, to);
   assert.equal(digest, expected.digest('hex').toUpperCase());
   assert.equal(fs.statSync(to).size, size);
-  assert.ok(counter.writes < 64, 'writes: ' + counter.writes);
+  const staged = await fs.promises.open(to);
+  try {
+    const boundary = Buffer.alloc(2);
+    const { bytesRead } = await staged.read(boundary, 0, 2, 64 * chunk.length - 1);
+    assert.equal(bytesRead, 2);
+    assert.deepEqual([...boundary], [21, 87]);
+  } finally { await staged.close(); }
+  assert.ok(counter.writes > 0 && counter.writes < 64, 'writes: ' + counter.writes);
 });
 
 test('inventory checks shared parent chains once and detects ancestor file conflicts', async t => {

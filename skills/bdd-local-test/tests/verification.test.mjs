@@ -24,6 +24,7 @@ test('verification-round reads the selected receipt index and projects original 
   const file = path.join(output, 'verification.json');
   const round = {
     head, base: 'b'.repeat(40), baseRef: 'origin/develop', fileScope: 'base',
+    worktreeSnapshot: { head, tree: 'c'.repeat(40), issue: '5410', outputDir: '.bdd/5410-orders', ref: 'refs/bdd/worktree-snapshots/test/tree' },
     recordedAt: '2026-01-02T03:04:05Z', repo: { name: 'orders', url: '' }, branch: 'main', note: 'reviewed',
     result: { passed: 0, failed: 1, blocked: 0, notRun: 0 }, revision: { head, dirtySha256: null },
     fileModes: { '舊檔名.txt': null }, files: { '舊檔名.txt': null }, dirtyPaths: [], scenarios: [],
@@ -50,6 +51,8 @@ test('verification-round reads the selected receipt index and projects original 
     assert.deepEqual(printed, { roundIndex: index, head, ...fields });
   }
   expectPart(0, 'commits', { commits: round.commits });
+  expectPart(0, 'snapshot', { repo: round.repo, recordedAt: round.recordedAt, worktreeSnapshot: round.worktreeSnapshot });
+  expectPart(1, 'snapshot', {});
   expectPart(0, 'result', {
     recordedAt: round.recordedAt, repo: round.repo, branch: round.branch, base: round.base, baseRef: round.baseRef,
     result: round.result, dirtyPaths: [], revision: round.revision, note: round.note,
@@ -670,7 +673,7 @@ test('same resolved commits skip empty Git ranges and keep working, staged and e
   assert.equal(previewQueries.filter(argv => argv.includes('HEAD^{commit}')).length, 1);
   assert.equal(previewQueries.filter(argv => argv.includes('--show-toplevel')).length, 1);
   const pinnedTrace = path.join(output, 'pinned.ndjson');
-  const explicit = traced(args('--record', '--head', base, '--base', base, '--commits', 'HEAD'), pinnedTrace);
+  const explicit = traced(args('--record', '--head', base, '--base', base, '--commits', base), pinnedTrace);
   assert.ok(!commands(pinnedTrace).some(argv => argv.includes(base + '^{commit}')));
   assert.deepEqual(explicit.commits.map(entry => entry.sha), [base]);
   assert.ok(Object.hasOwn(explicit.files, 'readme'));
@@ -817,7 +820,7 @@ test('verification records named engineering checks without feature files and ke
   }
 });
 
-test('engineering assignment binds selected source paths to this checkout even with an empty commit range', t => {
+test('engineering assignment binds selected source paths to this checkout even with an empty commit range', async t => {
   const { output, repo, git, run, args, base } = fixture(t);
   const assignment = contractExample('assignment');
   const check = (id, file) => ({ id, path: file, action: 'Inspect source', expected: 'Matches config', evidence: 'Log' });
@@ -881,8 +884,11 @@ test('engineering assignment binds selected source paths to this checkout even w
     assert.deepEqual(fs.readFileSync(recordFile), saved);
     return res.stderr;
   };
-  reject('--check', '--engineering-assignment', file);
-  reject('--record', '--base', 'HEAD', '--engineering-assignment', file);
+  for (const mode of [['--check'], ['--record', '--base', 'HEAD']]) {
+    await assert.rejects(verificationCommand(['--dir', output, ...mode, '--engineering-assignment', file]),
+      /--engineering-assignment 須與 --record 及 --engineering-check/);
+    assert.deepEqual(fs.readFileSync(recordFile), saved);
+  }
   reject(...flags, '--engineering-check', 'unknown');
   reject(...flags, '--head', base);
   git('init', '--quiet', '--template=', nested);
