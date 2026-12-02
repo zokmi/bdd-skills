@@ -328,7 +328,6 @@ test('recorded worktrees retain rollback, untracked and scenario deltas across s
   write('src/current.js', 'second batch\n');
   fs.unlinkSync(path.join(repo, 'src/removed.js'));
   write(feature, original.replace('open', 'paid')); // restore OR-01, update OR-02
-  git('gc', '--prune=now', '--quiet');
   const noMappings = previousPlan();
   assert.deepEqual(noMappings.paths, [feature, 'src/current.js', 'src/prior.js', 'src/removed.js']);
   assert.deepEqual([noMappings.base, noMappings.baseHead, noMappings.head], [snapshot.tree, head, head]);
@@ -353,6 +352,8 @@ test('recorded worktrees retain rollback, untracked and scenario deltas across s
   git('reflog', 'expire', '--expire=now', '--all');
   git('gc', '--prune=now', '--quiet');
   const next = previousPlan();
+  // Both detached commits share a tree. After Git GC the saved snapshot must still yield the same deltas.
+  assert.deepEqual(next.paths, noMappings.paths);
   assert.equal(next.baseHead, head);
   assert.equal(next.head, branchHead);
   assert.equal(ok('verification', '--record', '--dir', 'src', '--base', next.baseHead).base, head);

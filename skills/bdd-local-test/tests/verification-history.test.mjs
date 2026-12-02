@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { isAncestor, repoIdentity } from '../scripts/lib/verification-git.mjs';
+import { isAncestor, repoIdentity, testedChanges } from '../scripts/lib/verification-git.mjs';
 import { fixture } from './verification-fixture.mjs';
 
 test('repository identity follows Git remote selection and fetch URL semantics', t => {
@@ -441,6 +441,25 @@ test('base rounds cover merge resolutions, rename endpoints and transient paths 
   fs.writeFileSync(recordFile, JSON.stringify({ rounds: [{ ...old, base: 'f'.repeat(40) }] }));
   const unavailable = run(1, '--check');
   assert.match(unavailable.reasons.join(' '), /無法重建/);
+});
+
+test('criss-cross coverage uses the same common ancestor as a standalone merge-base', t => {
+  const { repo, git, base } = fixture(t);
+  fs.writeFileSync(path.join(repo, 'side-only'), 'left');
+  git('add', 'side-only');
+  const leftTree = git('write-tree');
+  const rightTree = base + '^{tree}';
+  const left = git('commit-tree', leftTree, '-p', base, '-m', 'left');
+  const right = git('commit-tree', rightTree, '-p', base, '-m', 'right');
+  const first = git('commit-tree', leftTree, '-p', left, '-p', right, '-m', 'first merge');
+  const second = git('commit-tree', rightTree, '-p', right, '-p', left, '-m', 'second merge');
+  assert.deepEqual(new Set(git('merge-base', '--all', first, second).split(/\r?\n/)), new Set([left, right]));
+  // Both merges keep their first parent's tree, so only the chosen common base can contribute paths.
+  for (const [from, to] of [[first, second], [second, first]]) {
+    const ancestor = git('merge-base', from, to);
+    const expected = git('diff', '--name-only', ancestor, to).split(/\r?\n/).filter(Boolean);
+    assert.deepEqual(testedChanges(repo, [], from, to).paths, expected);
+  }
 });
 
 test('base coverage includes a parent resolution in the net diff from the common ancestor', t => {

@@ -378,10 +378,15 @@ export function testedChanges(root, references, base, head, { resolved = false, 
   const shas = history.filter(row => row.length <= 2).map(row => row[0]);
   let rangeDiff = '';
   if (history.length !== shas.length) {
-    const ancestor = git(root, ['merge-base', base, head], [0, 1])?.trim();
     // A merge can keep the first parent's tree and still differ from the
     // incoming baseline. Capture that net delta from their common ancestor.
-    if (ancestor) rangeDiff = git(root, ['diff', '--no-renames', '--name-only', '-z', ancestor, head, '--']);
+    const diff = ['diff', '--no-renames', '--name-only', '-z'];
+    rangeDiff = git(root, [...diff, '--merge-base', base, head, '--'], [0, 128, 129]);
+    if (rangeDiff === null) {
+      // Older Git or histories without exactly one merge base need the original lookup.
+      const ancestor = git(root, ['merge-base', base, head], [0, 1])?.trim();
+      rangeDiff = ancestor ? git(root, [...diff, ancestor, head, '--']) : '';
+    }
   }
   return { shas, paths: changedPaths(root, history.map(row => row[0]), rangeDiff, subjects) };
 }
