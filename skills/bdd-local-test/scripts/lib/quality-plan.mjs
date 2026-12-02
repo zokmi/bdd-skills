@@ -415,19 +415,19 @@ function planContext(v, checkout) {
   }
   if (!['HIGH', 'MEDIUM', 'LOW'].includes(risk)) throw new Error('無效的 --review-risk');
   if (v.issue !== undefined && !/^\d+$/.test(v.issue)) throw new Error('--issue 須為數字');
-  checkout ??= probeCheckoutMetadata(v.repo);
+  checkout ??= probeCheckoutMetadata(v.repo, undefined, v.base);
   const repo = checkout?.root ?? repoRoot(v.repo);
   const head = checkout?.head ?? commit(repo, 'HEAD');
-  return { repo, head, issueScope, risk, staticPassed, previous };
+  return { repo, head, pinnedBase: checkout?.base, issueScope, risk, staticPassed, previous };
 }
 
 export function buildQualityPlan(v) {
   return selectPlan(v, planContext(v));
 }
 
-function selectPlan(v, { repo, head, issueScope, risk, staticPassed, previous }, revision) {
+function selectPlan(v, { repo, head, pinnedBase, issueScope, risk, staticPassed, previous }, revision) {
   const snapshot = previous ? previousWorktreeChanges(repo, head, previous, v.issue) : null;
-  const base = snapshot?.base ?? (v.base === 'HEAD' ? head : commit(repo, v.base));
+  const base = snapshot?.base ?? pinnedBase ?? (v.base === 'HEAD' ? head : commit(repo, v.base));
   const allPaths = snapshot?.paths ?? (issueScope === 'batch' ? batchChangedPaths(repo, base, head, revision) : changedPaths(repo, base, head));
   let batchPaths;
   if (v['batch-path']) {

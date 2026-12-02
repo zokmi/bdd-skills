@@ -22,6 +22,8 @@
 - `artifacts.report`、`artifacts.masking` 與 `evidence` 均相對本組 `outputDir`，指向實際存在的本組檔案。文字證據可用有操作與觀察內容的 `REPORT.md#ss-13`。標題有情境名稱時用完整段落片段或穩定的 `<a id="ss-13"></a>`，中文片段可用中文或 URL 編碼，重複標題依序加 `-1`、`-2`。保留的圖片列入 `evidence` 並用 `masking.json` 核對，無持久圖片時 `masking` 可為 `null`。
 - `modifiedPaths` 寫 repo 相對路徑。`blockers` 每項含 `reason`、`scenarioIds`、`resolution`；`rerunScenarios` 每項含 `feature`、`id`、`reason`。`resourceStates` 列出每個派工資源，`released` 表示本組已停止使用。主代理以逐項結果計數。中斷時尚未執行者列未執行，已確認前置缺失者列阻塞。
 
+完成通知列本次 `runId`、`groupId`、`attempt`、`taskStatus` 和實際 `result.json` 的絕對路徑。需主代理介入時另列阻塞原因及下一步。主代理能讀取原件時，逐項明細留在檔內；無法存取時，交付原始結果與核對所需的報告、驗證及證據內容。
+
 ## 收到停止要求時
 
 核對本輪身分、要求的 `resourceIds`、原因與唯一的 `requestId`。保存當輪結果並停止相關測試程序，依[停止確認範例](../assets/examples/resource-release.json)回傳 `resource-release.json`。逐項如實填寫要求的資源是否已釋放、`testProcessesStopped` 與可讀的 `savedResult` 路徑。不同要求使用各自的 requestId。釋放僅表示本組停止使用該資源。

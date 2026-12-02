@@ -26,10 +26,20 @@ export function readStatus(repo) {
     windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024,
   });
   // A lossy filename decode could bind a different path in the working tree.
-  const entries = new TextDecoder('utf-8', { fatal: true }).decode(raw).split('\0').filter(Boolean);
-  const head = entries.find(row => row.startsWith('# branch.oid '))?.slice('# branch.oid '.length);
+  const text = new TextDecoder('utf-8', { fatal: true }).decode(raw);
+  const entries = [];
+  let head;
+  for (let start = 0; start < text.length;) {
+    const end = text.indexOf('\0', start);
+    const row = text.slice(start, end < 0 ? text.length : end);
+    if (row.startsWith('# ')) {
+      if (head === undefined && row.startsWith('# branch.oid ')) head = row.slice('# branch.oid '.length);
+    } else if (row) entries.push(row);
+    if (end < 0) break;
+    start = end + 1;
+  }
   if (!fullCommitId.test(head ?? '')) throw new Error('Expected a committed HEAD for the approved revision.');
-  return { head, entries: entries.filter(row => !row.startsWith('# ')) };
+  return { head, entries };
 }
 
 export function worktreePaths(repo, head, { stagedOnly = false } = {}) {

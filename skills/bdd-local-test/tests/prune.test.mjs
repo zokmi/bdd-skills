@@ -30,6 +30,20 @@ function copyEmptyGitDir(repo) {
   fs.cpSync(path.join(emptyRepo, '.git'), path.join(repo, '.git'), { recursive: true, verbatimSymlinks: true });
 }
 
+const fixtureArchives = new Map();
+async function writeFixtureArchive(zip, key, entries) {
+  let stored = fixtureArchives.get(key);
+  if (stored) {
+    fs.writeFileSync(zip, stored.bytes, { flag: 'wx' });
+  } else {
+    await writeZip(zip, entries);
+    const bytes = fs.readFileSync(zip);
+    stored = { bytes, sha256: sha(bytes) };
+    fixtureArchives.set(key, stored);
+  }
+  return stored;
+}
+
 async function fixture(t) {
   const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-prune-test-')));
   t.after(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 3 }));
@@ -48,9 +62,8 @@ async function fixture(t) {
     const m = { ...manifest, topic: archiveTopic };
     const entries = [{ name: archiveTopic + '/bdd-manifest.json', data: Buffer.from(JSON.stringify(m)) }];
     if (!omit) entries.push({ name: archiveTopic + '/evidence/a.txt', data: payload });
-    await writeZip(zip, entries);
-    const bytes = fs.readFileSync(zip);
-    const created = { event: 'created', archive: zip, repo: owner, topic, sha256: sha(bytes), bytes: bytes.length };
+    const { bytes, sha256 } = await writeFixtureArchive(zip, JSON.stringify([archiveTopic, omit]), entries);
+    const created = { event: 'created', archive: zip, repo: owner, topic, sha256, bytes: bytes.length };
     const status = { event: 'status', archive: zip, status: 'uploaded-verified', attachments: ['1'] };
     fs.writeFileSync(index, JSON.stringify(created) + '\n' + JSON.stringify(status) + '\n');
   }
@@ -172,20 +185,11 @@ test('keeps evidence added while the original directory is being staged', async 
   assert.deepEqual(fs.readdirSync(f.output).sort(), ['REPORT.md', 'evidence']);
 });
 
-const batchArchives = new Map();
 async function writeBatchArchive(zip, name) {
-  // Each test gets its own writable ZIP. Only the immutable fixture bytes and hash are shared.
-  const cached = batchArchives.get(name);
-  if (cached) {
-    fs.writeFileSync(zip, cached.bytes, { flag: 'wx' });
-    return cached.sha256;
-  }
   const file = 'evidence/a.txt';
   const manifest = { schema: 2, topic: name, files: { [file]: { sha256: sha(payload) } } };
-  await writeZip(zip, [{ name: name + '/' + file, data: payload },
+  const { sha256 } = await writeFixtureArchive(zip, name, [{ name: name + '/' + file, data: payload },
     { name: name + '/bdd-manifest.json', data: Buffer.from(JSON.stringify(manifest)) }]);
-  const bytes = fs.readFileSync(zip), sha256 = sha(bytes);
-  batchArchives.set(name, { bytes, sha256 });
   return sha256;
 }
 

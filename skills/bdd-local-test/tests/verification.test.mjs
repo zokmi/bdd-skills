@@ -147,11 +147,11 @@ test('verification reads checkout metadata once per command and preserves detach
 
   fs.writeFileSync(path.join(repo, 'readme'), 'different tree\n');
   git('commit', '-qam', 'later');
-  const later = git('rev-parse', 'HEAD');
+  const [later, laterTree] = git('rev-parse', 'HEAD', 'HEAD^{tree}').split(/\r?\n/);
   git('update-ref', 'refs/tags/HEAD', base);
   git('config', 'core.warnAmbiguousRefs', 'true');
   assert.deepEqual(run(0, '--check').current, { ...current, head: later });
-  assert.equal(run(0, '--record', '--base', 'HEAD').worktreeSnapshot.tree, git('rev-parse', later + '^{tree}'));
+  assert.equal(run(0, '--record', '--base', 'HEAD').worktreeSnapshot.tree, laterTree);
   const historical = run(0, '--record', '--head', base, '--base', 'HEAD');
   assert.equal(historical.head, base);
   assert.equal(historical.base, later);
@@ -171,8 +171,8 @@ test('a checkout change between the first status and metadata cannot pair the ne
   git('switch', '-qc', 'next');
   fs.writeFileSync(path.join(repo, 'readme'), 'new checkout\n');
   git('commit', '-qam', 'next tree');
-  const [next, tree] = git('rev-parse', 'HEAD', 'HEAD^{tree}').split(/\r?\n/);
-  assert.notEqual(tree, git('rev-parse', base + '^{tree}'));
+  const [next, tree, previousTree] = git('rev-parse', 'HEAD', 'HEAD^{tree}', base + '^{tree}').split(/\r?\n/);
+  assert.notEqual(tree, previousTree);
   git('switch', '-q', 'main');
 
   const originalSpawn = childProcess.spawnSync;
@@ -718,6 +718,8 @@ test('quality-plan reads ordinary staged, working and untracked paths in one sta
   const starts = fs.readFileSync(trace, 'utf8').trim().split('\n').map(row => JSON.parse(row))
     .filter(e => e.event === 'start').map(e => e.argv);
   assert.equal(starts.filter(args => args.includes('--porcelain=v2')).length, 1);
+  assert.equal(starts.filter(args => args.includes('rev-parse')).length, 1);
+  assert.ok(starts.some(args => args.includes('HEAD^{commit}') && args.includes(base + '^{commit}')));
   assert.deepEqual(starts.filter(args => args.includes('diff') || args.includes('ls-files')).map(args => args.at(-2)),
     [base + '...' + head]);
 });
