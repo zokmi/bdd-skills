@@ -535,8 +535,9 @@ test('archive validates masking, encoder settings and explicit exceptions before
   await assert.rejects(f.command(), /遮罩/);
   await exec(process.execPath, [cli, 'mask-evidence', '--dir', f.dir, '--mark', '--pattern', '*.png', '--method', 'exempt', '--note', 'synthetic chart']);
   await writeFile(imagePath, 'changed');
-  await assert.rejects(f.command(), /遮罩/);
-  await assert.rejects(f.command('--allow-unmasked-reason', ' '), /理由/);
+  const args = ['--dir', f.dir, '--archive-root', f.root];
+  await assert.rejects(archiveCommand(args), /遮罩/);
+  await assert.rejects(archiveCommand([...args, '--allow-unmasked-reason', ' ']), /理由/);
   assert.deepEqual(await readdir(f.base), ['repo']);
   const unmasked = await f.command('--allow-unmasked-reason', 'local review');
   const restored = await expandArchive({ archive: unmasked.archive, to: path.join(f.base, 'restored') });
@@ -551,7 +552,7 @@ test('archive validates masking, encoder settings and explicit exceptions before
   assert.match(off.warnings.join('\n'), /未登記遮罩/);
   assert.doesNotMatch(off.warnings.join('\n'), /webpUnavailable/);
   await writeFile(settings, JSON.stringify({ webp: 'wrong' }));
-  await assert.rejects(f.command(), /webp/);
+  await assert.rejects(archiveCommand(args), /webp/);
 });
 
 test('archive snapshots checked versioned features once and supports historical issue-local features', async t => {

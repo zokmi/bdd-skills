@@ -44,13 +44,13 @@ test('records stable Git patch IDs, detects cherry-picks, rewrites, missing comm
   fs.writeFileSync(file, 'tested\n');
   git('add', '.');
   git('commit', '-qm', '受測變更');
-  const source = git('rev-parse', 'HEAD');
+  const [source, blob] = git('rev-parse', 'HEAD', 'HEAD:資料.txt').split(/\r?\n/);
   const rec = () => run(0, '--record', '--commits', source, '--passed', '1');
   const round = rec();
   const diff = execFileSync('git', ['-c', 'core.quotepath=false', 'show', '--format=', source], { cwd: repo });
   const id = execFileSync('git', ['patch-id', '--stable'], { cwd: repo, input: diff, encoding: 'utf8' }).split(' ')[0];
   assert.equal(round.commits[0].patchId, id);
-  assert.equal(round.files['資料.txt'], git('rev-parse', 'HEAD:資料.txt'));
+  assert.equal(round.files['資料.txt'], blob);
   fs.appendFileSync(file, 'dirty');
   assert.deepEqual(rec().dirtyPaths, ['資料.txt']);
   git('restore', '--', '資料.txt');
@@ -69,8 +69,7 @@ test('records stable Git patch IDs, detects cherry-picks, rewrites, missing comm
   git('cherry-pick', source);
   assert.equal(run(1, '--check').commits[0].status, 'patch');
   fs.writeFileSync(file, 'rewritten\n');
-  git('add', '.');
-  git('commit', '--amend', '--no-edit', '-q');
+  git('commit', '-a', '--amend', '--no-edit', '-q');
   assert.equal(run(1, '--check').commits[0].status, 'subject');
 });
 

@@ -62,8 +62,7 @@ function productStatus(repo, head, records, status = readStatus(repo)) {
 
 // Build from HEAD with a private index. Only paths visible to Git in the tested
 // worktree are staged, and BDD outputs are removed even when previously tracked.
-function worktreeTree(root, head, dir, checkout, willConfirmCleanRevision) {
-  const repo = fs.realpathSync.native(root);
+function worktreeTree(repo, head, dir, checkout, willConfirmCleanRevision) {
   const records = recordPaths(dir);
   // status intentionally hides these paths. A clean tree shortcut could otherwise
   // certify stale contents (including paths missing from a sparse checkout).
@@ -127,12 +126,13 @@ function issueFromPath(file) {
 }
 
 export function captureWorktreeSnapshot(repo, head, file, explicitIssue, checkout, revision) {
-  const relative = path.relative(fs.realpathSync.native(repo), fs.realpathSync.native(path.dirname(file))).split(path.sep).join('/');
+  const root = fs.realpathSync.native(repo);
+  const relative = path.relative(root, fs.realpathSync.native(path.dirname(file))).split(path.sep).join('/');
   const outputDir = relative === '..' || relative.startsWith('../') || path.isAbsolute(relative) ? null : relative;
   const inferred = issueFromPath(path.resolve(file));
   if (explicitIssue && inferred && explicitIssue !== inferred) throw new Error('受測單號與輸出目錄的單號不同');
   const confirmClean = revision?.dirtySha256 === null && revision.head === head;
-  const tree = worktreeTree(repo, head, outputDir, checkout, confirmClean);
+  const tree = worktreeTree(root, head, outputDir, checkout, confirmClean);
   const snapshot = { head, tree, outputDir, issue: explicitIssue ?? inferred };
   snapshot.ref = snapshotRef(snapshot);
   if (revision) {
@@ -171,7 +171,7 @@ export function previousWorktreeChanges(repo, head, file, issue) {
       git(repo, pinnedRefs, [0, 1, 128])?.trimEnd().replace(/\r\n/g, '\n') !== snapshot.tree + '\n' + snapshot.head) {
     throw new Error('所在 Git 儲存庫找不到上一輪登記的工作樹快照');
   }
-  const tree = worktreeTree(repo, head, snapshot.outputDir);
+  const tree = worktreeTree(fs.realpathSync.native(repo), head, snapshot.outputDir);
   const paths = tree === snapshot.tree ? [] :
     splitPaths(git(repo, ['diff', '--no-renames', '--name-only', '-z', snapshot.tree, tree, '--']));
   return { base: snapshot.tree, baseHead: snapshot.head, paths: paths.sort((a, b) => a.localeCompare(b)) };

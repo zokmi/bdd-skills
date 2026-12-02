@@ -2,9 +2,9 @@ import path from 'node:path';
 
 // Report evidence uses Markdown heading fragments or explicit HTML anchors.
 function headingSlug(title) {
-  const visible = title.replace(/!?\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)/g, '$1')
+  const visible = /[[<&*_]/.test(title) ? title.replace(/!?\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)/g, '$1')
     .replace(/<\/?[A-Za-z][^>]*>/g, '').replace(/&(?:amp|lt|gt|quot|apos);/g, '')
-    .replace(/(\*\*|__)(.+?)\1/g, '$2').replace(/(?<![\p{L}\p{N}])_([^_]+)_(?![\p{L}\p{N}])/gu, '$1');
+    .replace(/(\*\*|__)(.+?)\1/g, '$2').replace(/(?<![\p{L}\p{N}])_([^_]+)_(?![\p{L}\p{N}])/gu, '$1') : title;
   return visible.trim().toLowerCase().replace(/[^\p{L}\p{M}\p{N}\p{Pc} -]/gu, '').replaceAll(' ', '-');
 }
 

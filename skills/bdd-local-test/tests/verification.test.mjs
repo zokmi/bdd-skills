@@ -242,7 +242,9 @@ test('a tracked report removed from the index after the first status cannot ente
   git('rm', '--cached', '--', report);
   const file = path.join(output, 'verification.json');
   assert.throws(() => captureWorktreeSnapshot(repo, status.head, file, undefined, { status, tree }), /工作樹在快照擷取期間變更/);
+  const resolved = t.mock.method(fs.realpathSync, 'native');
   const retry = captureWorktreeSnapshot(repo, status.head, file);
+  assert.equal(resolved.mock.calls.filter(({ arguments: [name] }) => name === repo).length, 1);
   assert.equal(git('ls-tree', '-r', '--name-only', retry.tree, '--', report), '');
 });
 
