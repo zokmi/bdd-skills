@@ -148,8 +148,10 @@ function intOption(value, name) {
 function assignedSources(file, ids, root, currentHead, head) {
   const { target, engineeringChecks = [] } = readContract(file, 'assignment');
   const checkout = fs.realpathSync.native(root);
+  const exactWorkDir = target.workDir === root && root === checkout;
   if (target.head !== head || currentHead !== head || !path.isAbsolute(target.repo) || !path.isAbsolute(target.workDir) ||
-      fs.realpathSync.native(target.repo) !== checkout || fs.realpathSync.native(repoRoot(target.workDir)) !== checkout) {
+      fs.realpathSync.native(target.repo) !== checkout ||
+      fs.realpathSync.native(exactWorkDir ? root : repoRoot(target.workDir)) !== checkout) {
     throw new Error('--engineering-assignment 的 checkout 與受測 HEAD 須符合目前工作區');
   }
   // The assignment carries the paths from the batch selection, including paths since deleted from HEAD.

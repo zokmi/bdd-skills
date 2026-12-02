@@ -92,8 +92,9 @@ function solidBmp() {
   return data;
 }
 
+let pillowSupport;
 function pillowAvailable() {
-  return [['python'], ['python3'], ['py', '-3']].some(([command, ...args]) => {
+  return pillowSupport ??= [['python'], ['python3'], ['py', '-3']].some(([command, ...args]) => {
     const probe = spawnSync(command, [...args, helper, 'check'], { encoding: 'utf8', windowsHide: true });
     return probe.status === 0 && JSON.parse(probe.stdout).ok;
   });

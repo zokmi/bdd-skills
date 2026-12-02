@@ -746,13 +746,24 @@ test('engineering assignment binds selected source paths to this checkout even w
   assignment.scenarios = [];
   assignment.approvedPlan = { path: 'plan.json', sha256: 'a'.repeat(64) };
   assignment.engineeringChecks = [check('CFG', 'config.yml'), check('OLD', 'readme'), check('OTHER', 'other.yml')];
-  assignment.target = { ...assignment.target, repo, workDir: repo, head };
+  assignment.target = { ...assignment.target, repo, workDir: fs.realpathSync.native(repo), head };
   const file = path.join(output, 'assignment.json');
   const save = () => fs.writeFileSync(file, JSON.stringify(assignment));
   save();
   const flags = ['--record', '--base', head, '--engineering-check', 'OLD', '--engineering-check', 'CFG',
     '--engineering-assignment', file, '--passed', '2'];
-  const round = run(0, ...flags);
+  function tracedRecord(label, expectedRootQueries) {
+    const trace = path.join(output, label + '.jsonl');
+    const text = execFileSync(process.execPath, args(...flags), {
+      cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: trace },
+    });
+    const commands = fs.readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+      .filter(event => event.event === 'start').map(event => event.argv);
+    const roots = commands.filter(argv => argv.at(-2) === 'rev-parse' && argv.at(-1) === '--show-toplevel');
+    assert.equal(roots.length, expectedRootQueries, JSON.stringify(roots));
+    return JSON.parse(text);
+  }
+  const round = tracedRecord('root', 0);
   assert.deepEqual(round.engineeringSources, [{ id: 'OLD', path: 'readme' }, { id: 'CFG', path: 'config.yml' }]);
   assert.deepEqual(round.files, { readme: null, 'config.yml': git('rev-parse', 'HEAD:config.yml') });
   assert.deepEqual(round.fileModes, { readme: null, 'config.yml': '100644' });
@@ -769,7 +780,11 @@ test('engineering assignment binds selected source paths to this checkout even w
   assert.deepEqual(run(1, '--check').changedFiles.sort(), ['config.yml', 'readme']);
   git('switch', '--detach', head);
   fs.appendFileSync(path.join(repo, 'config.yml'), 'tested local change');
-  assert.deepEqual(run(0, ...flags).dirtyPaths, ['config.yml']);
+  const nested = path.join(repo, 'nested-workdir');
+  fs.mkdirSync(nested);
+  assignment.target.workDir = nested;
+  save();
+  assert.deepEqual(tracedRecord('nested', 1).dirtyPaths, ['config.yml']);
   git('restore', '--', 'config.yml');
   assert.equal(run(1, '--check').verdict, 'rerun');
   const recordFile = path.join(output, 'verification.json');
@@ -782,11 +797,15 @@ test('engineering assignment binds selected source paths to this checkout even w
     const res = spawnSync(process.execPath, args(...extra), { cwd: repo, encoding: 'utf8' });
     assert.equal(res.status, 2, res.stdout + res.stderr);
     assert.deepEqual(fs.readFileSync(recordFile), saved);
+    return res.stderr;
   };
   reject('--check', '--engineering-assignment', file);
   reject('--record', '--base', 'HEAD', '--engineering-assignment', file);
   reject(...flags, '--engineering-check', 'unknown');
   reject(...flags, '--head', base);
+  git('init', '--quiet', '--template=', nested);
+  assert.match(reject(...flags), /--engineering-assignment 的 checkout/);
+  assignment.target.workDir = repo;
   assignment.target.head = base;
   save();
   reject(...flags);
