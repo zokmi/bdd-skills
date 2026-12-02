@@ -100,6 +100,24 @@ test('prune validates the actual archive and repository before removing loose an
   assert.equal((await pruneInProcess('--apply')).items.length, 0);
 });
 
+test('a prune snapshot checks each evidence root type at the point of traversal', async t => {
+  const f = await fixture(t);
+  const stat = fs.lstatSync;
+  let probes = 0, report;
+  t.mock.method(fs, 'lstatSync', (file, ...options) => {
+    if (file === f.evidence) probes++;
+    return stat(file, ...options);
+  });
+  t.mock.method(console, 'log', text => { report = JSON.parse(text); });
+  await pruneCommand(f.args);
+  assert.equal(probes, 1);
+  fs.renameSync(f.evidence, f.evidence + '-saved');
+  fs.writeFileSync(f.evidence, 'not a directory');
+  await pruneCommand(f.args);
+  assert.equal(report.items[0].action, 'keep');
+  assert.match(report.items[0].reason, /證據入口類型異常/);
+});
+
 test('retains a tracked evidence file whose topic contains git pathspec characters', async t => {
   const f = await fixture(t);
   await f.publish();

@@ -10,7 +10,7 @@
 
 操作或必要前置涉及 UI 時，依[Playwright 工作階段](worktree-playwright.md)準備工具。一般主 checkout 使用專案的 localhost 設定，隔離工作區使用本輪具名 session。
 
-- 依本輪有效埠啟動服務。需要前端時設定 API／proxy／SSR。隔離工作區的 UI 組在[路由探測](worktree-playwright.md#啟動專用-cli-工作階段)通過後，以同一 session 導覽。
+- 依本輪有效埠啟動服務。需要前端時設定 API／proxy／SSR。隔離工作區的 UI 組在[路由探測](playwright-session.md#啟動專用-cli-工作階段)通過後，以同一 session 導覽。
 - Node 專案若在 `npm run build` 時報埠號占用，檢查 `package.json` 的 `prebuild`、`build`、`postbuild` 及它們啟動的子程序。純建置可並行。啟動 dev server、preview 或 SSR 的命令須使用本輪有效埠；若流程可拆開，先完成 build，再以有效埠啟動提供建置產物的服務。建置時若會連到 API 或把 API URL 寫入產物，也要在建置程序中套用本輪 API 目標。
 - 核對受測服務的實際監聽位址、程序歸屬、版本及 HTTP 回應。UI 有呼叫 API 時也須確認請求進入本輪版本。若需要另起服務，從包含本輪待測異動的工作區建置，避免測到舊版本。缺少上述證據時，相關情境列為阻塞。
 - 報告記錄原 URL、原埠與有效埠、占用判定、實際 UI／API 網址及版本證據。清理時使用同一輪記錄的有效埠。

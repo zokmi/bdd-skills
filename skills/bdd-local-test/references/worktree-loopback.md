@@ -21,7 +21,7 @@
 
 ## 準備 Playwright CLI 設定
 
-UI 組依[準備設定](worktree-playwright.md#準備-playwright-cli-設定)、[啟動具名 session](worktree-playwright.md#啟動專用-cli-工作階段)及[手動路由探測](worktree-playwright.md#手動驗證-cli-session-的-localhost-路由)操作。
+UI 組依[準備設定](worktree-playwright.md#準備-playwright-cli-設定)、[啟動具名 session](playwright-session.md#啟動專用-cli-工作階段)及[手動路由探測](playwright-session.md#手動驗證-cli-session-的-localhost-路由)操作。
 
 ## 服務與 slot
 

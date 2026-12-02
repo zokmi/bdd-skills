@@ -35,9 +35,12 @@ function snapshot(topic, roots) {
   const currentRoots = evidenceRoots(topic, entries);
   if (currentRoots.length !== roots.length || !roots.every(name => currentRoots.includes(name))) throw new Error('證據入口已變動');
   let bytes = 0;
-  function walk(relative, evidence) {
+  function walk(relative, evidence, topLevel = false) {
     const full = path.join(topic, relative);
     const current = stat(full);
+    if (topLevel && evidence && !(relative.toLowerCase() === 'evidence' ? current?.isDirectory() : current?.isFile())) {
+      throw new Error('證據入口類型異常或含符號連結或 junction：' + relative);
+    }
     if (!current || current.isSymbolicLink()) throw new Error('含符號連結或 junction，或證據已變動：' + full);
     if (current.isDirectory()) {
       if (evidence) dirs.set(relative, current);
@@ -48,13 +51,7 @@ function snapshot(topic, roots) {
       bytes += Number(current.size);
     }
   }
-  for (const root of roots) {
-    const current = stat(path.join(topic, root));
-    if (!(root.toLowerCase() === 'evidence' ? current?.isDirectory() : current?.isFile())) {
-      throw new Error('證據入口類型異常或含符號連結或 junction：' + root);
-    }
-  }
-  for (const name of entries) walk(name, roots.includes(name));
+  for (const name of entries) walk(name, roots.includes(name), true);
   return { files, dirs, bytes };
 }
 

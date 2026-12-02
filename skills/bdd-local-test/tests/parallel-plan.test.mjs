@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { validateEngineeringChecks } from '../scripts/lib/engineering-checks.mjs';
 import { approvedRepoKey, compareApprovedPlan, loadApprovedPlan, parallelPlan } from '../scripts/lib/parallel-plan.mjs';
 
@@ -14,7 +15,7 @@ const guide = fs.readFileSync(new URL('../references/parallel-contract-examples.
 const example = JSON.parse(guide.match(/^```json\r?\n([\s\S]*?)\r?\n```/m)[1]);
 const writeJson = (file, value) => fs.writeFileSync(file, '\uFEFF' + JSON.stringify(value));
 
-test('engineering-only feedback can be reviewed and assigned with its changed paths and exact checks', t => {
+test('engineering-only feedback can be reviewed and assigned with its changed paths and exact checks', async t => {
   const { dir, repo, git, file, plan, template, run } = fixture(t);
   const scenario = plan.groups[0].scenarios[0];
   const feature = scenario.feature;
@@ -45,12 +46,16 @@ test('engineering-only feedback can be reviewed and assigned with its changed pa
   plan.selections = [JSON.parse(selection.stdout)];
   plan.groups = [{ ...plan.groups[0], revision: selected.revision, scenarios: [], engineeringChecks: checks }];
   writeJson(file, plan);
-  const report = run('--report');
-  assert.equal(report.status, 0, report.stderr);
-  for (const value of Object.values(checks[0])) assert.ok(report.stdout.includes(value), value);
   const reviewFile = path.join(dir, 'engineering.md');
-  const written = run('--report', '--output', reviewFile);
-  assert.equal(written.status, 0, written.stderr);
+  const execute = promisify(execFile);
+  const reportArgs = [cli, 'parallel-plan', '--plan', file, '--report'];
+  const reports = await Promise.allSettled([
+    execute(process.execPath, reportArgs, { encoding: 'utf8' }),
+    execute(process.execPath, [...reportArgs, '--output', reviewFile], { encoding: 'utf8' }),
+  ]);
+  for (const result of reports) if (result.status === 'rejected') throw result.reason;
+  const [report, written] = reports.map(result => result.value);
+  for (const value of Object.values(checks[0])) assert.ok(report.stdout.includes(value), value);
   assert.deepEqual(JSON.parse(written.stdout), {
     runId: plan.runId, scope: 'batch', approvedPlan: loadApprovedPlan(file).reference,
     reportPath: fs.realpathSync.native(reviewFile), groupCount: 1, scenarioCount: 0, assertionCount: 0, engineeringCheckCount: 1,

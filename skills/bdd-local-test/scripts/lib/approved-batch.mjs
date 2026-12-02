@@ -74,13 +74,12 @@ export function validateBatchScope(plan, commonDir) {
     if (checks.size !== selection.engineering.length || selection.engineering.some(c => !isDeepStrictEqual(c, checks.get(c.id)))) {
       throw new Error('Approved engineering checks differ from the batch selection for ' + selection.repo);
     }
-    const missing = [...selection.expected].filter(s => !ids.has(s));
-    const extra = [...ids].filter(s => !selection.expected.has(s));
-    if (missing.length || extra.length) {
-      const differences = [
-        ...missing.map(s => 'Missing selected scenario: ' + display(s)),
-        ...extra.map(s => 'Unexpected approved scenario: ' + display(s)),
-      ];
+    const differences = [];
+    for (const key of selection.expected) {
+      if (!ids.delete(key)) differences.push('Missing selected scenario: ' + display(key));
+    }
+    for (const key of ids) differences.push('Unexpected approved scenario: ' + display(key));
+    if (differences.length) {
       throw new Error('Approved plan differs from batch selection for ' + selection.repo + '\n' + differences.join('\n'));
     }
     approved.delete(key);

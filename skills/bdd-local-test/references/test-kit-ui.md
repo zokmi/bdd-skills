@@ -2,7 +2,7 @@
 
 從受測 worktree 執行，設定與模組載入方式見[共通設定](test-kit.md)。
 
-先完成 [具名工作階段與路由探測](worktree-playwright.md)。從同一 worktree 執行：
+先完成 [具名工作階段與路由探測](playwright-session.md)。從同一 worktree 執行：
 
 ```sh
 node "<skill>/scripts/route-snippet.mjs" --prepared "<本輪準備結果 JSON>" > "<本輪輸出目錄>/route.js"
