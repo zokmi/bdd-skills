@@ -46,4 +46,4 @@ slot 分配先取得跨 repo 的共用登記鎖，再取得共用 Git 目錄的�
 6. `@API`／`curl` 直接打 `http://<ip>:<埠>`。若後端需驗 Origin，帶 `-H "Origin: http://localhost:<前端埠>"`。
 7. 報告〈環境〉記錄實際的 `isWorktree`、隔離模式、slot、IP、原埠與有效埠、占用判定、實際 UI／API 網址及受測版本的確認方式。共用資料庫不會因 IP 分流而隔離；測試資料使用 `BDD-<單號>-` 前綴並盡量選不同建案或主檔，避免互相干擾。
 
-全通過後依[服務停止條件](service-stop.md)清理本輪服務。`develop` 推送、issue 更新與最終 BDD 封存確認後，依[收尾指引](closeout.md#7-3-保留報告並清理本機截圖)核對並移除本輪 worktree。有失敗或阻塞時保留供複測。不可清理其他 worktree 或使用者的服務。
+全通過後依[服務停止條件](service-stop.md)清理本輪服務。`develop` 推送、issue 更新與最終 BDD 封存確認後，依[收尾指引](closeout-cleanup.md)核對並移除本輪 worktree。有失敗或阻塞時保留供複測。不可清理其他 worktree 或使用者的服務。

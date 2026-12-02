@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import { prepareWorktreeCli } from '../scripts/lib/prepare-worktree-cli.mjs';
+import { worktreeInfo } from '../scripts/lib/loopback-slot.mjs';
 import { listProcesses, withAllocationLocks } from '../scripts/lib/windows-host.mjs';
 import { worktreeFixture } from './worktree-fixture.mjs';
 
@@ -31,6 +32,14 @@ function fixture(t) {
 
 test('ordinary checkout keeps default localhost and port validation happens before allocation', async t => {
   const { repo, registry, allocate } = fixture(t);
+  const cwd = process.cwd();
+  const native = t.mock.method(fs.realpathSync, 'native');
+  try {
+    process.chdir(repo);
+    const info = worktreeInfo();
+    assert.equal(info.gitDir, info.commonDir);
+    assert.equal(native.mock.callCount(), 1);
+  } finally { process.chdir(cwd); native.mock.restore(); }
   const slot = await allocate();
   assert.equal(slot.slot, 1);
   assert.equal(slot.isolated, false);

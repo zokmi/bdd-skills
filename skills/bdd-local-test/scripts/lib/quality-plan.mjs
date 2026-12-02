@@ -305,6 +305,11 @@ function scenarioSections(text, feature) {
 
 function changedScenarioIds(feature, originalBytes, currentBytes) {
   if (!originalBytes) return { ids: feature.scenarios.flatMap(s => s.ids), needsMapping: Boolean(feature.requiresFullFeature) };
+  // A mode-only change keeps the Feature bytes. Preserve conservative mapping
+  // for ambiguous headings or shared declarations without parsing both versions.
+  if (originalBytes.equals(currentBytes)) {
+    return { ids: [], needsMapping: !scenarioSections(currentBytes.toString('utf8'), feature) };
+  }
   const previousText = originalBytes.toString('utf8');
   const before = scenarioSections(previousText, parseFeature(previousText, feature.feature));
   const after = scenarioSections(currentBytes.toString('utf8'), feature);

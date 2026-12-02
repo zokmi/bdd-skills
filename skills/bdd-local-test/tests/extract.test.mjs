@@ -343,7 +343,8 @@ test('invalid manifest references never publish payloads or read an existing fil
     change(manifest);
     entries[1].data = Buffer.from(JSON.stringify(manifest));
     if (fs.existsSync(archive)) fs.unlinkSync(archive);
-    await writeZip(archive, entries);
+    // Each case changes the manifest, not the ZIP compression method.
+    await writeZip(archive, entries.map(entry => ({ ...entry, compress: false })));
     await assert.rejects(expandArchive({ archive, to }));
     assert.deepEqual(fs.readdirSync(to), ['topic']);
     assert.deepEqual(fs.readdirSync(path.dirname(existing)), ['on-disk.txt']);

@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { captureApprovedRevision } from '../scripts/lib/approved-revision.mjs';
 import { parallelPlan } from '../scripts/lib/parallel-plan.mjs';
 import { parallelSummary } from '../scripts/lib/parallel-summary.mjs';
 
@@ -153,7 +154,7 @@ function fixture(t, { cliDispatch = false } = {}) {
   const commit = () => commitIn(repo);
   const [a, r] = structuredClone(examples);
   const feature = a.scenarios[0].feature;
-  const revision = () => readRevision(repo);
+  const revision = () => captureApprovedRevision(repo);
   const group = {
     groupId: a.groupId, repo, revision: { ...baseline.revision }, scenarios: a.scenarios.map(s => ({
       ...s, assertions: [{ requirement: 'Correct amount', action: 'Read amount', expected: 'Matches input', method: 'API', evidence: 'Response' }],

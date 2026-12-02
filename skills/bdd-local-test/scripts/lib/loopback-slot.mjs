@@ -21,7 +21,7 @@ export function worktreeInfo() {
   const out = git('.', ['rev-parse', '--path-format=absolute', '--show-toplevel', '--absolute-git-dir', '--git-common-dir']);
   const [root, gitPath, commonPath] = out.trimEnd().split(/\r?\n/);
   const gitDir = fs.realpathSync.native(gitPath);
-  const commonDir = fs.realpathSync.native(commonPath);
+  const commonDir = commonPath === gitPath ? gitDir : fs.realpathSync.native(commonPath);
   return { root, gitDir, commonDir, isWorktree: Boolean(path.relative(gitDir, commonDir)) };
 }
 
