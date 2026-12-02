@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { sha256File } from '../scripts/lib/mask-ledger.mjs';
 import { maskCommand } from '../scripts/lib/mask-evidence.mjs';
-import { evidenceChecker } from '../scripts/lib/summary-evidence.mjs';
+import { artifact, evidenceChecker } from '../scripts/lib/summary-evidence.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
 const execute = promisify(execFile);
@@ -187,6 +187,21 @@ test('a restored Windows evidence directory retains its spelling for masking and
   assert.equal(JSON.parse(fs.readFileSync(ledger)).files[file].method, 'css');
   const check = evidenceChecker(dir);
   assert.doesNotThrow(() => check(file, true));
+
+  // Simulate a case-sensitive volume using the same restored directory on every OS.
+  const stat = fs.lstatSync;
+  const inspected = t.mock.method(fs, 'lstatSync', (name, ...options) => name === images ? undefined : stat(name, ...options));
+  const listings = t.mock.method(fs, 'readdirSync');
+  const restoredFile = path.join(dir, file);
+  assert.equal(artifact(dir, file), restoredFile);
+  assert.deepEqual(inspected.mock.calls.map(call => call.arguments[0]), [dir, restored, restoredFile]);
+  assert.throws(() => artifact(dir, 'EVIDENCE/missing.txt'), /Missing artifact/);
+  assert.throws(() => artifact(dir, './evidence/舊.png'), /Missing artifact/);
+  assert.equal(listings.mock.callCount(), 0);
+  assert.equal(artifact(dir, 'evidence/舊.png'), restoredFile);
+  assert.equal(artifact(dir, 'evidence/../masking.json'), ledger);
+  assert.equal(listings.mock.callCount(), 2);
+  assert.throws(() => artifact(path.join(dir, 'missing-root'), 'evidence/file.txt'), { code: 'ENOENT' });
 });
 
 // A black two-pixel, single-row, uncompressed 24-bit BMP.

@@ -103,7 +103,9 @@ function pillowAvailable() {
 test('a retry without source images verifies all payloads without writing them to staging', async t => {
   if (!pillowAvailable()) return t.skip('Requires Python with Pillow WebP support');
   const entries = Array.from({ length: 48 }, (_, i) => ({
-    name: 'evidence/trace-' + i + '.bin', data: Buffer.alloc(256 * 1024, i),
+    name: 'evidence/trace-' + i + '.bin',
+    // Exercise multi-chunk streams at both ends of the inventory.
+    data: Buffer.alloc(i === 0 || i === 47 ? 256 * 1024 : 1, i),
   }));
   entries.push({ name: 'evidence/view.webp', data: Buffer.from('previously stored image') });
   const f = await fixture(t, entries);

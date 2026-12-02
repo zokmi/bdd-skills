@@ -28,17 +28,34 @@ export function checkSeparateDirectories(root, destination) {
   if (below(a, b) || below(b, a)) throw new Error('OutputDir must be separate from group outputs.');
 }
 
-class MissingArtifact extends Error {}
+class MissingArtifact extends Error {
+  constructor(reference, file) {
+    super('Missing artifact: ' + reference);
+    this.file = file;
+  }
+}
 
 export function artifact(root, reference, literal = false) {
   const name = literal ? reference : reference?.split('#', 1)[0];
   if (!name || path.win32.isAbsolute(name) || name.includes(':')) throw new Error('Unsafe artifact path: ' + reference);
-  let relativeName = name.replaceAll('\\', '/');
+  const relativeName = name.replaceAll('\\', '/');
   const folder = relativeName.split('/', 1)[0];
-  if (folder.toLowerCase() === 'evidence' && !fs.lstatSync(path.join(root, folder), { throwIfNoEntry: false })) {
-    const actual = evidenceFolder(root);
-    if (actual) relativeName = actual + relativeName.slice(folder.length);
+  if (folder.toLowerCase() !== 'evidence') return checkedArtifact(root, relativeName, reference);
+  const requested = path.join(root, folder);
+  // Backtracking may remove the first folder from the resolved path entirely.
+  if (/\/\.\.(?:\/|$)/.test(relativeName)) {
+    if (fs.lstatSync(requested, { throwIfNoEntry: false })) return checkedArtifact(root, relativeName, reference);
+  } else {
+    try { return checkedArtifact(root, relativeName, reference); }
+    catch (error) {
+      if (!(error instanceof MissingArtifact) || (error.file !== requested && error.file !== path.normalize(root))) throw error;
+    }
   }
+  const actual = evidenceFolder(root) ?? folder;
+  return checkedArtifact(root, actual + relativeName.slice(folder.length), reference);
+}
+
+function checkedArtifact(root, relativeName, reference) {
   const file = path.resolve(root, relativeName);
   if (!below(root, file) || file === root) throw new Error('Artifact escapes outputDir: ' + reference);
   const parts = ['', ...path.relative(root, file).split(path.sep)];
@@ -46,7 +63,7 @@ export function artifact(root, reference, literal = false) {
   for (const part of parts) {
     current = path.join(current, part);
     const stat = fs.lstatSync(current, { throwIfNoEntry: false });
-    if (!stat) throw new MissingArtifact('Missing artifact: ' + reference);
+    if (!stat) throw new MissingArtifact(reference, current);
     if (stat.isSymbolicLink()) throw new Error('Linked artifact not accepted: ' + reference);
     if (!path.relative(current, file) && !stat.isFile()) throw new Error('Missing artifact: ' + reference);
   }
