@@ -182,9 +182,13 @@ test('archive list options reject writes and surface index errors without partia
   await mkdir(root);
   const row = JSON.stringify({ event: 'created', archive: path.join(root, 'older.zip') });
   await writeFile(index, row + '\n{');
-  for (const args of [['--brief'], ['--entry', 'older.zip'], ['--issue', 'missing']]) {
-    await assert.rejects(run('--list', '--archive-root', root, ...args), error =>
-      error.code === 1 && error.stdout === '' && Boolean(JSON.parse(error.stderr).error));
+  const variants = [['--brief'], ['--entry', 'older.zip'], ['--issue', 'missing']];
+  const reads = await Promise.allSettled(variants.map(args => run('--list', '--archive-root', root, ...args)));
+  for (const result of reads) {
+    assert.equal(result.status, 'rejected');
+    assert.equal(result.reason.code, 1);
+    assert.equal(result.reason.stdout, '');
+    assert.ok(JSON.parse(result.reason.stderr).error);
   }
 });
 

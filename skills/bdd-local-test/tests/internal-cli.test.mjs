@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { execFile, execFileSync, spawnSync } from 'node:child_process';
+import childProcess, { execFile, execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -144,14 +145,14 @@ test('gitignore checks without writing, preserves bytes, and is idempotent', t =
   assert.equal(fs.existsSync(ignore), false);
   const original = Buffer.from('\uFEFF# 原規則\r\n.bdd/');
   fs.writeFileSync(ignore, original);
-  assert.equal(run('--check')[0], 1);
+  assert.ok(ensureGitignore(repo, true).failures.length);
   assert.deepEqual(fs.readFileSync(ignore), original);
   const [status, applied] = run();
   assert.equal(status, 0);
   assert.equal(applied.updated, true);
   assert.deepEqual(fs.readFileSync(ignore).subarray(0, original.length), original);
   const installed = fs.readFileSync(ignore);
-  assert.equal(run()[1].updated, false);
+  assert.equal(ensureGitignore(repo, false).updated, false);
   assert.deepEqual(fs.readFileSync(ignore), installed);
   const [ok, clean] = run('--check', '--compact');
   assert.equal(ok, 0);
@@ -200,6 +201,39 @@ test('gitignore batches preserve Git negations, rule details, and index ordering
     .filter(event => event.event === 'start').map(event => event.argv);
   assert.equal(starts.filter(args => args.includes('check-ignore') && args.includes('--stdin')).length, 1);
   assert.equal(starts.filter(args => args.includes('ls-files')).length, 1);
+});
+
+test('gitignore batches quoted failure details without changing Git display text', t => {
+  const { repo, git } = fixture(t);
+  fs.writeFileSync(path.join(repo, '.gitignore'), '*.feature\n');
+  const files = ['tab\t', 'line\n', 'quote"', 'return\r', 'delete\x7f', 'unicode中文\t']
+    .map(name => '.bdd/modules/' + name + '.feature').sort();
+  const expected = files.map(file => ({
+    path: file, expectedIgnored: false,
+    rule: [git('-c', 'core.quotepath=false', 'check-ignore', '--no-index', '-v', '--', file).toString().trimEnd()],
+  }));
+  const nativeSpawn = childProcess.spawnSync;
+  let displayQueries = 0, simulateOverflow = false;
+  const spy = t.mock.method(childProcess, 'spawnSync', (command, args, options) => {
+    // Git for Windows cannot add all these names to its index. Probe the real ignore rules for each.
+    if (args.includes('ls-files')) return { status: 0, stdout: files.map(file => 'H ' + file + '\0').join('') };
+    if (args.includes('check-ignore') && !args.includes('-z')) {
+      displayQueries++;
+      if (simulateOverflow && args.includes('--stdin')) return { error: Object.assign(new Error(), { code: 'ENOBUFS' }) };
+    }
+    return nativeSpawn(command, args, options);
+  });
+  syncBuiltinESMExports();
+  try {
+    const details = () => ensureGitignore(repo, true).failures.filter(row => files.includes(row.path));
+    assert.deepEqual(details(), expected);
+    assert.equal(displayQueries, 1);
+    simulateOverflow = true;
+    assert.deepEqual(details(), expected);
+  } finally {
+    spy.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 
 test('gitignore --check --compact preserves ordered diagnostics and Git display text', t => {

@@ -69,24 +69,49 @@ function* ignoreFieldBatches(repo, files) {
   }
 }
 
+function fillQuotedRules(repo, rows) {
+  const args = ['check-ignore', '--no-index', '-v'];
+  if (rows.length > 1) {
+    // Git accepts C-quoted paths on plain stdin and returns its usual human-readable diagnostics.
+    const input = rows.map(({ path }) => '"' + path.replace(/[\x00-\x1f\x7f"\\]/g,
+      char => '\\' + char.charCodeAt(0).toString(8).padStart(3, '0')) + '"\n').join('');
+    try {
+      const lines = git(repo, [...args, '--non-matching', '--stdin'], [0, 1], input).stdout.split('\n');
+      if (lines.length === rows.length + 1 && lines.at(-1) === '') {
+        for (let i = 0; i < rows.length; i++) {
+          if (!lines[i].startsWith('::\t')) rows[i].rule.push(lines[i].trimEnd());
+        }
+        return;
+      }
+    } catch (error) {
+      if (error.code !== 'ENOBUFS') throw error;
+    }
+  }
+  // Preserve the complete diagnostic if a rule source spans lines or the expanded output was too large.
+  for (const row of rows) {
+    const detail = git(repo, [...args, '--', row.path], [0, 1]).stdout.trimEnd();
+    if (detail) row.rule.push(detail);
+  }
+}
+
 function findFailures(repo, paths = listPaths(repo, '--cached', '--others')) {
   const files = [...new Set([...probes, ...paths])].sort();
   const failures = [];
   for (const fields of ignoreFieldBatches(repo, files)) {
+    const quoted = [];
     for (let i = 0; i + 3 < fields.length; i += 4) {
       const [source, line, pattern, file] = fields.slice(i, i + 4);
       const expectedIgnored = !isSource(file);
       const ignored = Boolean(source) && !pattern.startsWith('!');
       if (ignored === expectedIgnored) continue;
-      let detail = '';
+      const row = { path: file, expectedIgnored, rule: [] };
+      failures.push(row);
       if (source) {
-        // Let Git quote control characters and special path names in its display format.
-        detail = /[\x00-\x1f\x7f"\\]/.test(file + source)
-          ? git(repo, ['check-ignore', '--no-index', '-v', '--', file], [0, 1]).stdout.trimEnd()
-          : (source + ':' + line + ':' + pattern + '\t' + file).trimEnd();
+        if (/[\x00-\x1f\x7f"\\]/.test(file + source)) quoted.push(row);
+        else row.rule.push((source + ':' + line + ':' + pattern + '\t' + file).trimEnd());
       }
-      failures.push({ path: file, expectedIgnored, rule: detail ? [detail] : [] });
     }
+    if (quoted.length) fillQuotedRules(repo, quoted);
   }
   return failures;
 }

@@ -38,9 +38,10 @@ function scanReport(markdown, rows) {
       continue;
     }
 
-    const html = line.replace(/(`+)(.*?)\1/g, '');
+    const html = line.includes('`') ? line.replace(/(`+)(.*?)\1/g, '') : line;
     const row = rows && { line, markup: html, ids: [] };
-    for (const tag of html.matchAll(/<([A-Za-z][\w:-]*)\b(?:[^>"']|"[^"]*"|'[^']*')*>/g)) {
+    const tags = html.includes('<') ? html.matchAll(/<([A-Za-z][\w:-]*)\b(?:[^>"']|"[^"]*"|'[^']*')*>/g) : null;
+    if (tags) for (const tag of tags) {
       for (const attr of tag[0].matchAll(/\s+([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)) {
         const key = attr[1].toLowerCase();
         if (key === 'id' || (key === 'name' && tag[1].toLowerCase() === 'a')) {
