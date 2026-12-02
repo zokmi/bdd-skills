@@ -76,8 +76,9 @@ test('a clean verification record samples raw status twice and pins only after t
   }));
   assert.equal(result.dirtySha256, null);
   const [round] = JSON.parse(fs.readFileSync(result.verificationPath, 'utf8')).rounds;
-  assert.deepEqual(round.revision, { head: git('rev-parse', 'HEAD'), dirtySha256: null });
-  assert.equal(git('rev-parse', round.worktreeSnapshot.ref), git('rev-parse', 'HEAD^{tree}'));
+  const [head, snapshot, tree] = git('rev-parse', 'HEAD', round.worktreeSnapshot.ref, 'HEAD^{tree}').split(/\r?\n/);
+  assert.deepEqual(round.revision, { head, dirtySha256: null });
+  assert.equal(snapshot, tree);
 
   const calls = fs.readFileSync(trace, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line))
     .filter(event => event.event === 'start').map(event => event.argv);

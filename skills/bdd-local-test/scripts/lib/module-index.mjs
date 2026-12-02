@@ -7,22 +7,26 @@ const compare = (a, b) => a.localeCompare(b);
 const compareEntries = (a, b) => compare(a.name, b.name);
 
 function metadata(file) {
-  const lines = fs.readFileSync(file, 'utf8').split(/\r\n?|\n/);
-  if (lines[0].trim() !== '---') throw new Error('MODULE.md 缺少開頭的 --- front matter：' + file);
+  const text = fs.readFileSync(file, 'utf8');
   const data = Object.create(null);
-  let key;
-  for (let i = 1; i < lines.length; i++) {
-    const line = lines[i];
+  let key, lineNumber = 0;
+  // The prose following the closing delimiter can be much larger than the manifest.
+  for (const [, line] of text.matchAll(/([^\r\n]*)(?:\r\n?|\n|$)/g)) {
+    lineNumber++;
+    if (lineNumber === 1) {
+      if (line.trim() !== '---') throw new Error('MODULE.md 缺少開頭的 --- front matter：' + file);
+      continue;
+    }
     if (line.trim() === '---') return data;
     if (!line.trim()) continue;
     const item = line.match(/^\s+-\s+(.+?)\s*$/);
     if (item) {
-      if (!key) throw new Error('front matter 第 ' + (i + 1) + ' 行的清單項目前面缺少鍵名：' + file);
+      if (!key) throw new Error('front matter 第 ' + lineNumber + ' 行的清單項目前面缺少鍵名：' + file);
       data[key].push(item[1]);
       continue;
     }
     const field = line.match(/^([A-Za-z]+):\s*(.*?)\s*$/);
-    if (!field) throw new Error('無法解析 front matter 第 ' + (i + 1) + ' 行：' + file);
+    if (!field) throw new Error('無法解析 front matter 第 ' + lineNumber + ' 行：' + file);
     key = field[1].toLowerCase();
     data[key] = field[2] ? [field[2]] : [];
   }

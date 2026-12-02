@@ -46,6 +46,19 @@ test('inventory checks shared parent chains once and detects ancestor file confl
   await assert.rejects(planArchiveInventory(entries, to, { maxOutputBytes: 19 }), /位元組上限/);
 });
 
+test('one-chunk manifests decode the original payload after validating the declared size', async t => {
+  const header = Buffer.from(JSON.stringify({ topic: 'sample', note: 'x'.repeat(8192) }));
+  const concat = t.mock.method(Buffer, 'concat');
+  const inventory = (chunks, size = header.length) => planArchiveInventory([{
+    name: 'sample/bdd-manifest.json', size, open: () => chunks,
+  }], process.cwd());
+  assert.equal((await inventory([header])).manifest.note.length, 8192);
+  assert.equal(concat.mock.callCount(), 0);
+  assert.equal((await inventory([header.subarray(0, 8), header.subarray(8)])).manifest.note.length, 8192);
+  assert.equal(concat.mock.callCount(), 1);
+  await assert.rejects(inventory([header], header.length - 1), /實際大小/);
+});
+
 test('restoring a deep missing directory checks its ancestors once before creation', async t => {
   const opts = fixture(t);
   fs.mkdirSync(opts.to);

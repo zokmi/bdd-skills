@@ -44,7 +44,8 @@ async function readManifest(entry) {
     chunks.push(bytes);
   }
   if (size !== entry.size) throw new Error('封存 manifest 實際大小與宣告不符');
-  return JSON.parse(decodeArchiveText(Buffer.concat(chunks, size)));
+  const data = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, size);
+  return JSON.parse(decodeArchiveText(data));
 }
 
 export async function planArchiveInventory(entries, destination, {

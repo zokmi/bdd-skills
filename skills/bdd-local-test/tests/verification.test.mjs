@@ -790,7 +790,7 @@ test('verification rejects invalid result counts before appending a round', asyn
   }
 });
 
-test('verification records named engineering checks without feature files and keeps prior rounds unchanged', t => {
+test('verification records named engineering checks without feature files and keeps prior rounds unchanged', async t => {
   const { repo, output, run, args, base } = fixture(t);
   const previous = run(0, '--record', '--base', base);
   assert.equal(Object.hasOwn(previous, 'engineeringChecks'), false);
@@ -803,15 +803,13 @@ test('verification records named engineering checks without feature files and ke
   const file = path.join(output, 'verification.json');
   const saved = fs.readFileSync(file);
   assert.deepEqual(JSON.parse(saved).rounds, [previous, selected]);
-  for (const extra of [
-    ['--record', '--base', base, '--engineering-check', ' '],
-    ['--record', '--base', base, '--engineering-check', ' CLI-01'],
-    ['--record', '--base', base, '--engineering-check', 'CLI-01', '--engineering-check', 'CLI-01'],
-    ['--check', '--engineering-check', 'CLI-01'],
-  ]) {
-    const res = spawnSync(process.execPath, args(...extra), { cwd: repo, encoding: 'utf8' });
-    assert.equal(res.status, 2, res.stdout + res.stderr);
-    assert.match(res.stderr, /--engineering-check/);
+  const res = spawnSync(process.execPath, args('--check', '--engineering-check', 'CLI-01'), { cwd: repo, encoding: 'utf8' });
+  assert.equal(res.status, 2, res.stdout + res.stderr);
+  assert.match(res.stderr, /--engineering-check/);
+  assert.deepEqual(fs.readFileSync(file), saved);
+  for (const ids of [[' '], [' CLI-01'], ['CLI-01', 'CLI-01']]) {
+    const options = ids.flatMap(id => ['--engineering-check', id]);
+    await assert.rejects(verificationCommand(['--dir', output, '--record', '--base', base, ...options]), /--engineering-check/);
     assert.deepEqual(fs.readFileSync(file), saved);
   }
 });
