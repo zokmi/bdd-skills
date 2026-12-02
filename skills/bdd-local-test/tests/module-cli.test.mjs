@@ -166,8 +166,16 @@ test('successive feedback commits select their own cases and reviewed dependenci
     git('-c', 'commit.gpgsign=false', 'commit', '-qm', message);
     return git('rev-parse', 'HEAD');
   };
-  const plan = (base, ...args) => run('quality-plan', '--base', base, '--review-reason', 'Reviewed the feedback and its callers',
-    '--impact-complete', '--static-passed', '--issue', '42', ...args);
+  const planArgs = (base, ...args) => ['--base', base, '--review-reason', 'Reviewed the feedback and its callers',
+    '--impact-complete', '--static-passed', '--issue', '42', ...args];
+  const cliPlan = (...args) => run('quality-plan', ...planArgs(...args));
+  const printed = t.mock.method(console, 'log', () => {});
+  function plan(...args) {
+    printed.mock.resetCalls();
+    assert.equal(qualityPlan(['--repo', repo, ...planArgs(...args)]), 0);
+    assert.equal(printed.mock.callCount(), 1);
+    return JSON.parse(printed.mock.calls[0].arguments[0]);
+  }
   const ids = p => p.selected.flatMap(f => f.scenarios.flatMap(s => s.ids)).sort();
   const payments = '.bdd/modules/api/payments/events.feature';
   const invoices = '.bdd/modules/api/invoices/events.feature';
@@ -195,7 +203,7 @@ test('successive feedback commits select their own cases and reviewed dependenci
 
   write(refund, '// first feedback: refund receipt\n');
   const beforeSecondBatch = commit('correct the refund receipt');
-  const first = plan(initial, '--impact-scenario', refund + '=PY-01');
+  const first = cliPlan(initial, '--impact-scenario', refund + '=PY-01');
   assert.equal(first.bddStatus, 'PENDING');
   assert.deepEqual(ids(first), ['PY-01']);
   const priorOutput = '.bdd/42-feedback/first';
@@ -248,7 +256,7 @@ test('successive feedback commits select their own cases and reviewed dependenci
 
   const selectionPath = path.join(repo, priorOutput, 'second-selection.json');
   const selectionArgs = ['--run-id', '42-R2', '--output', selectionPath];
-  const reference = plan(secondHead, ...selectionArgs);
+  const reference = cliPlan(secondHead, ...selectionArgs);
   const selectionBytes = fs.readFileSync(reference.path);
   const saved = JSON.parse(selectionBytes);
   assert.equal(reference.sha256, createHash('sha256').update(selectionBytes).digest('hex'));

@@ -54,7 +54,7 @@ export async function planArchiveInventory(entries, destination, {
   if (entries.length > maxEntries) throw new Error('封存超出 ZIP 項目數上限：' + maxEntries);
   const files = new Map();
   const directories = new Set();
-  let header, folder = null, manifest = null, verifiedFiles = 0;
+  let header, headerKey, folder = null, manifest = null, verifiedFiles = 0;
   for (const entry of entries) {
     if (entry.isSymlink) throw new Error('封存項目不可為連結：' + entry.name);
     const normalized = entry.name.replaceAll('\\', '/');
@@ -72,6 +72,7 @@ export async function planArchiveInventory(entries, destination, {
     if (!evidenceZip && /^[^/]+\/bdd-manifest\.json$/i.test(name)) {
       if (header) throw new Error('封存含多個 manifest');
       header = entry;
+      headerKey = pathKey(file);
       continue;
     }
     const key = pathKey(file);
@@ -92,7 +93,7 @@ export async function planArchiveInventory(entries, destination, {
       const file = zipPath(folder, name);
       const key = pathKey(file);
       const original = files.get(pathKey(zipPath(folder, source)));
-      if (files.has(key) || !original?.entry || key === pathKey(zipPath(destination, header.name))) {
+      if (files.has(key) || !original?.entry || key === headerKey) {
         throw new Error('封存 manifest 的 alias 無效：' + name);
       }
       if (files.size >= maxEntries) throw new Error('封存超出還原檔案數上限：' + maxEntries);
