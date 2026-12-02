@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 
 const relative = (root, file) => path.relative(root, file).split(path.sep).join('/') || '.';
 const compare = (a, b) => a.localeCompare(b);
+const compareEntries = (a, b) => compare(a.name, b.name);
 
 function metadata(file) {
   const lines = fs.readFileSync(file, 'utf8').split(/\r\n?|\n/);
@@ -109,14 +110,14 @@ function moduleIndex(root, { hashFeatures = false, moduleName, retainedSources }
   const modules = [];
   const orphans = [];
   function visit(dir, remaining) {
-    const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => compare(a.name, b.name));
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
     if (remaining?.length) {
       const [name, ...rest] = remaining;
-      for (const entry of entries) {
-        if (entry.isDirectory() && entry.name.toLowerCase() === name) visit(path.join(dir, entry.name), rest);
-      }
+      const matches = entries.filter(entry => entry.isDirectory() && entry.name.toLowerCase() === name);
+      for (const entry of matches.sort(compareEntries)) visit(path.join(dir, entry.name), rest);
       return;
     }
+    entries.sort(compareEntries);
     const files = entries.filter(e => e.isFile() || (e.isSymbolicLink() &&
       fs.statSync(path.join(dir, e.name), { throwIfNoEntry: false })?.isFile()));
     const features = files.filter(e => /\.feature$/i.test(e.name)).map(e => path.join(dir, e.name));

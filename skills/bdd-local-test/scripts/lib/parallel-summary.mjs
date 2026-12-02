@@ -437,7 +437,7 @@ function writeSummary(dir, summary) {
   return json;
 }
 
-function briefSummary(summary, dir) {
+export function briefSummary(summary, dir, allNonPassing) {
   const { runId, eligibleForReview, counts, issues } = summary;
   const brief = {
     runId, eligibleForReview, counts, issueCount: issues.length, firstIssue: issues[0], summaryPath: path.join(dir, 'summary.json'),
@@ -445,23 +445,35 @@ function briefSummary(summary, dir) {
   const total = counts.failed + counts.blocked + counts['not-run'];
   if (issues.length || !total) return brief;
 
-  const limit = Math.min(total, 3);
+  const limit = allNonPassing ? total : Math.min(total, 3);
+  const groups = new Map();
   brief.nonPassing = [];
   if (total > limit) brief.omitted = total - limit;
   let shown = 0;
   for (const rows of [summary.scenarios, summary.engineeringChecks ?? []]) {
     for (const { groupId, kind, feature, path: sourcePath, id, status } of rows) {
       if (status === 'passed') continue;
-      let group = brief.nonPassing.find(item => item.groupId === groupId);
+      let group = groups.get(groupId);
       if (!group) {
-        const { result } = summary.groups.find(item => item.groupId === groupId);
-        group = { groupId, result, items: [] };
+        group = { groupId, result: undefined, items: [] };
+        groups.set(groupId, group);
         brief.nonPassing.push(group);
       }
       group.items.push(feature ? { kind, feature, id, status } : { kind: 'engineering', path: sourcePath, id, status });
-      if (++shown === limit) return brief;
+      if (++shown === limit) break;
     }
+    if (shown === limit) break;
   }
+  // Resolve paths only for displayed groups, stopping once every one has a result.
+  for (const source of summary.groups) {
+    const id = source.groupId;
+    const group = groups.get(id);
+    if (!group) continue;
+    group.result = source.result;
+    groups.delete(id);
+    if (!groups.size) break;
+  }
+  if (groups.size) throw new Error('Missing summary group for non-passing result: ' + groups.keys().next().value);
   return brief;
 }
 
@@ -469,7 +481,7 @@ export function parallelSummary(args) {
   try {
     const { values } = parseArgs({ args, options: {
       assignment: { type: 'string', multiple: true, default: [] }, plan: { type: 'string' }, 'output-dir': { type: 'string' },
-      brief: { type: 'boolean' },
+      brief: { type: 'boolean' }, 'all-non-passing': { type: 'boolean' },
     } });
     if ((!values.assignment.length && !values.plan) || values.assignment.some(file => !file) || values.plan === '' || !values['output-dir']) {
       throw new Error('Expected --assignment or --plan, and --output-dir.');
@@ -478,7 +490,8 @@ export function parallelSummary(args) {
     if (fs.lstatSync(dir, { throwIfNoEntry: false })) throw new Error('OutputDir must be a new directory; existing summaries are never overwritten.');
     const summary = summarize(values.assignment, dir, values.plan);
     const json = writeSummary(dir, summary);
-    console.log(values.brief ? JSON.stringify(briefSummary(summary, dir)) : json);
+    const compact = values.brief || values['all-non-passing'];
+    console.log(compact ? JSON.stringify(briefSummary(summary, dir, values['all-non-passing'])) : json);
     return summary.issues.length ? 1 : 0;
   } catch (err) {
     console.error(err.message);

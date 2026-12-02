@@ -58,7 +58,7 @@
 
 每組回傳情境結果清單、四種結果統計、repo／HEAD／工作區及服務版本、實際工具與網址、報告和遮罩證據路徑、修改檔案、阻塞原因及需要的複測。確認代理中斷時，依已保存的結果列出尚未回傳的情境，記為「未執行」並安排可行的續測。已知缺前置條件的記「阻塞」。其餘可執行組繼續。
 
-主代理依[彙整指引](parallel-summary.md)用 `parallel-summary --brief` 交接。若 `issueCount` 為 1，直接看 `firstIssue`。若大於 1，先讀 `summaryPath` 同目錄的 `SUMMARY.md`，逐項處理採納問題。採納通過後可依 `nonPassing` 定位各組未通過項目。核對全批派工及證據時，從 `summaryPath` 讀取逐項結果，再產出連結各組報告與驗證紀錄的總報告。同一輪總 verification.json 由主代理依實際受測工作區與情境清單用既有腳本記錄。跨 repo／版本各自保留紀錄與 SHA，在總報告說明。只有全部情境實測且失敗、阻塞、未執行皆為 0，才宣稱本輪全通過。
+主代理依[彙整指引](parallel-summary.md)用 `parallel-summary --brief` 交接。若 `issueCount` 為 1，直接看 `firstIssue`。若大於 1，先讀 `summaryPath` 同目錄的 `SUMMARY.md`，逐項處理採納問題。採納通過後可依 `nonPassing` 定位各組未通過項目。已知需安排多項複測時，彙整可用 `--all-non-passing` 直接取得所有未通過項目。核對全批派工及證據時，從 `summaryPath` 讀取逐項結果，再產出連結各組報告與驗證紀錄的總報告。同一輪總 verification.json 由主代理依實際受測工作區與情境清單用既有腳本記錄。跨 repo／版本各自保留紀錄與 SHA，在總報告說明。只有全部情境實測且失敗、阻塞、未執行皆為 0，才宣稱本輪全通過。
 
 本批或整單核准的驗收項目全數通過、同版結果與證據齊備時，主代理立即送[獨立結果報告審核](result-report-review.md)，持續追蹤至取得結論。需要複測就派回實測子代理。
 

@@ -6,11 +6,42 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { parallelSummary, summarize } from '../scripts/lib/parallel-summary.mjs';
+import { briefSummary, parallelSummary, summarize } from '../scripts/lib/parallel-summary.mjs';
 import { checkModifiedPaths, checkSeparateDirectories, evidenceChecker } from '../scripts/lib/summary-evidence.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
 const docs = new URL('../references/parallel-contract-examples.md', import.meta.url);
+
+test('brief summary resolves displayed result paths in one bounded pass', () => {
+  const size = 256;
+  let visited = 0;
+  const groups = Array.from({ length: size }, (_, i) => ({
+    get groupId() { visited++; return 'group-' + i; },
+    result: '/result-' + i,
+  }));
+  const rows = groups.map((_, i) => ({
+    groupId: 'group-' + i, feature: 'suite.feature', kind: 'changed', id: 'AA-' + i, status: 'passed',
+  }));
+  rows[0].status = 'failed';
+  const summary = {
+    runId: 'R1', eligibleForReview: false, groups, scenarios: rows, issues: [],
+    counts: { passed: size - 1, failed: 1, blocked: 0, 'not-run': 0 },
+  };
+  for (const all of [false, true]) {
+    visited = 0;
+    assert.equal(briefSummary(summary, '.', all).nonPassing[0].result, '/result-0');
+    assert.equal(visited, 1);
+  }
+  for (const row of rows) row.status = 'failed';
+  summary.counts = { ...summary.counts, passed: 0, failed: size };
+  summary.scenarios = rows.reverse();
+  visited = 0;
+  const all = briefSummary(summary, '.', true);
+  assert.deepEqual(all.nonPassing.map(group => group.result), rows.map(row => '/result-' + row.id.slice(3)));
+  assert.equal(visited, size);
+  summary.groups = groups.slice(1);
+  assert.throws(() => briefSummary(summary, '.', true), /Missing summary group.*group-0/);
+});
 
 test('parallel summary checks masking hashes and verification rounds, deduplicates checkouts and preserves blockers', t => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-summary-'));
@@ -54,7 +85,7 @@ test('parallel summary checks masking hashes and verification rounds, deduplicat
     if (code < 2) {
       const summaryPath = path.join(output, 'summary.json');
       const summary = JSON.parse(fs.readFileSync(summaryPath, 'utf8'));
-      const expected = extra.includes('--brief') ? {
+      const expected = extra.includes('--brief') || extra.includes('--all-non-passing') ? {
         runId: summary.runId, eligibleForReview: summary.eligibleForReview, counts: summary.counts,
         issueCount: summary.issues.length, summaryPath, ...(summary.issues.length && { firstIssue: summary.issues[0] }), ...briefFields,
       } : summary;
@@ -99,6 +130,10 @@ test('parallel summary checks masking hashes and verification rounds, deduplicat
     nonPassing: [failedGroup, { groupId: 'second', result: secondResultPath,
       items: [{ ...rows[0], status: 'blocked' }, { ...rows[1], status: 'not-run' }] }],
     omitted: 1,
+  } });
+  run('all-non-passing', 0, ['--all-non-passing', '--assignment', secondFile], { briefFields: {
+    nonPassing: [failedGroup, { groupId: 'second', result: secondResultPath,
+      items: rows.map((row, i) => ({ ...row, status: statuses[i] })) }],
   } });
   const stdout = [], stderr = [];
   t.mock.method(console, 'log', line => stdout.push(line));

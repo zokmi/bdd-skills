@@ -24,6 +24,8 @@ node $cli parallel-summary --brief --plan $plan @assignmentArgs --output-dir ./s
 
 主代理交接使用 `--brief`，單行 JSON 含 `runId`、`eligibleForReview`、四種狀態的 `counts`、`issueCount` 與完整 `summary.json` 的絕對路徑 `summaryPath`。一筆採納問題直接看 `firstIssue`。有多筆時，先讀 `summaryPath` 同目錄 `SUMMARY.md` 的 **Adoption issues** 清單。查逐項結果與證據時再開 `summary.json`。採納檢查通過且有失敗、阻塞或未執行項目時，`nonPassing` 按組列出該次派工的 `result` 路徑及 `items`，全摘要最多三項。以 `groupId`、`kind`、來源（情境 `feature` 或工程檢查 `path`）及 `id` 定位，`status` 為該項狀態。超出三項時，`omitted` 記錄其餘筆數。省略 `--brief` 時輸出完整 JSON。
 
+已知有多項未通過且要安排全部複測時，將彙整命令的 `--brief` 換成 `--all-non-passing`。採納檢查通過時，`nonPassing` 包含各組所有失敗、阻塞與未執行的情境及工程檢查，不列成功明細；有採納問題時仍須先依 `issueCount` 處理問題。完整摘要及結束碼沿用原規則。
+
 有採納問題時結束碼為 1。結構與採納檢查通過時為 0，即使有效報告列有失敗或阻塞，仍要核對 `eligibleForReview` 與 `counts`。命令或寫檔錯誤時為 2，原因寫到標準錯誤。
 
 新派工即使省略 `--plan`，彙總也會讀取派工綁定的清單。漏交整組時，摘要點出組名、將缺少的情境列為未執行，並將 `eligibleForReview` 設為 `false`。全部派工都缺少時，可只傳 `--plan` 與 `--output-dir` 產生本輪缺項摘要。歷史 v1 派工可沿用原指令，該模式只能核對所列的派工檔。

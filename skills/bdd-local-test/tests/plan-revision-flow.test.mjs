@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { parallelPlan } from '../scripts/lib/parallel-plan.mjs';
 import { parallelSummary } from '../scripts/lib/parallel-summary.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
@@ -137,7 +138,7 @@ function repositorySeed() {
   }
 }
 
-function fixture(t) {
+function fixture(t, { cliDispatch = false } = {}) {
   const baseline = repositorySeed();
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-plan-revision-'));
   t.after(() => removeFixture(temp));
@@ -167,7 +168,18 @@ function fixture(t) {
   delete template.approvedPlan;
   save(templateFile, template);
   save(planFile, plan);
-  const usePlan = (code, ...args) => invoke(code, 'parallel-plan', '--plan', planFile, ...args);
+  function usePlan(code, ...args) {
+    const options = ['--plan', planFile, ...args];
+    if (cliDispatch) return invoke(code, 'parallel-plan', ...options);
+    const output = t.mock.method(console, code === 2 ? 'error' : 'log', () => {});
+    try {
+      assert.equal(parallelPlan(options), code, args.join(' '));
+      assert.equal(output.mock.callCount(), 1);
+      return output.mock.calls[0].arguments[0];
+    } finally {
+      output.mock.restore();
+    }
+  }
   const summarize = (code, dir) => JSON.parse(invoke(code, 'parallel-summary', '--assignment', assignedFile, '--output-dir', path.join(temp, dir)));
   function record(assignment, capture = true) {
     save(assignedFile, assignment);
@@ -187,7 +199,7 @@ function fixture(t) {
 }
 
 test('live dispatch binds the reviewed checkout, historical summary uses the recorded candidate', t => {
-  const f = fixture(t);
+  const f = fixture(t, { cliDispatch: true });
   assert.ok(f.usePlan(0, '--report').includes(f.group.revision.head));
   const assigned = JSON.parse(f.usePlan(0, '--template', f.templateFile));
   f.record(assigned, false);
