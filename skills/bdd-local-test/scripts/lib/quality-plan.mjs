@@ -5,6 +5,7 @@ import path from 'node:path';
 import { captureApprovedRevision } from './approved-revision.mjs';
 import { validateEngineeringChecks } from './engineering-checks.mjs';
 import { readGitBlobs } from './git-blobs.mjs';
+import { groupUnmatched } from './group-unmatched.mjs';
 import { changedPaths, commit, hasCollationTies, repoRoot, worktreePaths } from './git-changes.mjs';
 import { lint } from './module-lint.mjs';
 import { moduleIndex, findImpact, parseFeature, reviewableScenarios, scenarioIds, scenarioMethods } from './module-index.mjs';
@@ -89,7 +90,7 @@ function previewFeatures(selected, paths, compact) {
 }
 
 function readPreview(v) {
-  const allowed = ['read-preview', 'sha256', 'feature', 'section', 'compact'];
+  const allowed = ['read-preview', 'sha256', 'feature', 'section', 'compact', 'group-unmatched'];
   if (v.compact && !v.feature) throw new Error('--read-preview 的 --compact 須搭配 --feature');
   if (!v['read-preview']?.trim() || !/^[a-f\d]{64}$/i.test(v.sha256 ?? '') ||
       v.feature?.some(name => !name.trim()) || (v.section !== undefined && (!['engineering', 'features', 'requires-full-feature'].includes(v.section) || v.feature)) ||
@@ -104,7 +105,8 @@ function readPreview(v) {
   if (v.feature) return previewFeatures(plan.selected, v.feature, v.compact);
   if (v.section === 'features' || v.section === 'requires-full-feature') return previewFeaturePaths(plan.selected, v.section);
   const { bddStatus, staticPassed, lint, unmatched, blockers = [] } = plan;
-  const diagnostics = { bddStatus, staticPassed, lint, unmatched, blockers };
+  const paths = v['group-unmatched'] ? groupUnmatched(unmatched) : { unmatched };
+  const diagnostics = { bddStatus, staticPassed, lint, ...paths, blockers };
   if (v.section === 'engineering') {
     const { engineeringChecks = [] } = plan;
     if (!Array.isArray(engineeringChecks)) throw new Error('無效的選測預覽檔：engineeringChecks 須為陣列');
@@ -117,11 +119,14 @@ export function qualityPlan(args) {
   const { values: v } = parseArgs({ args, options: {
     repo: string, base: string, 'previous-verification': string, 'review-risk': string, 'issue-scope': string,
     output: string, 'run-id': string, 'engineering-checks': string, compact: boolean, 'preview-output': string, brief: boolean,
-    'read-preview': string, sha256: string, feature: { type: 'string', multiple: true }, section: string,
+    'read-preview': string, sha256: string, feature: { type: 'string', multiple: true }, section: string, 'group-unmatched': boolean,
     'review-reason': string, 'static-passed': boolean, 'impact-complete': boolean, issue: string, full: boolean,
     'impact-scenario': { type: 'string', multiple: true }, 'batch-path': { type: 'string', multiple: true },
   } });
   const previewFile = v['preview-output'];
+  if (v['group-unmatched'] && (!v['read-preview'] || v.feature || (v.section !== undefined && v.section !== 'engineering'))) {
+    throw new Error('--group-unmatched 須搭配 --read-preview 的診斷查詢或 --section engineering');
+  }
   if (v.brief && previewFile === undefined) throw new Error('--brief 須搭配 --preview-output');
   if (v['read-preview'] !== undefined || v.sha256 !== undefined || v.feature !== undefined || v.section !== undefined) {
     console.log(JSON.stringify(readPreview(v)));

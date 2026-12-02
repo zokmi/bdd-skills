@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { sequentialReadOptions } from './archive-limits.mjs';
 import { git } from './verification-git.mjs';
 import { readStatus } from './git-changes.mjs';
 
@@ -22,10 +23,13 @@ function sameFile(a, b) {
     a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
 }
 
-function fileDigest(file, stat, buffer) {
+function fileDigest(file, stat, buffers) {
   const hash = createHash('sha256');
   if (stat.isSymbolicLink()) return hash.update('link\0').update(fs.readlinkSync(file, { encoding: 'buffer' })).digest('hex');
   if (!stat.isFile()) throw new Error('Cannot capture a changed directory, embedded repository or special file: ' + file);
+  const size = sequentialReadOptions(stat.size)?.highWaterMark ?? 64 * 1024;
+  if (!buffers.has(size)) buffers.set(size, Buffer.allocUnsafe(size));
+  const buffer = buffers.get(size);
   hash.update((stat.mode & 0o100n) !== 0n ? 'executable\0' : 'file\0');
   const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
   const fd = fs.openSync(file, flags);
@@ -39,7 +43,7 @@ function fileDigest(file, stat, buffer) {
   return hash.digest('hex');
 }
 
-function captureCheckout(root, checkouts, files, buffer) {
+function captureCheckout(root, checkouts, files, buffers) {
   const coordinates = git(root, ['rev-parse', '--show-prefix', 'HEAD']).split(/\r?\n/);
   if (coordinates.length !== 3 || coordinates[0] !== '') {
     throw new Error('Approved repo must be the checkout root.');
@@ -59,11 +63,11 @@ function captureCheckout(root, checkouts, files, buffer) {
     const stat = fs.lstatSync(file, { bigint: true });
     if (entry.submodule) {
       if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('Expected a submodule checkout at ' + file);
-      const nested = captureCheckout(file, checkouts, files, buffer);
+      const nested = captureCheckout(file, checkouts, files, buffers);
       hash.update(JSON.stringify(nested)).update('\0');
     } else {
       files.set(file, stat);
-      hash.update(fileDigest(file, stat, buffer)).update('\0');
+      hash.update(fileDigest(file, stat, buffers)).update('\0');
     }
   }
   return { head, dirtySha256: hash.digest('hex') };
@@ -74,7 +78,7 @@ function captureCheckout(root, checkouts, files, buffer) {
 export function captureApprovedRevision(repo) {
   const checkouts = new Map();
   const files = new Map();
-  const snapshot = captureCheckout(fs.realpathSync.native(repo), checkouts, files, Buffer.allocUnsafe(64 * 1024));
+  const snapshot = captureCheckout(fs.realpathSync.native(repo), checkouts, files, new Map());
   if (snapshot.dirtySha256 === null) return snapshot;
   for (const [root, { head, entries }] of checkouts) {
     const after = readStatus(root);

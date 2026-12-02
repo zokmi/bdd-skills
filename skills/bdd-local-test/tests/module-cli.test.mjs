@@ -765,7 +765,7 @@ test('stored preview reads requested Features in order once and returns engineer
   const orders = { feature: 'orders.feature', reason: 'mapped', scenarios: [tagged], unindexedScenarios: legacy };
   const returns = { feature: '退貨.feature', scenarios: [], requiresFullFeature: true };
   const diagnostics = { bddStatus: 'BLOCKED', staticPassed: false, blockers: ['review pending'],
-    lint: [{ rule: 'missing-method-tag' }], unmatched: ['other.js'] };
+    lint: [{ rule: 'missing-method-tag' }], unmatched: ['other.js', '文 件/a b.js', '文 件/a b.js', 'other.js', '文 件/[x].js'] };
   const engineeringChecks = [{ id: 'ENG-01', path: 'config.json', action: 'parse', expected: 'valid JSON', evidence: 'parse.log' }];
   const bytes = JSON.stringify({ selected: [returns, orders, returns], engineeringChecks, ...diagnostics });
   fs.writeFileSync(file, bytes);
@@ -787,6 +787,22 @@ test('stored preview reads requested Features in order once and returns engineer
   assert.equal(reads, 2);
   qualityPlan([...args, '--section', 'engineering']);
   assert.deepEqual(output.pop(), { ...diagnostics, engineeringChecks });
+  const { unmatched, ...status } = diagnostics;
+  const grouped = { ...status, unmatchedCount: unmatched.length, unmatchedGroups: [
+    { directory: '', files: ['other.js'] },
+    { directory: '文 件/', files: ['a b.js', 'a b.js'] },
+    { directory: '', files: ['other.js'] },
+    { directory: '文 件/', files: ['[x].js'] },
+  ] };
+  qualityPlan([...args, '--group-unmatched']);
+  assert.deepEqual(output.pop(), grouped);
+  qualityPlan([...args, '--group-unmatched', '--section', 'engineering']);
+  assert.deepEqual(output.pop(), { ...grouped, engineeringChecks });
+  assert.throws(() => qualityPlan(['--read-preview', file, '--sha256', '0'.repeat(64), '--group-unmatched']), /SHA-256/);
+  for (const flags of [[], ['--base', 'HEAD'], [...args, '--feature', orders.feature],
+    [...args, '--section', 'features'], [...args, '--section', 'requires-full-feature']]) {
+    assert.throws(() => qualityPlan([...flags, '--group-unmatched']), /--group-unmatched.*--read-preview/);
+  }
   qualityPlan([...args, '--section', 'features']);
   assert.deepEqual(output.pop(), {
     features: [returns.feature, orders.feature, returns.feature], requiresFullFeature: [returns.feature, returns.feature],
@@ -810,8 +826,10 @@ test('stored preview reads requested Features in order once and returns engineer
     [...args, '--feature', ' ', '--feature', orders.feature],
     ['--section', 'engineering'],
   ]) assert.throws(() => qualityPlan(flags));
-  const empty = JSON.stringify({ ...diagnostics, selected: [] });
+  const empty = JSON.stringify({ ...diagnostics, unmatched: [], selected: [] });
   fs.writeFileSync(file, empty);
+  qualityPlan(['--read-preview', file, '--sha256', createHash('sha256').update(empty).digest('hex'), '--group-unmatched']);
+  assert.deepEqual(output.pop(), { ...status, unmatchedCount: 0, unmatchedGroups: [] });
   qualityPlan(['--read-preview', file, '--sha256', createHash('sha256').update(empty).digest('hex'), '--section', 'features']);
   assert.deepEqual(output.pop(), { features: [], requiresFullFeature: [] });
   qualityPlan(['--read-preview', file, '--sha256', createHash('sha256').update(empty).digest('hex'), '--section', 'requires-full-feature']);

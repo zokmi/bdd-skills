@@ -4,7 +4,7 @@
 - **只需分工或抽查**時，加 `--preview-output "<新檔路徑>"`，放在已存在的 Git 忽略目錄或工作區外。工具寫入完整原始計畫並回傳 `previewPath`、檔案 SHA-256、HEAD、閘門、狀態、計數及 Feature 路徑。先看 `bddStatus` 和 `staticPassed`，檢查 lint、未映射路徑及阻塞數量。即使 exit 0 且有選入情境，仍可能是 `BLOCKED`。`indexedScenarios` 只計已列出的情境，`requiresFullFeature` 中每個檔案都須讀取全文。
 - **只需狀態與數量**時，用 `--preview-output "<新檔路徑>" --brief`。回執省略兩份路徑清單，以 `counts.features` 表示選入檔數，`counts.requiresFullFeature` 表示需讀全文的檔數。其餘回執欄位及完整預覽檔與一般預覽相同。
 
-用回執的路徑與雜湊執行 `--read-preview <previewPath> --sha256 <sha256>`。預設回傳 `bddStatus`、`staticPassed`、`lint`、`unmatched`、`blockers` 五個診斷欄位。要查看明細時可選用以下其中一種查詢。
+用回執的路徑與雜湊執行 `--read-preview <previewPath> --sha256 <sha256>`。預設回傳 `bddStatus`、`staticPassed`、`lint`、`unmatched`、`blockers`。許多未映射路徑共用目錄時，診斷查詢及 `--section engineering` 可加 `--group-unmatched`，以 `unmatchedCount` 與 `unmatchedGroups` 取代 `unmatched`。依序把每組 `directory` 加在各 `files` 檔名前即可還原原清單。其他明細依需要查詢。
 
 - 只審核須讀全文的檔案時，看精簡回執的 `counts.requiresFullFeature`。大於零就用 `--section requires-full-feature` 取得 `requiresFullFeature` 路徑陣列，依序逐檔讀取。需要全部選入的路徑來分工時，用 `--section features` 取得 `features` 與 `requiresFullFeature`。
 - `--feature <路徑>` 使用 `features` 內的完整路徑。指定一次回傳該 Feature 物件，指定多次則按要求順序回傳陣列，重複路徑會保留。任一路徑未選入時整批失敗。加 `--compact` 可省略能由標籤還原的 `ids`、`methods`，保留每個 Feature 的選取理由與未掛接編號。舊列的標籤與欄位不一致時，保留原列。

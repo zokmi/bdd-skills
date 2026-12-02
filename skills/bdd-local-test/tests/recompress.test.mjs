@@ -129,6 +129,40 @@ test('a retry without source images verifies all payloads without writing them t
   assert.deepEqual(await readFile(f.archive), f.original);
 });
 
+test('existing WebP destinations keep all-conflict recompression read-only and preserve skip order', async t => {
+  const trace = Buffer.from('a distinct trace payload');
+  const f = await fixture(t, [
+    { name: 'evidence/z.jpg', data: Buffer.from('jpeg') },
+    { name: 'evidence/a.PNG', data: Buffer.from('png') },
+    { name: 'evidence/z.webp', data: Buffer.from('first destination') },
+    { name: 'evidence/A.WebP', data: Buffer.from('second destination') },
+    { name: 'evidence/trace.bin', data: trace, compress: false },
+  ]);
+  const staging = path.join(f.root, 'stage');
+  await mkdir(staging);
+  const { skipped } = await stageArchiveEntries(f.archive, staging, 'topic', { skipStagingWithoutImages: true });
+  assert.deepEqual(await readdir(staging), []);
+  const expected = [
+    { file: 'evidence/a.PNG', reason: 'name-conflict' }, { file: 'evidence/z.jpg', reason: 'name-conflict' },
+  ];
+  assert.deepEqual(skipped, expected);
+  await assert.rejects(f.run({ BDD_WEBP_ENCODER: 'none' }), /Pillow/);
+  if (pillowAvailable()) {
+    const index = await readFile(f.index);
+    const result = await f.run();
+    assert.deepEqual(result.skipped, expected);
+    assert.equal(result.changed, false);
+    assert.deepEqual(await readFile(f.archive), f.original);
+    assert.deepEqual(await readFile(f.index), index);
+  }
+  const corrupt = Buffer.from(f.original);
+  const at = corrupt.indexOf(trace);
+  assert.notEqual(at, -1);
+  corrupt[at] ^= 1;
+  await writeFile(f.archive, corrupt);
+  await assert.rejects(stageArchiveEntries(f.archive, staging, 'topic', { skipStagingWithoutImages: true }), /CRC32/);
+});
+
 test('verification without source images rejects corrupt payloads and mismatched alias hashes', async t => {
   const data = Buffer.from('unique uncompressed fixture payload');
   for (const failure of ['CRC32', 'alias']) {
@@ -152,14 +186,19 @@ test('verification without source images rejects corrupt payloads and mismatched
   }
 });
 
-test('a source image found only through an evidence alias is converted', async t => {
+test('a source image found only through an evidence alias is converted alongside a conflicting image', async t => {
   if (!pillowAvailable()) return t.skip('Requires Python with Pillow WebP support');
   const data = solidBmp(), alias = 'evidence\\copy.BMP', stored = 'assets/raw.bin';
-  const files = { [stored]: { sha256: sha(data) }, [alias]: { sha256: sha(data) } };
+  const conflict = 'evidence/taken.BMP', destination = 'evidence/TAKEN.webp';
+  const files = { [stored]: { sha256: sha(data) }, [alias]: { sha256: sha(data) },
+    [conflict]: { sha256: sha('bmp') }, [destination]: { sha256: sha('webp') } };
   const manifest = { schema: 2, legacy: true, topic: 'indexed', files, aliases: { [alias]: stored } };
-  const f = await fixture(t, [{ name: 'old/' + stored, data },
+  const f = await fixture(t, [{ name: 'old/' + stored, data }, { name: 'old/' + conflict, data: Buffer.from('bmp') },
+    { name: 'old/' + destination, data: Buffer.from('webp') },
     { name: 'old/bdd-manifest.json', data: Buffer.from(JSON.stringify(manifest)) }]);
-  assert.equal((await f.run()).converted, 1);
+  const result = await f.run();
+  assert.equal(result.converted, 1);
+  assert.deepEqual(result.skipped, [{ file: conflict, reason: 'name-conflict' }]);
   const restored = await expandArchive({ archive: f.archive, to: path.join(f.root, 'restored') });
   assert.deepEqual(await readFile(path.join(restored.folder, stored)), data);
   assert.equal(restored.manifest.files['evidence/copy.webp'].originalSha256, sha(data));

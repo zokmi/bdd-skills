@@ -128,6 +128,18 @@ test('hashes untracked, staged and unstaged bytes even with identical names and 
   assert.equal(capture().dirtySha256, null);
 });
 
+test('captures a large dirty file in bounded sequential reads, including the last byte', t => {
+  const { write, capture } = fixture(t);
+  const data = Buffer.alloc(8 * 1024 * 1024 + 1);
+  write('large.bin', data);
+  const reads = t.mock.method(fs, 'readSync');
+  const first = capture().dirtySha256;
+  assert.ok(reads.mock.callCount() <= 10, 'large file reads: ' + reads.mock.callCount());
+  data[data.length - 1] = 1;
+  write('large.bin', data);
+  assert.notEqual(capture().dirtySha256, first);
+});
+
 test('binds the checked-out submodule revision and its actual dirty content', t => {
   const { repo, git, write, capture } = fixture(t);
   git('init', '-q', 'nested');

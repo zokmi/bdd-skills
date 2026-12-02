@@ -1,5 +1,6 @@
 import { parseArgs } from 'node:util';
 import { changedPaths, commit, repoRoot } from './git-changes.mjs';
+import { groupUnmatched } from './group-unmatched.mjs';
 import { lint } from './module-lint.mjs';
 import { moduleIndex, repositoryImpact, nextId } from './module-index.mjs';
 import { probeCheckoutMetadata } from './verification-git.mjs';
@@ -19,21 +20,6 @@ function groupLintProblems(problems) {
     group.items.push(item);
   }
   return { problemCount: problems.length, problemGroups: groups };
-}
-
-function groupUnmatched(paths) {
-  const groups = [];
-  for (const file of paths) {
-    const split = file.lastIndexOf('/') + 1;
-    const directory = file.slice(0, split);
-    let group = groups.at(-1);
-    if (!group || group.directory !== directory) {
-      group = { directory, files: [] };
-      groups.push(group);
-    }
-    group.files.push(file.slice(split));
-  }
-  return { unmatchedCount: paths.length, unmatchedGroups: groups };
 }
 
 function moduleChanges(repo, ref, head) {

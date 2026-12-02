@@ -11,6 +11,7 @@ import { decodeArchiveText } from './archive-text.mjs';
 
 const helper = fileURLToPath(new URL('./bdd_webp.py', import.meta.url));
 export const isWebpCandidate = name => /^evidence\/.*\.(?:png|jpe?g|bmp)$/is.test(name);
+export const webpDestination = name => name.replace(/\.[^.]+$/, '.webp');
 
 async function findPillowBatch() {
   const wanted = (process.env.BDD_WEBP_ENCODER || 'auto').toLowerCase();
@@ -165,7 +166,7 @@ export async function optimizeImages(entries, ledger, setting, staging, warnings
     const cache = new Map();
     for (const [i, entry] of entries.entries()) {
       if (!isWebpCandidate(entry.name)) continue;
-      const name = entry.name.replace(/\.[^.]+$/, '.webp');
+      const name = webpDestination(entry.name);
       if (names.has(name.toLowerCase())) {
         webp.skipped.push({ file: entry.name, reason: 'name-conflict' });
         continue;
