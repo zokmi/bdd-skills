@@ -74,6 +74,8 @@ node "<skill 目錄>/scripts/bdd.mjs" modules --base HEAD --brief --group-unmatc
 
 同檔有多筆問題時可用 `modules --lint --compact`。`problemCount` 是問題總數，`problemGroups` 按原順序將連續相同的 `module`、`file` 合為一組。各組的 `items` 保留每筆的 `rule`、`line`、`message`；將組上的 `module`、`file` 加回每筆即可還原完整診斷。通過時問題數為 0，群組為空陣列。
 
+單一模組審核可用 `modules --lint --focus-module <模組名稱>`。模組名稱使用 `.bdd/modules/` 下的完整相對名稱（以 `/` 分隔並符合大小寫）。工具仍檢查整個 repo，保留該模組、所有重複前綴及無主 Feature 的完整診斷，`outsideModules` 列出其餘模組的名稱與問題數，`totalProblemCount` 是全庫問題數。可合併 `--compact`，此時 `problemCount` 只計已列明細。即使全部問題都在範圍外，退出碼仍為 1。需要範圍外明細時省略 `--focus-module`。
+
 ## 並行分支撞號
 
 兩分支新增相同編號時，依[並行分支撞號](module-maintenance.md#並行分支撞號)處理。

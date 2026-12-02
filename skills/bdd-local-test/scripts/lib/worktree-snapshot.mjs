@@ -94,8 +94,12 @@ function worktreeTree(root, head, dir, checkout, willConfirmCleanRevision) {
     try {
       index(['read-tree', head]);
       const drop = new Set([...removed, ...exclusions]);
-      if (drop.size) index(['update-index', '--force-remove', '-z', '--stdin'], drop);
-      if (additions.length) index(['update-index', '-z', '--index-info'], additions);
+      if (additions.length) {
+        // Index-info accepts zero-mode removals before staged additions in the same write.
+        const remove = '0 ' + '0'.repeat(head.length) + '\t';
+        const changes = Array.from(drop, name => remove + name).concat(additions);
+        index(['update-index', '-z', '--index-info'], changes);
+      } else if (drop.size) index(['update-index', '--force-remove', '-z', '--stdin'], drop);
       if (files.size) index(['add', '--pathspec-from-file=-', '--pathspec-file-nul'], files.keys());
       tree = index(['write-tree']).trim();
     } finally {

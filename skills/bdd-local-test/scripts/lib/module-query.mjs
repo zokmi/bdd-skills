@@ -22,6 +22,26 @@ function groupLintProblems(problems) {
   return { problemCount: problems.length, problemGroups: groups };
 }
 
+function lintOutput(index, problems, compact, focus) {
+  let rows = problems;
+  let scope;
+  if (focus !== undefined) {
+    if (!index.modules.some(module => module.name === focus)) throw new Error('找不到模組：' + focus);
+    const outside = new Map();
+    rows = problems.filter(problem => {
+      // Cross-module prefix collisions and orphan files need repo-wide review.
+      if (problem.module === focus || problem.rule === 'duplicate-prefix' || problem.module === null) return true;
+      outside.set(problem.module, (outside.get(problem.module) ?? 0) + 1);
+      return false;
+    });
+    scope = {
+      focusModule: focus, totalProblemCount: problems.length,
+      outsideModules: Array.from(outside, ([module, problemCount]) => ({ module, problemCount })),
+    };
+  }
+  return { ...scope, ...(compact ? groupLintProblems(rows) : { problems: rows }) };
+}
+
 function moduleChanges(repo, ref, head) {
   if (ref === 'HEAD') {
     head ??= commit(repo, 'HEAD');
@@ -38,13 +58,14 @@ function moduleChanges(repo, ref, head) {
 
 export function modulesCommand(args) {
   const { values: v } = parseArgs({ args, options: {
-    repo: repoOption, lint: boolean, compact: boolean, 'next-id': boolean, module: string,
+    repo: repoOption, lint: boolean, compact: boolean, 'focus-module': string, 'next-id': boolean, module: string,
     path: { type: 'string', multiple: true }, base: string, brief: boolean, 'group-unmatched': boolean,
   } });
   const impact = v.path !== undefined || v.base !== undefined;
   if (v.brief && !impact) throw new Error('--brief 須搭配 --base 或 --path');
   if (v['group-unmatched'] && !impact) throw new Error('--group-unmatched 須搭配 --base 或 --path');
   if (v.compact && !v.lint) throw new Error('--compact 須搭配 --lint');
+  if (v['focus-module'] !== undefined && !v.lint) throw new Error('--focus-module 須搭配 --lint');
   if ([v.lint, v['next-id'], impact].filter(Boolean).length !== 1) {
     throw new Error('請擇一指定 --lint、--next-id 或 --path／--base（可加 --brief、--group-unmatched）');
   }
@@ -54,7 +75,7 @@ export function modulesCommand(args) {
   if (v.lint) {
     const index = moduleIndex(repo);
     const problems = lint(index);
-    const result = v.compact ? groupLintProblems(problems) : { problems };
+    const result = lintOutput(index, problems, v.compact, v['focus-module']);
     console.log(JSON.stringify({ repo, modules: index.modules.length, ...result }));
     return problems.length ? 1 : 0;
   }

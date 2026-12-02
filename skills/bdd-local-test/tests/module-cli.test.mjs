@@ -561,6 +561,26 @@ test('compact module lint round-trips ordered diagnostics and preserves exit sta
   assert.deepEqual(problemGroups.map(group => group.items.length), [1, 1, 2, 2]);
   assert.deepEqual(problemGroups.flatMap(({ module, file, items }) =>
     items.map(item => ({ module, file, ...item }))), problems);
+  const focus = (...args) => modulesCommand(['--repo', repo, '--lint', '--focus-module', 'orders', ...args]);
+  const visible = problems.filter(row => row.module !== 'returns');
+  assert.equal(focus(), 1);
+  assert.deepEqual(empty.problems, visible);
+  assert.equal(empty.totalProblemCount, problems.length);
+  assert.deepEqual(empty.outsideModules, [{ module: 'returns', problemCount: 2 }]);
+  assert.equal(focus('--compact'), 1);
+  assert.equal(empty.problemCount, visible.length);
+  assert.deepEqual(empty.problemGroups.flatMap(({ module, file, items }) =>
+    items.map(item => ({ module, file, ...item }))), visible);
+  assert.throws(() => modulesCommand(['--repo', repo, '--lint', '--focus-module', 'typo']), /找不到模組/);
+  assert.throws(() => modulesCommand(['--repo', repo, '--base', 'HEAD', '--focus-module', 'orders']), /--lint/);
+
+  fs.unlinkSync(path.join(root, 'orphan.feature'));
+  fs.writeFileSync(path.join(root, 'orders', 'MODULE.md'), '---\nprefix: OD\npaths:\n  - src/**\n---\n');
+  fs.writeFileSync(path.join(root, 'orders', '查詢.feature'), '@OD-01 @#1 @API\nScenario: 查詢\n');
+  assert.equal(focus(), 1);
+  assert.deepEqual(empty.problems, []);
+  assert.equal(empty.totalProblemCount, 2);
+  assert.deepEqual(empty.outsideModules, [{ module: 'returns', problemCount: 2 }]);
   const invalid = run('--path', 'src/file.js', '--compact');
   assert.equal(invalid.status, 2);
   assert.match(invalid.stderr, /--lint/);

@@ -28,6 +28,8 @@ function repositorySeed() {
     gitIn(repo, 'config', 'user.name', 'fixture');
     gitIn(repo, 'config', 'user.email', 'fixture@example.invalid');
     gitIn(repo, 'config', 'commit.gpgsign', 'false');
+    // These tiny private repositories run GC explicitly when a test needs it.
+    gitIn(repo, 'config', 'maintenance.auto', 'false');
     fs.writeFileSync(path.join(repo, 'readme'), 'base\n');
     gitIn(repo, 'add', '.');
     gitIn(repo, 'commit', '-qm', 'base');

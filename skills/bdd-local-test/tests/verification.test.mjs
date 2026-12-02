@@ -238,6 +238,32 @@ test('a tracked report removed from the index after the first status cannot ente
   assert.equal(git('ls-tree', '-r', '--name-only', retry.tree, '--', report), '');
 });
 
+test('SHA-256 worktree snapshots remove and add entries without changing the real index', t => {
+  const repo = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-sha256-index-')));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  const init = spawnSync('git', ['init', '-q', '--template=', '--object-format=sha256', repo], { encoding: 'utf8' });
+  if (init.status !== 0 && /unknown (?:option|hash algorithm)|unsupported.*sha256/i.test(init.stderr)) {
+    return t.skip('Git does not support SHA-256 repositories');
+  }
+  assert.equal(init.status, 0, init.stderr);
+  const git = (...args) => execFileSync('git', ['-C', repo, '-c', 'user.name=fixture',
+    '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8' }).trim();
+  fs.writeFileSync(path.join(repo, 'removed'), 'old');
+  git('add', 'removed');
+  git('commit', '-qm', 'base');
+  fs.unlinkSync(path.join(repo, 'removed'));
+  fs.writeFileSync(path.join(repo, 'added'), 'staged');
+  git('add', 'added');
+  fs.writeFileSync(path.join(repo, 'added'), 'working');
+  const head = git('rev-parse', 'HEAD');
+  assert.equal(head.length, 64);
+  const { tree } = captureWorktreeSnapshot(repo, head, path.join(repo, 'verification.json'));
+  assert.equal(git('ls-tree', '--name-only', tree), 'added');
+  assert.equal(git('show', tree + ':added'), 'working');
+  assert.equal(git('show', ':added'), 'staged');
+  assert.equal(git('show', ':removed'), 'old');
+});
+
 test('recorded worktrees retain rollback, untracked and scenario deltas across same-HEAD feedback', t => {
   const { repo, output, git, base } = fixture(t);
   git('config', 'core.autocrlf', 'false');
