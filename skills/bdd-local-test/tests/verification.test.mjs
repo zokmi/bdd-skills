@@ -585,9 +585,7 @@ test('historical record batches unique Feature blobs and preserves scenario role
   git('update-index', '--add', '--cacheinfo', '120000', linkBlob, linkPath);
   git('update-index', '--add', '--cacheinfo', '160000', base, submodule);
   git('commit', '-qm', 'tested Features');
-  const tested = git('rev-parse', 'HEAD');
-  const firstBlob = git('rev-parse', tested + ':' + first);
-  const secondBlob = git('rev-parse', tested + ':' + second);
+  const [tested, firstBlob, secondBlob] = git('rev-parse', 'HEAD', 'HEAD:' + first, 'HEAD:' + second).split(/\r?\n/);
   fs.writeFileSync(path.join(repo, first), feature(['99']));
   fs.unlinkSync(path.join(repo, alias));
   git('add', '-u');

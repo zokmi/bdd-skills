@@ -161,8 +161,9 @@ function sameFileVersion(a, b) {
 }
 
 function ensureDirectory(dir, created) {
-  if (inspect(dir, true)) return;
-  ensureDirectory(path.dirname(dir), created);
+  const parent = path.dirname(dir);
+  if (parent !== dir) ensureDirectory(parent, created);
+  if (inspectEntry(dir, true)) return;
   try {
     fs.mkdirSync(dir);
     created.push(dir);

@@ -132,19 +132,23 @@ test('brief listings round-trip root-relative and external archive paths to indi
       attachments: ['att-1'], legacy: true, recompressed: true },
     { archive: outside, issue: '42', topic: 'Orders', status: 'local-only', exists: false, attachments: [] },
   ] });
+  let printed;
+  t.mock.method(console, 'log', value => { printed = JSON.parse(value); });
+  async function query(...args) {
+    printed = undefined;
+    await archiveIndexCommand(args);
+    return printed;
+  }
   for (const [i, row] of brief.archives.entries()) {
-    assert.deepEqual(await run('--list', '--archive-root', root, '--entry', row.archive),
+    assert.deepEqual(await query('--list', '--archive-root', root, '--entry', row.archive),
       { archiveRoot: root, count: 1, archives: [full.archives[i]] });
   }
   const empty = { archiveRoot: root, count: 0, archives: [] };
-  assert.deepEqual(await run(...list, '--entry', relative, '--brief', '--issue', '24'), empty);
+  assert.deepEqual(await query(...list, '--entry', relative, '--brief', '--issue', '24'), empty);
   assert.deepEqual(await run(...list, '--entry', 'missing.zip'), empty);
-  let filtered;
-  t.mock.method(console, 'log', value => { filtered = JSON.parse(value); });
-  await archiveIndexCommand([...list, '--only-status', 'UPLOADED-VERIFIED', '--brief']);
-  assert.deepEqual(filtered, { archiveRoot: root, count: 1, archives: [brief.archives[0]] });
-  await archiveIndexCommand([...list, '--only-status', 'uploaded']);
-  assert.deepEqual(filtered, empty);
+  assert.deepEqual(await query(...list, '--only-status', 'UPLOADED-VERIFIED', '--brief'),
+    { archiveRoot: root, count: 1, archives: [brief.archives[0]] });
+  assert.deepEqual(await query(...list, '--only-status', 'uploaded'), empty);
   await assert.rejects(archiveIndexCommand([...list, '--only-status', 'missing']), /不支援/);
   await assert.rejects(archiveIndexCommand(['--mark', '--only-status', 'uploaded']), /--list/);
 });

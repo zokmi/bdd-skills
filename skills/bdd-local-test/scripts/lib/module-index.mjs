@@ -185,7 +185,7 @@ function impactMatcher(modules, fileCount) {
     for (const glob of module.paths) {
       const literal = glob.replaceAll('\\', '/').split(/[?*]/, 1)[0];
       const directory = literal.slice(0, literal.lastIndexOf('/') + 1);
-      const rule = { index, regex: globRegex(glob) };
+      const rule = { index, glob, regex: null };
       // Unicode RegExp /i folding can differ from toLowerCase (e.g. Greek sigma).
       if (directory && /^[\x00-\x7f]+$/.test(directory)) {
         const key = directory.toLowerCase();
@@ -199,8 +199,11 @@ function impactMatcher(modules, fileCount) {
   return file => {
     const found = new Set();
     function check(rules) {
-      for (const { index, regex } of rules) {
-        if (!found.has(index) && regex.test(file)) found.add(index);
+      for (const rule of rules) {
+        if (found.has(rule.index)) continue;
+        // Most directory buckets never match a changed path.
+        rule.regex ??= globRegex(rule.glob);
+        if (rule.regex.test(file)) found.add(rule.index);
       }
     }
     check(general);

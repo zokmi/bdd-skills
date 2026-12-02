@@ -46,6 +46,24 @@ test('inventory checks shared parent chains once and detects ancestor file confl
   await assert.rejects(planArchiveInventory(entries, to, { maxOutputBytes: 19 }), /位元組上限/);
 });
 
+test('restoring a deep missing directory checks its ancestors once before creation', async t => {
+  const opts = fixture(t);
+  fs.mkdirSync(opts.to);
+  const depth = 12;
+  const entry = 'folder/'.repeat(depth) + 'file.txt';
+  await writeZip(opts.archive, [{ name: entry, data }]);
+  const lstat = fs.lstatSync;
+  let probes = 0;
+  t.mock.method(fs, 'lstatSync', (file, ...options) => {
+    if (file === opts.to) probes++;
+    return lstat(file, ...options);
+  });
+  assert.equal((await expandArchive(opts)).written, 1);
+  assert.deepEqual(fs.readFileSync(path.join(opts.to, entry)), data);
+  // Each newly created directory still rechecks the entire path against replacement.
+  assert.ok(probes <= depth + 8, 'destination lstat calls: ' + probes);
+});
+
 test('restores historical topic and independent alias files, skipping identical data on retry', async t => {
   const opts = fixture(t);
   await writeZip(opts.archive, archiveEntries());
