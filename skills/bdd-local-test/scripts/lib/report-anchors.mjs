@@ -9,7 +9,13 @@ function headingSlug(title) {
 }
 
 // Collect line details only when an archive needs to check section contents.
-function scanReport(markdown, rows) {
+function scanReport(markdown, visitRow) {
+  // A Setext underline promotes the preceding row to a heading.
+  let pendingRow;
+  function queueRow(row) {
+    if (pendingRow) visitRow(pendingRow);
+    pendingRow = row;
+  }
   const anchors = new Set();
   const headings = new Set();
   const nextSuffix = new Map();
@@ -19,7 +25,7 @@ function scanReport(markdown, rows) {
     const marker = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
     if (fence) {
       if (marker?.[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = null;
-      else if (rows && line.trim()) rows.push({ code: true, line });
+      else if (visitRow && line.trim()) queueRow({ code: true, line });
       continue;
     }
     if (!inComment && marker) { fence = marker[1]; previous = ''; continue; }
@@ -33,13 +39,13 @@ function scanReport(markdown, rows) {
     const start = line.indexOf('<!--');
     if (start !== -1) { inComment = true; line = line.slice(0, start); }
     if (/^(?: {4}|\t)/.test(line)) {
-      if (rows && line.trim()) rows.push({ code: true, line });
+      if (visitRow && line.trim()) queueRow({ code: true, line });
       previous = '';
       continue;
     }
 
     const html = line.includes('`') ? line.replace(/(`+)(.*?)\1/g, '') : line;
-    const row = rows && { line, markup: html, ids: [] };
+    const row = visitRow && { line, markup: html, ids: [] };
     const tags = html.includes('<') ? html.matchAll(/<([A-Za-z][\w:-]*)\b(?:[^>"']|"[^"]*"|'[^']*')*>/g) : null;
     if (tags) for (const tag of tags) {
       for (const attr of tag[0].matchAll(/\s+([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)) {
@@ -56,7 +62,7 @@ function scanReport(markdown, rows) {
     if (atx) title = (atx[2] ?? '').replace(/(?:^|\s)#+\s*$/, '');
     else if (previous && /^ {0,3}(?:=+|-+)[ \t]*$/.test(line)) title = previous;
     if (title === undefined) {
-      if (rows) rows.push(row);
+      if (visitRow) queueRow(row);
       previous = /^\s*(?:[-+*]\s|\d+[.)]\s|\||<)/.test(line) ? '' : line.trim();
       continue;
     }
@@ -68,12 +74,12 @@ function scanReport(markdown, rows) {
     nextSuffix.set(base, suffix);
     headings.add(slug);
     anchors.add(slug);
-    if (rows) {
-      if (atx) rows.push(row);
-      const titleRow = rows.at(-1);
-      titleRow.heading = { slug, level: atx ? atx[1].length : line.trim()[0] === '=' ? 1 : 2 };
+    if (visitRow) {
+      if (atx) queueRow(row);
+      pendingRow.heading = { slug, level: atx ? atx[1].length : line.trim()[0] === '=' ? 1 : 2 };
     }
   }
+  if (pendingRow) visitRow(pendingRow);
   return anchors;
 }
 
@@ -141,28 +147,26 @@ function attachmentCollector() {
 }
 
 export function reportEvidence(markdown) {
-  const rows = [];
-  scanReport(markdown, rows);
   const populated = new Set(), sections = [], attachments = attachmentCollector();
   let pending = [];
-  for (const row of rows) {
-    if (!row.code && !attachments.scan(row.markup)) continue;
+  scanReport(markdown, row => {
+    if (!row.code && !attachments.scan(row.markup)) return;
     if (row.ids?.length) pending.push(...row.ids);
     if (row.heading) {
       const { level, slug } = row.heading;
       while (sections.length && sections.at(-1).level >= level) sections.pop();
       sections.push({ level, ids: [slug, ...pending] });
       pending = [];
-      continue;
+      return;
     }
     // Populated ancestor headings need no further body lines, but attachments still do.
-    if (!sections.length && !pending.length) continue;
+    if (!sections.length && !pending.length) return;
     const visible = row.code ? row.line : row.line.replace(/<\/?[A-Za-z][^>]*>|<填寫[^>]*>/g, '').trim();
-    if (!visible || (!row.code && /^[\s|:_*#=>~-]+$/.test(visible))) continue;
+    if (!visible || (!row.code && /^[\s|:_*#=>~-]+$/.test(visible))) return;
     for (const { ids } of sections) for (const id of ids) populated.add(id);
     sections.length = 0;
     for (const id of pending) populated.add(id);
     pending = [];
-  }
+  });
   return { populated, attachments: attachments.finish() };
 }

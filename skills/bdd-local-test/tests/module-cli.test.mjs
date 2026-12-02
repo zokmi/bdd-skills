@@ -23,10 +23,10 @@ function initModuleRepo(repo) {
     moduleSeed = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-module-seed-'));
     const git = (...args) => execFileSync('git', ['-C', moduleSeed, ...args]);
     git('init', '-q', '--template=');
-    git('config', 'core.autocrlf', 'false');
-    git('config', 'maintenance.auto', 'false');
-    git('config', 'user.name', 'Fixture');
-    git('config', 'user.email', 'fixture@example.invalid');
+    fs.appendFileSync(path.join(moduleSeed, '.git/config'), [
+      '[core]', '\tautocrlf = false', '[maintenance]', '\tauto = false',
+      '[user]', '\tname = Fixture', '\temail = fixture@example.invalid', '',
+    ].join('\n'));
   }
   fs.cpSync(path.join(moduleSeed, '.git'), path.join(repo, '.git'), { recursive: true, verbatimSymlinks: true });
 }
@@ -1074,6 +1074,7 @@ test('module impact and quality plans include both rename endpoints and staged-o
   }
   const current = impact('HEAD', ['rev-parse', 'status']);
   assert.deepEqual(current.modules, [{ name: 'api/orders', files: [stagedPath] }]);
+  assert.deepEqual(impact(git('rev-parse', 'HEAD'), ['rev-parse', 'status']), current);
   const modules = impact(base, ['rev-parse', 'rev-parse', 'diff', 'status']);
   assert.deepEqual(modules.modules, [{ name: 'api/news', files: [newPath] }, { name: 'api/orders', files: [oldPath, stagedPath] }]);
   const byPath = run('modules', '--path', 'SRC/ORDERS/nested/entry.js', '--path', newPath,

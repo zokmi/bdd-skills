@@ -32,4 +32,4 @@ node "<skill 目錄>/scripts/bdd.mjs" archive-index --list --repo . --entry "<ar
 
 清理舊封存時，索引狀態用於定位附件。若 Redmine 保存的是 ZIP，重新讀取附件、確認 ZIP 的 SHA-256 相同，並確認待清理圖片可從附件取回。封存內的報告、驗證紀錄及情境先另存並驗證。無法確認副本的圖片保留。混合已確認與未確認圖片的 ZIP，須有可驗證的選擇性清理結果才可移除原檔。
 
-處理既有 ZIP 匯入時見[舊資料遷移](archive.md#遷移舊資料使用者要求搬移時)。準備清理時依[清理工作區證據](archive.md#清理工作區證據)核對交付與封存涵蓋。
+處理既有 ZIP 匯入時見[舊資料遷移](archive-maintenance.md#遷移舊資料使用者要求搬移時)。準備清理時依[清理工作區證據](archive-maintenance.md#清理工作區證據)核對交付與封存涵蓋。

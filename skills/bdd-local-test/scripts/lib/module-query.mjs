@@ -43,7 +43,7 @@ function lintOutput(index, problems, compact, focus) {
 }
 
 function moduleChanges(repo, ref, head) {
-  if (ref === 'HEAD') {
+  if (ref === 'HEAD' || ref === head) {
     head ??= commit(repo, 'HEAD');
     return changedPaths(repo, head, head);
   }

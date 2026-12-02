@@ -10,7 +10,7 @@
 
 一般 checkout 與隔離 worktree 都從啟動瀏覽器的工作目錄執行 `playwright-cli -s=<本輪 session 名稱> close`，逐一關閉本輪具名瀏覽器。確認各 session 已關閉後，再清理各組的 CLI 暫存目錄。
 
-核准的驗證截圖保存在本輪 `evidence/`；需交付 issue 的截圖另依附件核對流程清理。其他供代理即時驗證的截圖另存暫存位置，讀取後立即刪除，不進入 `evidence/` 或封存。既有 `evidence.zip` 依[舊封存清理](archive.md)處理。
+核准的驗證截圖保存在本輪 `evidence/`；需交付 issue 的截圖另依附件核對流程清理。其他供代理即時驗證的截圖另存暫存位置，讀取後立即刪除，不進入 `evidence/` 或封存。既有 `evidence.zip` 依[舊封存清理](archive-maintenance.md#清理工作區證據)處理。
 
 **達成上述條件且在 worktree 裡測時，逐一停止本輪功能與整合 worktree 綁在各自 `127.0.0.N` 上的前後端服務**，
 釋放埠號與記憶體（不必問使用者）。有任何失敗、阻塞或未執行就不停，保留給下一輪複測；一般主目錄（`isWorktree=false` 且未指定 `--isolate`）一律不停。明確以 `--isolate` 啟動的多專案主 checkout 屬於本輪隔離服務，清理時對同一工作區使用 `node bdd.mjs stop-slot-services --isolate`，仍須核對路徑歸屬，不能套用到使用者一般 localhost 服務。

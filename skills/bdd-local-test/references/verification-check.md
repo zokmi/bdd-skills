@@ -37,4 +37,4 @@ node "<skill 目錄>/scripts/bdd.mjs" verification --check --brief-rerun --dir "
 - 跨 repo 時，[步驟 4 的環境安全確認](environment-confirmation.md)要重新做一次——另一個 repo 的連線字串、資料庫、帳號都可能不同。
 - 輪次遞增：新一輪的證據檔名加 `R<輪次>_` 前綴（如 `R2_IC-05_列表單價顯示.png`），不覆蓋前一輪的證據。
   舊輪次若有 `evidence.zip`，依舊封存指引保留及核對；要從本機舊封存接續時，
-  用 `node "<skill 目錄>/scripts/bdd.mjs" extract --archive <封存檔> --to <repo>/.bdd` 還原（見 [BDD 封存、遮罩與清理](archive.md)）。
+  用 `node "<skill 目錄>/scripts/bdd.mjs" extract --archive <封存檔> --to <repo>/.bdd` 還原（見 [還原既有封存](archive-maintenance.md#還原既有封存)）。

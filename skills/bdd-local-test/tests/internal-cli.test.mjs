@@ -208,10 +208,10 @@ test('gitignore batches quoted failure details without changing Git display text
   fs.writeFileSync(path.join(repo, '.gitignore'), '*.feature\n');
   const files = ['tab\t', 'line\n', 'quote"', 'return\r', 'delete\x7f', 'unicode中文\t']
     .map(name => '.bdd/modules/' + name + '.feature').sort();
-  const expected = files.map(file => ({
-    path: file, expectedIgnored: false,
-    rule: [git('-c', 'core.quotepath=false', 'check-ignore', '--no-index', '-v', '--', file).toString().trimEnd()],
-  }));
+  const rules = git('-c', 'core.quotepath=false', 'check-ignore', '--no-index', '-v', '--', ...files)
+    .toString().trimEnd().split(/\r?\n/);
+  assert.equal(rules.length, files.length);
+  const expected = files.map((file, i) => ({ path: file, expectedIgnored: false, rule: [rules[i]] }));
   const nativeSpawn = childProcess.spawnSync;
   let displayQueries = 0, simulateOverflow = false;
   const spy = t.mock.method(childProcess, 'spawnSync', (command, args, options) => {
