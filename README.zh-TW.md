@@ -1,4 +1,4 @@
-<!-- markdown-translator:05755a4d6577feb6760ff53b5c5f1ea67ae7786fd55ebf33390137f3d19b00b8 -->
+<!-- markdown-translator:928da99fbc970fd5cf865f99954f3b496ce593a0eb48eeebfe0bd3d7923b4eb6 -->
 # BDD Skills
 
 [English](README.md) · [繁體中文](README.zh-TW.md)
@@ -32,7 +32,7 @@ codex plugin add bdd-skills@zokmi-bdd-skills
 
 ## 特色
 
-- 依模組維護繁體中文 Gherkin，涵蓋 UI、外部 API、事件與排程。
+- 依模組撰寫繁體中文 Gherkin。有業務規則與畫面操作的功能，同時涵蓋 `@業務邏輯` 和 `@UI流程`。純外部 API、事件與排程可只寫業務情境。[情境寫法與範例](skills/bdd-local-test/references/feature-guide.md)
 - 小型單模組 TARGETED 變更由一名規劃者一次選取情境並列出各斷言的驗證手段，再由獨立審核者核對計畫後實測。[範圍選取](skills/bdd-local-test/references/scenario-planning.md) · [情境審核](skills/bdd-local-test/references/scenario-review.md)
 - 在本機驗證真實 UI、API 與資料庫行為，隔離 worktree，並保存可追溯的報告與遮罩後的證據。
 - 獨立審核情境範圍、可判定性、需求覆蓋與格式。
@@ -40,5 +40,5 @@ codex plugin add bdd-skills@zokmi-bdd-skills
 ## 技能
 
 - [`bdd-local-test`](skills/bdd-local-test/SKILL.md) — 撰寫驗收情境、協調本機實測及複測，並產出附證據的報告。
-- [`bdd-scenario-audit`](skills/bdd-scenario-audit/SKILL.md) — 唯讀稽核情境文件，回報問題位置與修正建議。
+- [`bdd-scenario-audit`](skills/bdd-scenario-audit/SKILL.md) — 唯讀檢核情境文件，逐條對照業務規則、UI 互動及對應情境，回報缺口位置與修正建議。
 - [`bdd-issue-reply-audit`](skills/bdd-issue-reply-audit/SKILL.md) — 停止服務或詢問分支處理方式前，核對 issue 上實際刊登的回覆與附件是否符合本次調整與 BDD 實測結果。

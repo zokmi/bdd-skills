@@ -31,7 +31,7 @@ codex plugin add bdd-skills@zokmi-bdd-skills
 
 ## Features
 
-- Maintain Traditional Chinese Gherkin scenarios by module for UI, external APIs, events, and scheduled jobs.
+- Document business rules (`@業務邏輯`) and user interactions (`@UI流程`) in Traditional Chinese Gherkin. Cover both when a feature includes both. External APIs, events, and scheduled jobs can have business scenarios alone. [Feature guide and examples](skills/bdd-local-test/references/feature-guide.md)
 - For small single-module TARGETED changes, one planner selects scenarios and records how each assertion will be verified. An independent reviewer checks the plan before testing. [Scope selection](skills/bdd-local-test/references/scenario-planning.md) · [Review](skills/bdd-local-test/references/scenario-review.md)
 - Verify real UI, API, and database behavior locally. Isolate worktrees and retain traceable reports and redacted evidence.
 - Independently audit scenario scope, verifiability, requirements coverage, and format.
@@ -39,5 +39,5 @@ codex plugin add bdd-skills@zokmi-bdd-skills
 ## Skills
 
 - [`bdd-local-test`](skills/bdd-local-test/SKILL.md) — Write acceptance scenarios, coordinate local verification and retests, and produce an evidence-backed report.
-- [`bdd-scenario-audit`](skills/bdd-scenario-audit/SKILL.md) — Review scenario documents in read-only mode and report findings with their locations and suggested fixes.
+- [`bdd-scenario-audit`](skills/bdd-scenario-audit/SKILL.md) — Audit scenario documents against requirements. Identify which scenarios cover each business rule and UI interaction, and report gaps with their locations and suggested fixes.
 - [`bdd-issue-reply-audit`](skills/bdd-issue-reply-audit/SKILL.md) — Verify the published issue reply and its attachments against the changes and BDD results before stopping services or asking how to handle the branch.

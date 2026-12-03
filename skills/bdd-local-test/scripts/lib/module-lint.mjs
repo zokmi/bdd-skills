@@ -39,7 +39,10 @@ export function visitLintProblems({ modules, orphans }, add, { retainFeatures = 
         else seen.set(id, location);
         if (removedIds.has(id)) report('reused-id', '編號 ' + id + ' 已在 MODULE.md 記為移除，不可再用');
         if (!tags.some(t => /^@#\d+$/.test(t))) report('missing-issue-tag', '情境缺少單號標籤（例如 @#5349）：' + title);
-        if (!methods.length) report('missing-method-tag', '情境缺少 @UI／@API／@DB：' + title);
+        if (tags.includes('@UI流程')) {
+          if (tags.includes('@業務邏輯')) report('conflicting-scenario-types', '同一情境只能選一種主類型（@業務邏輯 或 @UI流程）：' + title);
+          if (!methods.includes('UI')) report('missing-ui-method', '@UI流程 情境缺少 @UI 驗證手段：' + title);
+        } else if (!methods.length) report('missing-method-tag', '情境缺少 @UI／@API／@DB：' + title);
       }
     }
   }

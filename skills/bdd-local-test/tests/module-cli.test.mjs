@@ -584,6 +584,31 @@ test('module lint checks localized scenarios and reports both locations of a dup
   assert.ok(parsed.unindexedScenarios.some(row => row.line === 11 && row.unattached));
 });
 
+test('module lint checks scenario types independently of verification methods', t => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-scenario-types-'));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  const dir = path.join(repo, '.bdd/modules/orders');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'MODULE.md'), '---\nprefix: OR\npaths:\n  - orders.js\n---');
+  fs.writeFileSync(path.join(dir, 'orders.feature'), [
+    'Feature: 訂單退款',
+    '@OR-01 @#42 @業務邏輯 @API', '場景：已出貨的訂單不可退款',
+    '@OR-02 @#42 @業務邏輯 @UI', '場景：客服可見退款上限',
+    '@OR-03 @#42 @UI流程 @UI @DB', '場景：取消退款回到訂單頁',
+    '@OR-04 @#42 @API', '場景：既有未分類情境',
+    '@OR-05 @#42 @業務邏輯 @UI流程 @UI', '場景：同時標示兩種類型',
+    '@OR-06 @#42 @UI流程 @API', '情境：未以 UI 驗證流程',
+    '@OR-07 @#42 @UI流程', '場景：流程缺少驗證手段',
+    '@OR-08 @#42 @業務邏輯 @UI流程', // Unattached tags have no scenario to classify.
+  ].join('\n'));
+  const index = moduleIndex(repo);
+  const problems = lint(index, { retainFeatures: false });
+  assert.deepEqual(problems.map(p => [p.rule, p.line]), [
+    ['conflicting-scenario-types', 11], ['missing-ui-method', 13], ['missing-ui-method', 15],
+  ]);
+  assert.deepEqual(lint(index), problems);
+});
+
 test('Feature steps bypass heading matching and pending tags keep their original scope', t => {
   const step = 'Given the order is open';
   const bytes = Buffer.from([

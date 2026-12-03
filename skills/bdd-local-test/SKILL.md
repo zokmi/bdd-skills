@@ -11,7 +11,7 @@ description: 用於撰寫或審核 BDD／Gherkin／feature 驗收情境、維護
 
 ## 撰寫或修改情境
 
-- 依需求寫出角色可觀察的成功與異常結果，涵蓋外部 API、事件及排程。新增或實質修改標 `@P0`／`@P1`／`@P2`；需求與實作不符標 `@已知缺陷`，保留可重現失敗。工程風險另列技術驗證。[情境寫法](references/feature-guide.md) · [情境等級](references/scenario-levels.md)
+- 有業務規則與畫面操作的功能，分寫 `@業務邏輯` 與 `@UI流程` 情境。前者驗角色、條件與結果，後者驗實際操作與可見變化。純外部 API、事件或排程依實際入口寫業務情境。新增或實質修改時每個情境選一類及一個 `@P0`／`@P1`／`@P2`，另標驗證手段。需求與實作不符標 `@已知缺陷`，保留可重現失敗。工程風險另列技術驗證。[情境寫法與範例](references/feature-guide.md) · [情境等級](references/scenario-levels.md)
 - 情境存於 `.bdd/modules/<portal>/<主路由>/`。Feature 新增、修改、刪除、改名、整併，或 `MODULE.md` 異動影響規則或歸屬時，自動跑 `node bdd.mjs modules --lint` 並派獨立唯讀審核。必修修正後複審，無獨立審核者記阻塞。只要情境時，審核並記未執行後停止。[模組規格](references/modules.md) · [文件合規審核](../bdd-scenario-audit/SKILL.md)
 
 ## 選取本輪範圍
