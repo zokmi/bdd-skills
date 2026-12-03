@@ -8,12 +8,62 @@ import path from 'node:path';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { captureApprovedRevision } from '../scripts/lib/approved-revision.mjs';
+import { buildQualityPlan, qualityPlan } from '../scripts/lib/quality-plan.mjs';
 import { parallelPlan } from '../scripts/lib/parallel-plan.mjs';
 import { parallelSummary, summarize } from '../scripts/lib/parallel-summary.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
 const examples = ['assignment', 'result'].map(contractExample);
 const save = (file, value) => fs.writeFileSync(file, JSON.stringify(value));
+
+test('feedback selection honors reviewed documentation mappings and treats fenced keywords as scenario data', t => {
+  const f = fixture(t);
+  const { feature, id } = f.group.scenarios[0];
+  const spec = path.join(f.repo, feature);
+  const manifest = path.join(path.dirname(feature), 'MODULE.md');
+  fs.writeFileSync(path.join(f.repo, manifest), '---\nprefix: SS\npaths:\n  - docs/**\n---\n');
+  const baseline = ['Feature: Input records', '@' + id + ' @#1 @API', 'Scenario: Read a saved example',
+    'Given the literal record', '"""text', 'Background: example data', '"""',
+    'And the markdown record', '```txt', 'Rule: example data', '```', 'Then the preview shows one record',
+    '@SS-98 @#1 @API', 'Scenario: Read another example', 'Then the example is visible'].join('\n');
+  fs.writeFileSync(spec, baseline);
+  f.git('add', '-f', '--', manifest, feature);
+  f.commit();
+  const args = { repo: f.repo, base: 'HEAD', issue: '1', 'static-passed': true, 'impact-complete': true, 'review-reason': 'Examples reviewed' };
+  const docs = 'docs/records.md';
+  fs.mkdirSync(path.join(f.repo, 'docs'));
+  fs.writeFileSync(path.join(f.repo, docs), 'New example');
+  const low = { ...args, 'review-risk': 'LOW' };
+  assert.equal(buildQualityPlan(low).bddStatus, 'SKIPPED');
+  const mappings = [docs + '=' + id, './' + docs + '=' + id, '.\\docs\\records.md=' + id];
+  for (const options of [{ 'review-risk': 'LOW' }, { 'issue-scope': 'issue', 'review-risk': 'MEDIUM' }]) {
+    const plan = buildQualityPlan({ ...args, ...options, 'impact-scenario': mappings });
+    assert.equal(plan.bddStatus, 'PENDING');
+    assert.deepEqual(plan.batchMappings ?? plan.scenarioImpact[0].mappings, [{ path: docs, id }]);
+    assert.ok(plan.selected.some(row => row.scenarios.some(s => s.ids.includes(id))));
+  }
+  assert.throws(() => buildQualityPlan({ ...low, 'review-reason': '  \t' }), /--review-reason/);
+  fs.unlinkSync(path.join(f.repo, docs));
+  fs.writeFileSync(spec, baseline.replace('shows one record', 'shows two records'));
+  const changed = buildQualityPlan(args);
+  assert.equal(changed.bddStatus, 'PENDING', JSON.stringify(changed.blockers));
+  assert.deepEqual(changed.selected.flatMap(row => row.scenarios.flatMap(s => s.ids)), [id]);
+  fs.writeFileSync(spec, baseline.replace('@SS-98', 'Rule: shared setup\n@SS-98'));
+  assert.equal(buildQualityPlan(args).bddStatus, 'BLOCKED');
+});
+
+test('preview digest binds the exact bytes and selected paths require valid UTF-8', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-preview-encoding-'));
+  t.after(() => removeFixture(dir));
+  const file = path.join(dir, 'preview.json');
+  const bytes = Buffer.from(JSON.stringify({ bddStatus: 'PENDING', staticPassed: true, selected: [],
+    lint: [], unmatched: [], paths: ['X.md'] }));
+  bytes[bytes.lastIndexOf('X.md')] = 255;
+  fs.writeFileSync(file, bytes);
+  const args = ['--read-preview', file, '--section', 'paths', '--sha256'];
+  assert.throws(() => qualityPlan([...args, '0'.repeat(64)]), /SHA-256/);
+  assert.throws(() => qualityPlan([...args, createHash('sha256').update(bytes).digest('hex')]), /encoded data|UTF-8/i);
+});
 
 function invokeFrom(cwd, expected, ...args) {
   const proc = spawnSync(process.execPath, [cli, ...args], { cwd, encoding: 'utf8' });
