@@ -8,6 +8,7 @@ import { byteLimit } from './archive-limits.mjs';
 
 const bufferedBlobLimit = 64 * 1024;
 const bufferedBatchLimit = 1024 * 1024;
+const newline = Buffer.from('\n');
 
 // Verify every path at the recorded revision before requesting any blob contents.
 function checkedBlobs(paths, commit, output) {
@@ -40,7 +41,7 @@ async function readInfo(stdout, count, maxBytes) {
     for (let i = chunk.indexOf(10); i !== -1; i = chunk.indexOf(10, i + 1)) lines++;
     if (lines >= count) break;
   }
-  return Buffer.concat(chunks, bytes).toString('utf8');
+  return (chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, bytes)).toString('utf8');
 }
 
 // Git frames each response as a header, an exact number of binary bytes and a newline.
@@ -62,8 +63,7 @@ async function stageBatch(stdout, blobs, staging, privateStaging) {
       yield bytes;
     }
   }
-  async function expect(text) {
-    const expected = Buffer.from(text);
+  async function expect(expected) {
     if (pending.length >= expected.length) {
       if (pending.compare(expected, 0, expected.length, 0, expected.length)) throw new Error('Git blob 批次回應不符');
       pending = pending.subarray(expected.length);
@@ -78,7 +78,7 @@ async function stageBatch(stdout, blobs, staging, privateStaging) {
 
   const staged = new Map();
   for (const [oid, size] of blobs) {
-    await expect(oid + ' blob ' + size + '\n');
+    await expect(Buffer.from(oid + ' blob ' + size + '\n'));
     const hash = createHash('sha256');
     let source;
     // A caller-owned staging directory must still reject occupied snapshot paths via 'wx'.
@@ -117,7 +117,7 @@ async function stageBatch(stdout, blobs, staging, privateStaging) {
       }
       source = { path: file, mtime: (await stat(file)).mtime };
     }
-    await expect('\n');
+    await expect(newline);
     staged.set(oid, { ...source, size, sha256: hash.digest('hex').toUpperCase() });
   }
   if (pending.length || !(await stream.next()).done) throw new Error('Git blob 批次回應超出預期');

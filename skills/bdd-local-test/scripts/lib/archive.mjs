@@ -32,17 +32,25 @@ async function readSource(source) {
   const json = new Map();
   const reportValidation = files.some(file => /^evidence\//i.test(file.name)) ? null : await import('./archive-report.mjs');
   let smallReport;
-  for (const file of files.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
+  async function readEntry(file) {
     const key = process.platform === 'win32' ? file.name.toLowerCase() : file.name;
     if (key === 'verification.json' || key === 'masking.json') {
       const data = await readFile(file.path);
       json.set(key, decodeArchiveText(data));
-      entries.push({ name: file.name, data, sha256: hashBytes(data), size: data.length, mtime: (await lstat(file.path)).mtime, extra: {} });
+      return { name: file.name, data, sha256: hashBytes(data), size: data.length, mtime: (await lstat(file.path)).mtime, extra: {} };
     } else if (reportValidation && /^report\.md$/i.test(file.name)) {
       smallReport = await reportValidation.readSmallReport(file);
-      entries.push(smallReport?.entry ?? await fileEntry(file.name, file.path));
-    } else {
-      entries.push(await fileEntry(file.name, file.path));
+      if (smallReport) return smallReport.entry;
+    }
+    return fileEntry(file.name, file.path);
+  }
+  files.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  // Limit simultaneous disk reads. Drain a whole batch before reporting its first error in name order.
+  for (let start = 0; start < files.length; start += 4) {
+    const batch = await Promise.allSettled(files.slice(start, start + 4).map(readEntry));
+    for (const result of batch) {
+      if (result.status === 'rejected') throw result.reason;
+      entries.push(result.value);
     }
   }
   const verification = JSON.parse(json.get('verification.json'));

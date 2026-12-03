@@ -26,6 +26,7 @@ export async function readSmallReport(file) {
 function requiresScreenshot(description) {
   // Only explicit retention instructions are machine-checkable. A conditional
   // mask or a reference to a previously uploaded attachment permits a text report.
+  if (!/(?:截圖|螢幕擷圖|screenshots?)/i.test(description)) return false;
   return description.split(/[。；;\n]/).some(clause => {
     if (!/(?:保留|保存|留存|附上).{0,80}(?:截圖|螢幕擷圖)|(?:retain|save|keep|attach)\b.{0,80}\bscreenshots?\b/i.test(clause)) return false;
     if (/不[必需須用要]|無[需須]|不(?:予|再)?保留|免(?:附|截圖)|必要時|視需要|(?:若|如).{0,30}才|選用|暫存|判讀後.{0,8}刪除|\b(?:optional|if needed|if necessary|do not|no need)\b/i.test(clause)) return false;
@@ -91,9 +92,10 @@ export async function verifyReportEvidence(entries, ledger, rounds, smallReport)
   const inventory = new Map(entries.map(entry => [pathKey(entry.name), entry]));
   function required(name) {
     if (typeof name !== 'string' || !name) throw new Error('缺少本機報告或證據引用');
-    const relative = path.posix.normalize(name.replaceAll('\\', '/'));
+    if (path.win32.isAbsolute(name) || name.includes(':')) throw new Error('封存缺少引用的本機證據：' + name);
+    const relative = /\\|\/\/|(?:^|\/)\.{1,2}(?:\/|$)/.test(name) ? path.posix.normalize(name.replaceAll('\\', '/')) : name;
     const entry = inventory.get(pathKey(relative));
-    if (!entry || path.win32.isAbsolute(name) || name.includes(':')) throw new Error('封存缺少引用的本機證據：' + name);
+    if (!entry) throw new Error('封存缺少引用的本機證據：' + name);
     return entry;
   }
 
@@ -164,15 +166,20 @@ export async function verifyReportEvidence(entries, ledger, rounds, smallReport)
     }
     if (record.artifacts.masking) required(record.artifacts.masking);
     if (plan && current) {
-      const assertions = [...(plan.scenarios ?? []).flatMap(s => s.assertions ?? []), ...(plan.engineeringChecks ?? [])];
-      for (const assertion of assertions) {
-        if (typeof assertion.evidence !== 'string') continue;
+      function checkAssertion(assertion) {
+        if (typeof assertion.evidence !== 'string') return;
         if (assertion.evidence.includes('[') || assertion.evidence.includes('<')) {
           for (const name of reportEvidence(assertion.evidence).attachments) required(name);
         }
         if (/^(?:\.\/)?evidence[\\/]/i.test(assertion.evidence)) required(assertion.evidence);
         if (requiresScreenshot(assertion.evidence)) throw new Error('派工指定保留截圖，evidence/ 缺少本機圖片：' + assertion.evidence);
       }
+      for (const scenario of plan.scenarios ?? []) {
+        const assertions = scenario.assertions;
+        if (Array.isArray(assertions)) assertions.forEach(checkAssertion);
+        else if (assertions != null) checkAssertion(assertions);
+      }
+      for (const check of plan.engineeringChecks ?? []) checkAssertion(check);
     }
     for (const row of [...record.scenarios, ...(record.engineeringChecks ?? [])]) {
       let linked = false;

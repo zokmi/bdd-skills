@@ -128,6 +128,34 @@ test('CLI snapshots the committed Git blob and restores logical duplicates from 
   }
 });
 
+test('archive drains bounded independent source reads and returns failures in source name order', async t => {
+  const f = await fixture(t);
+  const names = Array.from({ length: 8 }, (_, i) => path.join(f.evidence, 'parallel-' + i));
+  await Promise.all(names.map(file => writeFile(file, 'evidence')));
+  const original = fs.createReadStream;
+  let active = 0, peak = 0, release;
+  const secondRead = new Promise(resolve => { release = resolve; });
+  const deadline = setTimeout(release, 3000);
+  const hook = t.mock.method(fs, 'createReadStream', (file, ...args) => {
+    if (!names.includes(file)) return original(file, ...args);
+    return (async function* () {
+      peak = Math.max(peak, ++active);
+      if (active === 2) release();
+      try {
+        await secondRead;
+        throw new Error('unreadable ' + path.basename(file));
+      } finally { active--; }
+    })();
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(archiveCommand(['--dir', f.dir, '--archive-root', f.root]), /unreadable parallel-0/);
+    assert.ok(peak >= 2 && peak <= 4, 'concurrent reads: ' + peak);
+    assert.equal(active, 0);
+    assert.equal(fs.existsSync(f.root), false);
+  } finally { clearTimeout(deadline); hook.mock.restore(); syncBuiltinESMExports(); }
+});
+
 test('concurrent archives preserve both index events and supersede exactly one predecessor', async t => {
   const f = await fixture(t);
   const items = await Promise.all(['one', 'two'].map(name => f.command('--destination', path.join(f.root, name + '.zip'))));
@@ -282,7 +310,7 @@ test('dispatch text evidence binds custom report anchors and all referenced file
   await assert.rejects(verifyEvidence(), /最新派工未指向最後驗證輪次/);
 });
 
-test('text evidence respects explicit screenshot retention and conditional or external evidence', async () => {
+test('text evidence respects explicit screenshot retention and conditional or external evidence', async t => {
   const [plan, result] = ['assignment', 'result'].map(contractExample);
   result.artifacts.masking = null;
   const scenario = result.scenarios[0];
@@ -306,6 +334,12 @@ test('text evidence respects explicit screenshot retention and conditional or ex
   for (const evidence of ['不需要保留截圖，報告記錄金額', '必要時才保留遮罩截圖', '保留已回讀的 Redmine 附件截圖連結']) {
     await check(evidence);
   }
+  const normalize = t.mock.method(path.posix, 'normalize');
+  await check('核對金額與訂單編號');
+  assert.equal(normalize.mock.calls.filter(({ arguments: [name] }) => name === 'REPORT.md').length, 0);
+  scenario.evidence = ['./REPORT.md#ss-13'];
+  await check('核對金額與訂單編號');
+  assert.ok(normalize.mock.calls.some(({ arguments: [name] }) => name === './REPORT.md'));
 });
 
 test('archive and recompress validate matching image bytes by extension before writing ZIP aliases', async t => {
@@ -367,14 +401,19 @@ test('archive and recompress validate matching image bytes by extension before w
 
 test('archiving the same group for different issues keeps each issue independently active', async t => {
   const f = await fixture(t);
+  const output = t.mock.method(console, 'log', () => {});
   const archive = async (issue, label, batch, ...args) => {
     const source = path.join(f.repo, '.bdd', issue + '-topic', batch, 'groups', 'api');
     await mkdir(source, { recursive: true });
     for (const name of ['REPORT.md', 'verification.json', 'evidence']) {
       await cp(path.join(f.dir, name), path.join(source, name), { recursive: true });
     }
-    return JSON.parse((await exec(process.execPath, [cli, 'archive', '--dir', source, '--archive-root', f.root,
-      '--destination', path.join(f.root, label + '.zip'), ...args])).stdout);
+    const options = ['--dir', source, '--archive-root', f.root, '--destination', path.join(f.root, label + '.zip'), ...args];
+    if (label === 'next') return JSON.parse((await exec(process.execPath, [cli, 'archive', ...options])).stdout);
+    output.mock.resetCalls();
+    assert.equal(await archiveCommand(options), 0);
+    assert.equal(output.mock.callCount(), 1);
+    return JSON.parse(output.mock.calls[0].arguments[0]);
   };
   const first = await archive('101', 'first', '', '--issue', '101');
   const other = await archive('202', 'other', '', '--issue', '202');
