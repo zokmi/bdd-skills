@@ -7,7 +7,7 @@ import os from 'node:os';
 import { execFileSync, spawnSync } from 'node:child_process';
 import crypto, { createHash } from 'node:crypto';
 import { syncBuiltinESMExports } from 'node:module';
-import { findImpact, findUnmatched, moduleIndex, nextId, parseFeature } from '../scripts/lib/module-index.mjs';
+import { findImpact, findUnmatched, moduleIndex, nextId, parseFeature, readDeclaredScenarioIds } from '../scripts/lib/module-index.mjs';
 import { modulesCommand } from '../scripts/lib/module-query.mjs';
 import { lint } from '../scripts/lib/module-lint.mjs';
 import { buildQualityPlan, qualityPlan } from '../scripts/lib/quality-plan.mjs';
@@ -599,12 +599,14 @@ test('module lint checks scenario types independently of verification methods', 
     '@OR-05 @#42 @業務邏輯 @UI流程 @UI', '場景：同時標示兩種類型',
     '@OR-06 @#42 @UI流程 @API', '情境：未以 UI 驗證流程',
     '@OR-07 @#42 @UI流程', '場景：流程缺少驗證手段',
+    '@業務邏輯 @UI流程', '場景：編號與類型都需要修正',
     '@OR-08 @#42 @業務邏輯 @UI流程', // Unattached tags have no scenario to classify.
   ].join('\n'));
   const index = moduleIndex(repo);
   const problems = lint(index, { retainFeatures: false });
   assert.deepEqual(problems.map(p => [p.rule, p.line]), [
     ['conflicting-scenario-types', 11], ['missing-ui-method', 13], ['missing-ui-method', 15],
+    ['scenario-id', 17], ['missing-issue-tag', 17], ['conflicting-scenario-types', 17], ['missing-ui-method', 17],
   ]);
   assert.deepEqual(lint(index), problems);
 });
@@ -645,6 +647,26 @@ test('long tag lines retain their order without exceeding the engine argument li
   assert.equal(row.tags.length, 150002);
   assert.deepEqual(row.ids, ['OR-01']);
   assert.deepEqual(row.methods, ['API']);
+});
+
+test('tag comments and doc strings do not attach unrelated tags or allocate commented IDs', t => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-tag-boundaries-'));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  const dir = path.join(repo, '.bdd/modules/orders');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'MODULE.md'), '---\nprefix: OR\npaths: src/**\n---');
+  const source = [
+    '@OR-01 @API @#8\t# old @OR-99 @UI流程 @UI', 'Scenario: real',
+    '@OR-05 @UI', '"""json', '@OR-60', '"""', 'Scenario: untagged',
+  ].join('\r\n');
+  fs.writeFileSync(path.join(dir, 'orders.feature'), source);
+  const [module] = moduleIndex(repo).modules;
+  assert.equal(nextId(module), 'OR-06');
+  const [feature] = module.features();
+  assert.deepEqual(feature.scenarios.map(row => row.tags), [['@OR-01', '@API', '@#8'], []]);
+  assert.deepEqual([...readDeclaredScenarioIds(source)], ['OR-01']);
+  assert.deepEqual(feature.unindexedScenarios, [{ line: 4, ids: ['OR-05'], unattached: true }]);
+  assert.equal(nextId(module), 'OR-06');
 });
 
 test('mixed Feature line endings preserve scenario locations and fenced content at EOF', () => {
@@ -718,8 +740,9 @@ test('compact module lint round-trips ordered diagnostics and preserves exit sta
   fs.writeFileSync(path.join(root, 'returns', '查詢.feature'),
     Array.from({ length: 512 }, (_, i) => 'Scenario: needs an ID ' + i).join('\n'));
   assert.equal(focus('--compact'), 1);
-  assert.equal(empty.totalProblemCount, 512);
-  assert.deepEqual(empty.outsideModules, [{ module: 'returns', problemCount: 512 }]);
+  const missingTags = 512 * 3; // Each heading lacks an ID, issue and method.
+  assert.equal(empty.totalProblemCount, missingTags);
+  assert.deepEqual(empty.outsideModules, [{ module: 'returns', problemCount: missingTags }]);
   assert.equal(empty.problemCount, 0);
   assert.deepEqual(empty.problemGroups, []);
   const invalid = run('--path', 'src/file.js', '--compact');
@@ -1184,7 +1207,7 @@ test('ESM lint reports manifest, orphan, prefix and scenario tag errors', t => {
   assert.deepEqual(rules, [
     'module-format', 'module-format', 'module-format', 'duplicate-prefix', 'orphan-feature',
     'unknown-prefix', 'missing-issue-tag', 'missing-method-tag', 'unknown-prefix', 'duplicate-id',
-    'scenario-id', 'scenario-id', 'scenario-id',
+    'scenario-id', 'scenario-id', 'scenario-id', 'missing-issue-tag', 'missing-method-tag',
   ].sort());
 });
 
@@ -1439,6 +1462,10 @@ test('module metadata reads a bounded prefix and preserves long UTF-8 headers', 
   assert.equal(moduleIndex(repo, { manifestsOnly: true }).modules.find(m => m.name === 'shop').removed.length, 4096);
   fs.writeFileSync(manifest, '---\nremoved:\n  - SH-01\ninvalid syntax\npaths: src/**\n---\n');
   assert.match(moduleIndex(repo, { pathsOnly: true }).modules.find(m => m.name === 'shop').error, /第 4 行/);
+  fs.writeFileSync(manifest, '---\nremoved: SH-09\nREMOVED: SH-04\npaths: src/**\n---\n');
+  for (const pathsOnly of [true, false]) {
+    assert.match(moduleIndex(repo, { pathsOnly }).modules.find(m => m.name === 'shop').error, /第 3 行.*removed/);
+  }
 });
 
 test('next-id reads only the requested module and preserves removed and reserved IDs', t => {
@@ -1447,7 +1474,7 @@ test('next-id reads only the requested module and preserves removed and reserved
   initModuleRepo(repo);
   const root = path.join(repo, '.bdd', 'modules');
   const selected = path.join(root, 'API', 'Orders');
-  const manifest = '---\nprefix: OR\nremoved:\n  - OR-12\n---';
+  const manifest = '---\nprefix: OR\nremoved:\n  - or-12\n---';
   for (const dir of [root, selected, path.join(selected, 'Nested'), path.join(root, 'Other', 'Orders')]) {
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'module.MD'), manifest);

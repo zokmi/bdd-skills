@@ -57,7 +57,9 @@ function metadata(file, buffer, pathsOnly) {
     const field = line.match(/^([A-Za-z]+):\s*(.*?)\s*$/);
     if (!field) throw new Error('無法解析 front matter 第 ' + lineNumber + ' 行：' + file);
     key = field[1].toLowerCase();
+    if (Object.hasOwn(data, key)) throw new Error('front matter 第 ' + lineNumber + ' 行的鍵名重複：' + key + '（' + file + '）');
     if (!pathsOnly || key === 'paths') data[key] = field[2] ? [field[2]] : [];
+    else data[key] = undefined; // Track the key without collecting values for path-only queries.
   }
   throw new Error('front matter 沒有結尾的 ---：' + file);
 }
@@ -70,6 +72,10 @@ function readFeature(file, root, hashFeatures, retainedSources) {
 }
 
 const scenarioIdTag = /^@[A-Z]{2,3}-\d{2,}$/;
+function tagTokens(line) {
+  const end = line.search(/\s#/);
+  return (end < 0 ? line : line.slice(0, end)).split(/\s+/);
+}
 export const scenarioIds = tags => tags.filter(t => scenarioIdTag.test(t)).map(t => t.slice(1));
 const isMethodTag = tag => tag === '@UI' || tag === '@API' || tag === '@DB';
 export const scenarioMethods = tags => tags.filter(isMethodTag).map(t => t.slice(1));
@@ -118,12 +124,13 @@ function scanFeature(bytes, feature, hashFeatures, declared) {
     }
     if (delimiter === '"""' || delimiter === '```') {
       docString = delimiter;
-      continue;
+      if (!tags.length) continue;
+      // Opening a literal also ends the scope of pending, unattached tags.
     }
     if (!line || line.startsWith('#')) continue;
     if (line.startsWith('@')) {
       if (/\s/.test(line)) {
-        for (const tag of line.split(/\s+/)) if (tag.startsWith('@')) tags.push(tag);
+        for (const tag of tagTokens(line)) if (tag.startsWith('@')) tags.push(tag);
       } else tags.push(line);
       lastTagLine = lineNumber;
       continue;
@@ -235,7 +242,7 @@ function moduleIndex(root, { hashFeatures = false, moduleName, retainedSources, 
                 if (!delimiter) delimiter = marker;
                 else if (delimiter === marker) delimiter = undefined;
               } else if (!delimiter) {
-                for (const tag of marker.split(/\s+/)) if (scenarioIdTag.test(tag)) yield tag.slice(1);
+                for (const tag of tagTokens(marker)) if (scenarioIdTag.test(tag)) yield tag.slice(1);
               }
             }
           }
@@ -266,7 +273,7 @@ function nextId(m, features) {
     const digits = match[2].replace(/^0+(?=\d)/, '');
     if (digits.length > max.length || (digits.length === max.length && digits > max)) max = digits;
   }
-  for (const id of m.removed) consider(id);
+  for (const id of m.removed) consider(id.toUpperCase());
   const ids = !features && m.reservedIds ? m.reservedIds() : indexedIds(features ?? m.features());
   for (const id of ids) consider(id);
   return m.prefix + '-' + String(BigInt(max) + 1n).padStart(2, '0');
