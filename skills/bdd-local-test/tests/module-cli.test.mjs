@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import crypto, { createHash } from 'node:crypto';
+import { syncBuiltinESMExports } from 'node:module';
 import { findImpact, findUnmatched, moduleIndex, nextId, parseFeature } from '../scripts/lib/module-index.mjs';
 import { modulesCommand } from '../scripts/lib/module-query.mjs';
 import { lint } from '../scripts/lib/module-lint.mjs';
@@ -805,12 +806,16 @@ test('compact quality plans round-trip and previews keep the full plan and block
   const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
   const planArgs = ['--base', 'HEAD', '--full', '--static-passed', '--review-reason', 'full review'];
   const run = (...flags) => spawnSync(process.execPath, [cli, 'quality-plan', ...planArgs, ...flags], { cwd: repo, encoding: 'utf8' });
+  const printed = [];
+  t.mock.method(console, 'log', value => printed.push(JSON.parse(value)));
   const plan = (...flags) => {
-    const result = run(...flags);
-    assert.equal(result.status, 0, result.stderr);
-    return JSON.parse(result.stdout);
+    assert.equal(qualityPlan(['--repo', repo, ...planArgs, ...flags]), 0);
+    assert.equal(printed.length, 1);
+    return printed.pop();
   };
-  const full = plan(), compact = plan('--compact');
+  const fullResult = run();
+  assert.equal(fullResult.status, 0, fullResult.stderr);
+  const full = JSON.parse(fullResult.stdout), compact = plan('--compact');
   const reduced = compact.selected[0];
   assert.equal(Object.hasOwn(reduced, 'reason'), false);
   const compactPreview = { ...structuredClone(reduced), reason: full.selected[0].reason };
@@ -872,8 +877,6 @@ test('compact quality plans round-trip and previews keep the full plan and block
   assert.match(rejected.stderr, /--sha256/);
   assert.equal(rejected.stdout, '');
 
-  const printed = [];
-  t.mock.method(console, 'log', value => printed.push(JSON.parse(value)));
   const diagnostics = { bddStatus: 'BLOCKED', staticPassed: true, lint: full.lint, unmatched: full.unmatched, blockers: [] };
   for (const [flags, expected] of [
     [['--feature', feature, '--compact'], compactPreview],
@@ -907,8 +910,10 @@ test('stored preview reads requested Features in order once and returns engineer
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'preview.json');
   const tagged = { tags: ['@OR-01', '@UI', '@API', '@UI'], ids: ['OR-01'], methods: ['UI', 'API', 'UI'] };
+  const tagsOnly = { tags: ['@OR-08', '@API', '@OR-08'] };
   const legacy = [{ ids: ['OR-03'], unattached: true }, { ...tagged, unattached: true },
-    { ...tagged, ids: ['OR-07'] }, { ...tagged, tags: 'legacy' }];
+    { ...tagged, ids: ['OR-07'] }, { ...tagged, tags: 'legacy' }, tagsOnly, { ...tagsOnly, ids: [] },
+    { tags: ['@OR-19'], unattached: true }];
   const orders = { feature: 'orders.feature', reason: 'mapped', scenarios: [tagged], unindexedScenarios: legacy };
   const returns = { feature: '退貨.feature', scenarios: [], requiresFullFeature: true };
   const diagnostics = { bddStatus: 'BLOCKED', staticPassed: false, blockers: ['review pending'],
@@ -935,6 +940,26 @@ test('stored preview reads requested Features in order once and returns engineer
   const compactOrders = { ...orders, scenarios: [{ tags: tagged.tags }] };
   assert.deepEqual(output.pop(), [compactOrders, returns, compactOrders]);
   assert.equal(reads, 2);
+  qualityPlan([...args, '--feature', orders.feature, '--scenario', 'OR-07', '--scenario', 'OR-03', '--scenario', 'OR-07']);
+  assert.deepEqual(output.pop(), { ...orders, scenarios: [], unindexedScenarios: [legacy[0], legacy[2]] });
+  qualityPlan([...args, '--feature', orders.feature, '--scenario', 'OR-01', '--compact']);
+  assert.deepEqual(output.pop(), { ...compactOrders, unindexedScenarios: [legacy[1], legacy[3]] });
+  qualityPlan([...args, '--feature', orders.feature, '--scenario', 'OR-08']);
+  assert.deepEqual(output.pop(), { ...orders, scenarios: [], unindexedScenarios: [tagsOnly] });
+  assert.throws(() => qualityPlan([...args, '--feature', orders.feature, '--scenario', 'OR-19']), /找不到.*OR-19/);
+  const malformed = path.join(dir, 'malformed.json');
+  for (const [scenarios, error] of [[{}, /情境清單/], [[{}], /ids.*tags/], [[{ ids: null, tags: tagsOnly.tags }], /ids.*tags/],
+    [[{ tags: [12] }], /ids.*tags/]]) {
+    const data = JSON.stringify({ ...diagnostics, selected: [{ ...orders, scenarios }] });
+    fs.writeFileSync(malformed, data);
+    assert.throws(() => qualityPlan(['--read-preview', malformed, '--sha256', createHash('sha256').update(data).digest('hex'),
+      '--feature', orders.feature, '--scenario', 'OR-01']), error);
+  }
+  assert.throws(() => qualityPlan([...args, '--feature', returns.feature, '--scenario', 'OR-01']), /OR-01/);
+  assert.throws(() => qualityPlan([...args, '--feature', orders.feature, '--scenario', 'OR-01', '--scenario', 'INVALID']), /INVALID/);
+  for (const flags of [[], ['--feature', orders.feature, '--feature', returns.feature]]) {
+    assert.throws(() => qualityPlan([...args, ...flags, '--scenario', 'OR-01']), /--scenario/);
+  }
   qualityPlan([...args, '--section', 'engineering']);
   assert.deepEqual(output.pop(), { ...diagnostics, engineeringChecks });
   const { unmatched, ...status } = diagnostics;
@@ -1167,6 +1192,12 @@ test('large impact queries retain glob semantics and skip unrelated directories'
   tests = 0;
   assert.deepEqual(findUnmatched(repeated, ['unmapped.js']), ['unmapped.js']);
   assert.equal(tests, 1);
+  tests = 0;
+  const hits = findImpact(repeated, ['src/one', 'src/two', 'missing']);
+  assert.equal(hits.modules.length, repeated.length);
+  assert.ok(hits.modules.every(row => row.files.join(',') === 'src/one,src/two'));
+  assert.deepEqual(hits.unmatched, ['missing']);
+  assert.equal(tests, 3);
   for (const count of [8, 300]) {
     const overlap = Array.from({ length: count }, (_, i) => ({ name: String(i), paths: ['src/**', 'src/file' + i + '*'] }));
     tests = 0;
@@ -1441,6 +1472,27 @@ test('native module queries and quality plans share the same scenario index', t 
     assert.equal(result.status, code, result.stderr);
     return result.stdout && JSON.parse(result.stdout);
   }
+  const readme = path.join(repo, 'README.md');
+  fs.writeFileSync(readme, 'documentation only');
+  const fastCli = runCli(0, 'quality-plan', '--base', 'HEAD', '--review-risk', 'LOW', '--review-reason', 'docs only', '--static-passed');
+  assert.deepEqual([fastCli.level, fastCli.bddStatus, fastCli.selected], ['FAST', 'SKIPPED', []]);
+  const hash = t.mock.method(crypto, 'createHash');
+  syncBuiltinESMExports();
+  try {
+    const options = { repo, base: 'HEAD', 'review-reason': 'docs', 'review-risk': 'LOW', 'static-passed': true };
+    const fast = buildQualityPlan(options);
+    assert.equal(fast.level, 'FAST');
+    assert.deepEqual(fast.selected, []);
+    assert.equal(hash.mock.callCount(), 0);
+    const full = buildQualityPlan({ ...options, full: true });
+    assert.equal(full.level, 'FULL');
+    assert.match(full.selected[0].sha256, /^[A-F\d]{64}$/);
+    assert.equal(hash.mock.callCount(), 1);
+  } finally {
+    hash.mock.restore();
+    syncBuiltinESMExports();
+    fs.unlinkSync(readme);
+  }
   const output = t.mock.method(console, 'log', () => {});
   function query(command, ...args) {
     output.mock.resetCalls();
@@ -1454,11 +1506,6 @@ test('native module queries and quality plans share the same scenario index', t 
   const brief = query(modulesCommand, '--path', 'src/訂單1.js', '--path', 'new file', '--brief');
   assert.deepEqual(brief.modules, [{ name: 'api/shared/orders', fileCount: 1 }]);
   assert.deepEqual(brief.unmatched, ['new file']);
-  const readme = path.join(repo, 'README.md');
-  fs.writeFileSync(readme, 'documentation only');
-  const fast = runCli(0, 'quality-plan', '--base', 'HEAD', '--review-risk', 'LOW', '--review-reason', 'docs only', '--static-passed');
-  assert.deepEqual([fast.level, fast.bddStatus, fast.selected], ['FAST', 'SKIPPED', []]);
-  fs.unlinkSync(readme);
   fs.mkdirSync(path.join(repo, 'src'));
   fs.writeFileSync(path.join(repo, 'src/訂單1.js'), 'test');
   git('config', 'core.quotepath', 'true');

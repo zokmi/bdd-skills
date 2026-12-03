@@ -16,6 +16,7 @@
 | 實際異動 | `--section paths` 回傳兩個狀態及原順序的 `paths`（含未映射者），與本批範圍及 diff 核對。 |
 | 需要全文或分工 | `counts.requiresFullFeature` 大於零用 `--section requires-full-feature` 取路徑。`--section features` 取 `features` 與 `requiresFullFeature`。 |
 | 指定 Feature | `--feature <路徑>` 使用 `features` 內完整路徑，一筆回物件，多筆依指定順序回陣列，保留重複；任一未選入就整批失敗。`--compact` 保留選取理由、未掛接編號及標籤無法還原的舊欄位。 |
+| 指定情境 | 單一 `--feature` 可重複加 `--scenario <ID>`，依原順序取含指定編號的列，可搭配 `--compact`。以 `ids` 為準，已掛接列省略時依 `tags` 還原。保留全文與未掛接標記，缺任一編號即停止。 |
 | 工程檢查 | `--section engineering` 回完整診斷及 `engineeringChecks`（`id`、`path`、`action`、`expected`、`evidence`，無檢查為 `[]`）。`--section engineering-checks` 回完整檢查清單、狀態及診斷計數，可重複加 `--check "<ID>"` 依原順序讀指定檢查，缺任一 ID 即停止。 |
 
 ```sh

@@ -112,9 +112,9 @@ function worktreeTree(repo, head, dir, checkout, willConfirmCleanRevision) {
   if (willConfirmCleanRevision && cleanStatus?.entries.length === 0) return tree;
   const after = productStatus(repo, head, records);
   if (files.size !== after.files.size || removed.size !== after.removed.size ||
-      after.trackedOutputs.some(name => !exclusions.has(name)) ||
-      [...files].some(([name, value]) => after.files.get(name) !== value) ||
-      [...removed].some(name => !after.removed.has(name))) throw changed();
+      after.trackedOutputs.some(name => !exclusions.has(name))) throw changed();
+  for (const [name, value] of files) if (after.files.get(name) !== value) throw changed();
+  for (const name of removed) if (!after.removed.has(name)) throw changed();
   return tree;
 }
 

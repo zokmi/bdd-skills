@@ -8,7 +8,7 @@ import { readGitBlobs } from './git-blobs.mjs';
 import { groupUnmatched } from './group-unmatched.mjs';
 import { changedPaths, commit, hasCollationTies, repoRoot, worktreePaths } from './git-changes.mjs';
 import { lint } from './module-lint.mjs';
-import { moduleIndex, findImpact, findUnmatched, parseFeature, reviewableScenarios, hasMatchingScenarioTags } from './module-index.mjs';
+import { moduleIndex, findImpact, findUnmatched, parseFeature, reviewableScenarios, hasMatchingScenarioTags, scenarioIds } from './module-index.mjs';
 import { git, probeCheckoutMetadata, treeEntriesAt } from './verification-git.mjs';
 import { previousWorktreeChanges } from './worktree-snapshot.mjs';
 import { resolveNewOutput, writeNewFile } from './write-new-file.mjs';
@@ -84,12 +84,43 @@ function preview(plan, output, brief) {
   };
 }
 
-function previewFeatures(selected, paths, compact) {
+function selectPreviewScenarios(feature, ids) {
+  const requested = new Set(ids), missing = new Set(requested);
+  if (!Array.isArray(feature.scenarios) || (feature.unindexedScenarios !== undefined && !Array.isArray(feature.unindexedScenarios))) {
+    throw new Error('無效的選測預覽檔：Feature 情境清單須為陣列');
+  }
+  const matches = row => {
+    let rowIds = row?.ids;
+    // Unattached markers reserve their explicitly recorded IDs; tags on them do not describe a heading.
+    if (row?.unattached && rowIds === undefined) return false;
+    if (rowIds === undefined && Array.isArray(row?.tags) && row.tags.every(tag => typeof tag === 'string')) {
+      rowIds = scenarioIds(row.tags);
+    }
+    if (!Array.isArray(rowIds) || !rowIds.every(id => typeof id === 'string')) {
+      throw new Error('無效的選測預覽檔：情境列須有字串陣列 ids 或可還原的 tags');
+    }
+    let include = false;
+    for (const id of rowIds) {
+      if (requested.has(id)) {
+        include = true;
+        missing.delete(id);
+      }
+    }
+    return include;
+  };
+  const scenarios = feature.scenarios.filter(matches);
+  const unindexedScenarios = feature.unindexedScenarios?.filter(matches);
+  if (missing.size) throw new Error('預覽 Feature 找不到情境編號：' + [...missing].join('、'));
+  return { ...feature, scenarios, ...(unindexedScenarios && { unindexedScenarios }) };
+}
+
+function previewFeatures(selected, paths, compact, ids) {
   const missing = new Set(paths);
   const found = new Map();
   for (const row of selected) {
     if (!missing.delete(row.feature)) continue;
-    found.set(row.feature, compact ? compactFeature(row, compactStoredRow) : row);
+    const feature = ids ? selectPreviewScenarios(row, ids) : row;
+    found.set(row.feature, compact ? compactFeature(feature, compactStoredRow) : feature);
     if (!missing.size) break;
   }
   if (missing.size) throw new Error('計畫未選入指定 Feature：' + missing.values().next().value);
@@ -97,7 +128,10 @@ function previewFeatures(selected, paths, compact) {
 }
 
 function readPreview(v) {
-  const allowed = ['read-preview', 'sha256', 'feature', 'section', 'check', 'compact', 'group-unmatched'];
+  const allowed = ['read-preview', 'sha256', 'feature', 'scenario', 'section', 'check', 'compact', 'group-unmatched'];
+  if (v.scenario && (v.feature?.length !== 1 || v.scenario.some(id => !id.trim()))) {
+    throw new Error('--scenario <ID> 須搭配單一 --feature <路徑>');
+  }
   if (v.check && (v.section !== 'engineering-checks' || v.check.some(id => !id.trim()))) {
     throw new Error('--check <ID> 須搭配 --section engineering-checks');
   }
@@ -113,7 +147,7 @@ function readPreview(v) {
   const plan = JSON.parse(bytes);
   if (!Array.isArray(plan?.selected) || !Array.isArray(plan.lint) || !Array.isArray(plan.unmatched) ||
       !['BLOCKED', 'SKIPPED', 'PENDING'].includes(plan.bddStatus)) throw new Error('無效的選測預覽檔');
-  if (v.feature) return previewFeatures(plan.selected, v.feature, v.compact);
+  if (v.feature) return previewFeatures(plan.selected, v.feature, v.compact, v.scenario);
   if (v.section === 'features' || v.section === 'requires-full-feature') return previewFeaturePaths(plan.selected, v.section);
   const { bddStatus, staticPassed, lint, unmatched, blockers = [] } = plan;
   if (v.section === 'paths') {
@@ -155,6 +189,7 @@ export function qualityPlan(args) {
     repo: string, base: string, 'previous-verification': string, 'review-risk': string, 'issue-scope': string,
     output: string, 'run-id': string, 'engineering-checks': string, compact: boolean, 'preview-output': string, brief: boolean,
     'read-preview': string, sha256: string, feature: { type: 'string', multiple: true }, section: string, check: { type: 'string', multiple: true }, 'group-unmatched': boolean,
+    scenario: { type: 'string', multiple: true },
     'review-reason': string, 'static-passed': boolean, 'impact-complete': boolean, issue: string, full: boolean,
     'impact-scenario': { type: 'string', multiple: true }, 'batch-path': { type: 'string', multiple: true },
   } });
@@ -163,7 +198,7 @@ export function qualityPlan(args) {
     throw new Error('--group-unmatched 須搭配 --read-preview 的診斷查詢或 --section engineering／unmatched');
   }
   if (v.brief && previewFile === undefined) throw new Error('--brief 須搭配 --preview-output');
-  if (v['read-preview'] !== undefined || v.sha256 !== undefined || v.feature !== undefined || v.section !== undefined || v.check !== undefined) {
+  if (v['read-preview'] !== undefined || v.sha256 !== undefined || v.feature !== undefined || v.scenario !== undefined || v.section !== undefined || v.check !== undefined) {
     console.log(JSON.stringify(readPreview(v)));
     return 0;
   }
@@ -510,9 +545,11 @@ function selectPlan(v, { repo, head, pinnedBase, issueScope, risk, staticPassed,
   const candidates = (batchOnly || checks) && feedbackModules(index.modules, paths, v['impact-scenario']);
   // Every module is linted. A feedback batch needs cached rows and digests
   // only from modules that can supply changed Features or requested IDs.
-  const problems = lint(index, { retainFeatures: batchOnly ? mod => candidates.has(mod) : true });
   const docsOnly = paths.every(isDocumentation);
   const fast = risk === 'LOW' && staticPassed && docsOnly && !checks;
+  const fastOnly = fast && !v.full && issueScope !== 'issue' && !v['impact-scenario']?.length;
+  const retainFeatures = !fastOnly && (batchOnly ? mod => candidates.has(mod) : true);
+  const problems = lint(index, { retainFeatures });
   const feedback = batchOnly && !(fast && !problems.length && paths.length);
   const reviewMappings = !problems.length && issueScope !== 'batch' && v['impact-scenario']?.length;
   const coverageOnly = feedback || (!reviewMappings && (v.full || risk === 'HIGH' || problems.length || (fast && issueScope !== 'issue')));

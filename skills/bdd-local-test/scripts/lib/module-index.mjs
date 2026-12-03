@@ -293,8 +293,18 @@ function impactMatcher(modules, fileCount, firstOnly = false) {
       const patterns = [];
       return file => globs.some((glob, i) => (patterns[i] ??= globRegex(glob)).test(file));
     }
-    const rules = modules.map(m => ({ name: m.name, patterns: m.paths.map(globRegex) }));
-    return file => rules.filter(r => r.patterns.some(rx => rx.test(file)));
+    const byGlob = new Map();
+    const rules = modules.map(({ name, paths }) => ({ name, patterns: paths.map(glob => {
+      if (!byGlob.has(glob)) byGlob.set(glob, { glob });
+      return byGlob.get(glob);
+    }) }));
+    return file => rules.filter(rule => rule.patterns.some(pattern => {
+      if (pattern.file !== file) {
+        pattern.file = file;
+        pattern.matches = (pattern.regex ??= globRegex(pattern.glob)).test(file);
+      }
+      return pattern.matches;
+    }));
   }
 
   const byDirectory = new Map();
