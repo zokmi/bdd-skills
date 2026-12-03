@@ -59,7 +59,8 @@ export function readVerificationRound(args) {
   const string = { type: 'string' };
   const { values } = parseArgs({ args, options: {
     file: string, index: string, head: string, part: string,
-    check: { type: 'string', multiple: true }, path: { type: 'string', multiple: true }, 'expand-rerun': string, 'exceptions-only': { type: 'boolean' },
+    check: { type: 'string', multiple: true }, path: { type: 'string', multiple: true }, commit: { type: 'string', multiple: true },
+    'expand-rerun': string, 'exceptions-only': { type: 'boolean' },
   } });
   if (values['expand-rerun'] !== undefined) {
     if (Object.keys(values).some(key => !['expand-rerun', 'exceptions-only'].includes(key))) {
@@ -70,6 +71,10 @@ export function readVerificationRound(args) {
   if (values['exceptions-only']) throw new Error('--exceptions-only 須搭配 --expand-rerun');
   if (values.check && values.part !== 'engineering') throw new Error('--check 須搭配 --part engineering');
   if (values.path && !['files', 'scenarios'].includes(values.part)) throw new Error('--path 須搭配 --part files 或 scenarios');
+  if (values.commit && (!['commits', 'commit-subjects'].includes(values.part) ||
+      values.commit.some(sha => !/^(?:[a-f\d]{40}|[a-f\d]{64})$/i.test(sha)))) {
+    throw new Error('--commit 須指定完整 SHA 並搭配 --part commits 或 commit-subjects');
+  }
   if (!values.file || !values.head) throw new Error('請以 --file 與 --head 指定回執的驗證紀錄及受測 HEAD');
   const index = Number(values.index);
   if (!Number.isSafeInteger(index) || index < 0 || String(index) !== values.index) throw new Error('roundIndex 無效');
@@ -95,6 +100,18 @@ export function readVerificationRound(args) {
   if (!Object.hasOwn(parts, values.part)) throw new Error('--part 須為 round、result、counts、snapshot、commits、commit-subjects、scenarios、files 或 engineering');
   const result = { roundIndex: index, head: round.head };
   for (const field of parts[values.part]) result[field] = round[field];
+  if (values.commit) {
+    if (round.commits != null && !Array.isArray(round.commits)) throw new Error('驗證輪次的 commits 須為陣列');
+    const requested = new Set(values.commit.map(sha => sha.toLowerCase()));
+    const missing = new Set(requested);
+    result.commits = (round.commits ?? []).filter(row => {
+      const sha = typeof row?.sha === 'string' && row.sha.toLowerCase();
+      if (!requested.has(sha)) return false;
+      missing.delete(sha);
+      return true;
+    });
+    if (missing.size) throw new Error('驗證輪次未記錄 commit：' + missing.values().next().value);
+  }
   if (values.part === 'commit-subjects' && Array.isArray(result.commits)) {
     result.commits = result.commits.map(({ sha, subject }) => ({ sha, subject }));
   }

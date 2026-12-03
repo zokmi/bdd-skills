@@ -320,12 +320,20 @@ function batchChangedPaths(repo, base, head, revision) {
 function scenarioSections(text, feature) {
   if (feature.requiresFullFeature) return null;
   const source = text.replace(/\r\n?/g, '\n');
-  const lines = [0];
-  for (let end = source.indexOf('\n'); end >= 0; end = source.indexOf('\n', end + 1)) lines.push(end + 1);
+  let line = 1, offset = 0;
   const starts = feature.scenarios.map(row => {
-    let line = row.line - 1;
-    while (line && /^(?:\s*$|\s*[@#])/.test(source.slice(lines[line - 1], lines[line] - 1))) line--;
-    return lines[line];
+    while (line < row.line) {
+      offset = source.indexOf('\n', offset) + 1;
+      line++;
+    }
+    let start = offset;
+    while (start) {
+      const end = start - 1;
+      const previous = end ? source.lastIndexOf('\n', end - 1) + 1 : 0;
+      if (!/^(?:\s*$|\s*[@#])/.test(source.slice(previous, end))) break;
+      start = previous;
+    }
+    return start;
   });
   const sections = new Map();
   for (const [i, row] of feature.scenarios.entries()) {

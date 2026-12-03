@@ -41,23 +41,24 @@ test('repository identity follows Git remote selection and fetch URL semantics',
   assert.throws(() => repoIdentity(repo), /invalid refspec/i);
 });
 
-test('records stable Git patch IDs, detects cherry-picks, rewrites, missing commits and dirty original tests', t => {
+test('records stable Git patch IDs, detects cherry-picks, rewrites, missing commits and dirty original tests', async t => {
   const { git, repo, base, output, run } = fixture(t);
   const file = path.join(repo, '資料.txt');
   fs.writeFileSync(file, 'tested\n');
   git('add', '.');
   git('commit', '-qm', '受測變更');
   const [source, blob] = git('rev-parse', 'HEAD', 'HEAD:資料.txt').split(/\r?\n/);
-  const rec = () => run(0, '--record', '--commits', source, '--passed', '1');
-  const round = rec();
+  const verify = localVerification(t, repo, output);
+  const recordArgs = ['--record', '--commits', source, '--passed', '1'];
+  const round = run(0, ...recordArgs);
   const diff = execFileSync('git', ['-c', 'core.quotepath=false', 'show', '--format=', source], { cwd: repo });
   const id = execFileSync('git', ['patch-id', '--stable'], { cwd: repo, input: diff, encoding: 'utf8' }).split(' ')[0];
   assert.equal(round.commits[0].patchId, id);
   assert.equal(round.files['資料.txt'], blob);
   fs.appendFileSync(file, 'dirty');
-  assert.deepEqual(rec().dirtyPaths, ['資料.txt']);
+  assert.deepEqual((await verify(0, ...recordArgs)).dirtyPaths, ['資料.txt']);
   git('restore', '--', '資料.txt');
-  assert.equal(run(1, '--check').verdict, 'rerun');
+  assert.equal((await verify(1, '--check')).verdict, 'rerun');
   // Reuse the first clean round to exercise historical snapshots that exceed Win32 argv limits.
   const recordFile = path.join(output, 'verification.json');
   const prefix = 'removed/' + 'x'.repeat(200);
@@ -68,9 +69,9 @@ test('records stable Git patch IDs, detects cherry-picks, rewrites, missing comm
   fs.writeFileSync(path.join(repo, 'other'), 'unrelated\n');
   git('add', '.');
   git('commit', '-qm', 'another');
-  assert.equal(run(1, '--check').commits[0].status, 'missing');
+  assert.equal((await verify(1, '--check')).commits[0].status, 'missing');
   git('cherry-pick', source);
-  assert.equal(run(1, '--check').commits[0].status, 'patch');
+  assert.equal((await verify(1, '--check')).commits[0].status, 'patch');
   fs.writeFileSync(file, 'rewritten\n');
   git('commit', '-a', '--amend', '--no-edit', '-q');
   assert.equal(run(1, '--check').commits[0].status, 'subject');

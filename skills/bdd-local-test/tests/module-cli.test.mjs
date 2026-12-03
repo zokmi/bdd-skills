@@ -1163,6 +1163,10 @@ test('large impact queries retain glob semantics and skip unrelated directories'
   assert.deepEqual(findImpact(wide, ['src/42/a.js']), { modules: [{ name: '42', files: ['src/42/a.js'] }], unmatched: [] });
   assert.equal(tests, 1);
   assert.deepEqual(findUnmatched([...modules, ...unrelated], files), expected.unmatched);
+  const repeated = Array.from({ length: 100 }, (_, i) => ({ name: String(i), paths: ['src/**'] }));
+  tests = 0;
+  assert.deepEqual(findUnmatched(repeated, ['unmapped.js']), ['unmapped.js']);
+  assert.equal(tests, 1);
   for (const count of [8, 300]) {
     const overlap = Array.from({ length: count }, (_, i) => ({ name: String(i), paths: ['src/**', 'src/file' + i + '*'] }));
     tests = 0;
@@ -1367,6 +1371,14 @@ test('module metadata reads a bounded prefix and preserves long UTF-8 headers', 
   });
   assert.equal(moduleIndex(repo).modules.length, 2);
   assert.equal(buffers.size, 1);
+  fs.writeFileSync(manifest, '---\nprefix: SH\nremoved:\n' +
+    Array.from({ length: 4096 }, (_, i) => '  - SH-' + i + ' archived').join('\n') + '\npaths:\n  - src/**\n---\n');
+  const projected = moduleIndex(repo, { pathsOnly: true }).modules.find(m => m.name === 'shop');
+  assert.deepEqual(projected.paths, ['src/**']);
+  assert.deepEqual(projected.removed, []);
+  assert.equal(moduleIndex(repo, { manifestsOnly: true }).modules.find(m => m.name === 'shop').removed.length, 4096);
+  fs.writeFileSync(manifest, '---\nremoved:\n  - SH-01\ninvalid syntax\npaths: src/**\n---\n');
+  assert.match(moduleIndex(repo, { pathsOnly: true }).modules.find(m => m.name === 'shop').error, /第 4 行/);
 });
 
 test('next-id reads only the requested module and preserves removed and reserved IDs', t => {

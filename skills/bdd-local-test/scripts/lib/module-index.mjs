@@ -36,7 +36,7 @@ function* metadataLines(file, buffer) {
   }
 }
 
-function metadata(file, buffer) {
+function metadata(file, buffer, pathsOnly) {
   const data = Object.create(null);
   let key, lineNumber = 0;
   // The prose following the closing delimiter can be much larger than the manifest.
@@ -51,13 +51,13 @@ function metadata(file, buffer) {
     const item = line.match(/^\s+-\s+(.+?)\s*$/);
     if (item) {
       if (!key) throw new Error('front matter 第 ' + lineNumber + ' 行的清單項目前面缺少鍵名：' + file);
-      data[key].push(item[1]);
+      if (!pathsOnly || key === 'paths') data[key].push(item[1]);
       continue;
     }
     const field = line.match(/^([A-Za-z]+):\s*(.*?)\s*$/);
     if (!field) throw new Error('無法解析 front matter 第 ' + lineNumber + ' 行：' + file);
     key = field[1].toLowerCase();
-    data[key] = field[2] ? [field[2]] : [];
+    if (!pathsOnly || key === 'paths') data[key] = field[2] ? [field[2]] : [];
   }
   throw new Error('front matter 沒有結尾的 ---：' + file);
 }
@@ -180,7 +180,7 @@ export function checkScenarioIds(available, selected, feature) {
   if (missing.length) throw new Error('情境檔 ' + feature + ' 找不到指定編號：' + missing.join('、'));
 }
 
-function moduleIndex(root, { hashFeatures = false, moduleName, retainedSources, manifestsOnly = false } = {}) {
+function moduleIndex(root, { hashFeatures = false, moduleName, retainedSources, pathsOnly = false, manifestsOnly = pathsOnly } = {}) {
   const base = path.join(root, '.bdd', 'modules');
   const modules = [];
   const orphans = [];
@@ -210,7 +210,7 @@ function moduleIndex(root, { hashFeatures = false, moduleName, retainedSources, 
     if (file) {
       let fields = {};
       let error;
-      try { fields = metadata(file, manifestBuffer ??= Buffer.allocUnsafe(8192)); } catch (err) { error = err.message; }
+      try { fields = metadata(file, manifestBuffer ??= Buffer.allocUnsafe(8192), pathsOnly); } catch (err) { error = err.message; }
       let parsed;
       function* readFeatures(hash = hashFeatures) {
         for (const feature of features) yield readFeature(feature, root, hash, retainedSources);
@@ -287,8 +287,13 @@ function impactMatcher(modules, fileCount, firstOnly = false) {
   // For short queries a linear scan is cheaper than building a directory index.
   const patternCount = modules.reduce((n, m) => n + m.paths.length, 0);
   if (patternCount < 256 && fileCount * patternCount < 8192) {
+    if (firstOnly) {
+      // A coverage lookup needs each distinct glob at most once per file.
+      const globs = [...new Set(modules.flatMap(m => m.paths))];
+      const patterns = [];
+      return file => globs.some((glob, i) => (patterns[i] ??= globRegex(glob)).test(file));
+    }
     const rules = modules.map(m => ({ name: m.name, patterns: m.paths.map(globRegex) }));
-    if (firstOnly) return file => rules.some(r => r.patterns.some(rx => rx.test(file)));
     return file => rules.filter(r => r.patterns.some(rx => rx.test(file)));
   }
 
@@ -400,7 +405,7 @@ export function findUnmatched(modules, paths) {
 
 export function repositoryImpact(repo, paths, { brief = false, countUnmatched = false } = {}) {
   const files = impactPaths(paths);
-  const modules = files.length ? moduleIndex(repo, { manifestsOnly: true }).modules : [];
+  const modules = files.length ? moduleIndex(repo, { pathsOnly: true }).modules : [];
   return matchImpact(modules, files, brief, countUnmatched);
 }
 

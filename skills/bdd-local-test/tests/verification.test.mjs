@@ -34,6 +34,7 @@ test('verification-round reads the selected receipt index and projects original 
   const output = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-round-'));
   t.after(() => fs.rmSync(output, { recursive: true, force: true }));
   const head = 'a'.repeat(40);
+  const sha256 = 'e'.repeat(64);
   const file = path.join(output, 'verification.json');
   const round = {
     head, base: 'b'.repeat(40), baseRef: 'origin/develop', fileScope: 'base',
@@ -46,7 +47,8 @@ test('verification-round reads the selected receipt index and projects original 
       { path: 'other.feature', ids: ['OTHER-01'], role: 'regression' },
       { path: '訂單.feature', ids: ['ORD-02'], role: 'regression' },
     ],
-    commits: [{ sha: head, subject: 'same', patchId: 'c'.repeat(40) }, { sha: head, subject: 'again', patchId: '' }],
+    commits: [{ sha: head, subject: 'same', patchId: 'c'.repeat(40) }, { sha: sha256, legacy: true },
+      { sha: head, subject: 'again', patchId: '' }],
     engineeringChecks: ['DB-01', 'CLI-01', 'OLD-01'],
     engineeringSources: [{ id: 'CLI-01', path: 'tool.sh' }, { id: 'DB-01', path: '舊檔名.txt' }],
   };
@@ -70,7 +72,25 @@ test('verification-round reads the selected receipt index and projects original 
     assert.deepEqual(printed, { roundIndex: index, head, ...fields });
   }
   expectPart(0, 'commits', { commits: round.commits });
-  expectPart(0, 'commit-subjects', { commits: [{ sha: head, subject: 'same' }, { sha: head, subject: 'again' }] });
+  expectPart(0, 'commit-subjects', { commits: [{ sha: head, subject: 'same' }, { sha: sha256 }, { sha: head, subject: 'again' }] });
+  const selectedCommits = (index, part, ...shas) => readVerificationRound(args(index, head, '--part', part,
+    ...shas.flatMap(sha => ['--commit', sha])));
+  selectedCommits(0, 'commits', sha256, head, head);
+  assert.deepEqual(printed.commits, round.commits);
+  selectedCommits(0, 'commits', sha256.toUpperCase());
+  assert.deepEqual(printed.commits, [{ sha: sha256, legacy: true }]);
+  selectedCommits(0, 'commit-subjects', head.toUpperCase(), head);
+  assert.deepEqual(printed.commits, [{ sha: head, subject: 'same' }, { sha: head, subject: 'again' }]);
+  printed = null;
+  assert.throws(() => selectedCommits(0, 'commits', head, 'd'.repeat(40)), /未記錄 commit/);
+  assert.throws(() => selectedCommits(1, 'commits', head), /未記錄 commit/);
+  assert.throws(() => selectedCommits(0, 'commits', head.slice(0, 8)), /完整 SHA/);
+  assert.throws(() => selectedCommits(0, 'counts', head), /--part commits/);
+  assert.equal(printed, null);
+  const missingCommit = spawnSync(process.execPath, [cli, 'verification-round', ...args(0, head,
+    '--part', 'commits', '--commit', 'd'.repeat(40))], { encoding: 'utf8' });
+  assert.equal(missingCommit.status, 2);
+  assert.equal(missingCommit.stdout, '');
   expectPart(1, 'commit-subjects', {});
   expectPart(0, 'snapshot', { repo: round.repo, recordedAt: round.recordedAt, worktreeSnapshot: round.worktreeSnapshot });
   expectPart(1, 'snapshot', {});
