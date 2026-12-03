@@ -69,6 +69,26 @@ test('an archive modified since indexing is preserved together with the existing
   assert.deepEqual((await readdir(f.root)).sort(), ['index.jsonl', '歷史.zip']);
 });
 
+test('recompression drains four overlapping payload writes and reports the first inventory failure', async t => {
+  const files = Array.from({ length: 9 }, (_, i) => ({ name: i + '.txt', data: Buffer.from([i]) }));
+  const { archive, root } = await archiveFixture(t, files);
+  let started = 0, finished = 0, release;
+  const batch = new Promise(resolve => { release = resolve; });
+  const timeout = setTimeout(release, 5000);
+  t.after(() => clearTimeout(timeout));
+  const write = fs.promises.writeFile;
+  t.mock.method(fs.promises, 'writeFile', async (file, ...args) => {
+    if (++started === 4) release();
+    await batch;
+    try {
+      if (/^payload-[01]$/.test(path.basename(file))) throw new Error('failed ' + path.basename(file));
+      await write(file, ...args);
+    } finally { finished++; }
+  });
+  await assert.rejects(stageArchiveEntries(archive, root, 'topic'), /failed payload-0/);
+  assert.deepEqual({ started, finished }, { started: 4, finished: 4 });
+});
+
 test('stages one physical payload for 64 logical files and checks the hash of each alias', async t => {
   const data = Buffer.alloc(128 * 1024 + 1, 42); // A shared stream still spans multiple chunks.
   const digest = sha(data);

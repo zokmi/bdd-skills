@@ -116,18 +116,19 @@ function rewriteResult(text, convertedPaths) {
   let count = 0;
   for (const scenario of result.scenarios) {
     if (!Array.isArray(scenario?.evidence)) continue;
-    scenario.evidence = scenario.evidence.map(ref => {
-      if (typeof ref !== 'string') return ref;
+    for (let i = 0; i < scenario.evidence.length; i++) {
+      const ref = scenario.evidence[i];
+      if (typeof ref !== 'string') continue;
       const fragment = ref.indexOf('#');
       const name = fragment < 0 ? ref : ref.slice(0, fragment);
       let to = convertedPaths.get(evidencePathKey(name));
       if (!to && /\\|\/\/|(?:^|\/)\.{1,2}(?:\/|$)/.test(name)) {
         to = convertedPaths.get(evidencePathKey(path.posix.normalize(name.replaceAll('\\', '/'))));
       }
-      if (!to) return ref;
+      if (!to) continue;
       count++;
-      return to + ref.slice(name.length);
-    });
+      scenario.evidence[i] = to + ref.slice(name.length);
+    }
   }
   return count ? { text: JSON.stringify(result, null, 2) + '\n', count } : null;
 }
@@ -183,7 +184,10 @@ export async function optimizeImages(entries, ledger, setting, staging, warnings
   webp.encoder = 'pillow';
   const converted = [];
   try {
-    const names = new Set(entries.map(e => e.name.toLowerCase()));
+    const names = new Set();
+    for (const { name } of entries) {
+      if (/\.webp$/i.test(name)) names.add(name.toLowerCase());
+    }
     const cache = new Map();
     for (const [i, entry] of entries.entries()) {
       if (!isWebpCandidate(entry.name)) continue;
