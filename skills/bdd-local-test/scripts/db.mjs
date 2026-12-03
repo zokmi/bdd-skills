@@ -4,10 +4,21 @@ import { pathToFileURL } from 'node:url';
 import { readJson } from './lib/kit-config.mjs';
 import { toMssqlConfig } from './lib/connection-string.mjs';
 
+function setting(object, key) {
+  if (!object || typeof object !== 'object') return;
+  const folded = key.toLowerCase();
+  const matches = Object.keys(object).filter(name => name.toLowerCase() === folded);
+  if (matches.length > 1) throw new Error('Ambiguous database setting: ' + key);
+  return matches.length ? object[matches[0]] : undefined;
+}
+
 function resolveConnectionString(settings, root, env = process.env) {
   if (settings?.enabled !== true) throw new Error('Database helper is disabled');
-  if (settings.connectionEnv && env[settings.connectionEnv]) return env[settings.connectionEnv];
+  if (settings.connectionEnv && Object.hasOwn(env, settings.connectionEnv) && env[settings.connectionEnv]) {
+    return env[settings.connectionEnv];
+  }
   let connection;
+  const key = settings.connectionName ?? 'DefaultConnection';
   for (const file of settings.appsettings ?? []) {
     const absolute = path.resolve(root, file);
     let data;
@@ -17,9 +28,8 @@ function resolveConnectionString(settings, root, env = process.env) {
       if (error.code === 'ENOENT') continue;
       throw error;
     }
-    const strings = data.ConnectionStrings;
-    const key = settings.connectionName ?? 'DefaultConnection';
-    if (strings && Object.hasOwn(strings, key)) connection = strings[key];
+    const value = setting(setting(data, 'ConnectionStrings'), key);
+    if (value !== undefined) connection = value;
   }
   if (typeof connection !== 'string' || !connection.trim()) {
     throw new Error('Configured database connection string is missing');
@@ -30,29 +40,37 @@ function resolveConnectionString(settings, root, env = process.env) {
 function createDb(settings, { root = process.cwd() } = {}) {
   const absoluteRoot = path.resolve(root);
   const projectRequire = createRequire(path.join(absoluteRoot, 'package.json'));
+  let sql;
 
   async function openPool() {
     const config = toMssqlConfig(resolveConnectionString(settings, absoluteRoot), settings);
-    let driverPath;
-    try {
-      driverPath = projectRequire.resolve('mssql');
-    } catch (error) {
-      if (error.code !== 'MODULE_NOT_FOUND') throw error;
-      throw new Error('Install mssql in the project to use the database helper', { cause: error });
+    if (!sql) {
+      let driverPath;
+      try {
+        driverPath = projectRequire.resolve('mssql');
+      } catch (error) {
+        if (error.code !== 'MODULE_NOT_FOUND') throw error;
+        throw new Error('Install mssql in the project to use the database helper', { cause: error });
+      }
+      const driver = await import(pathToFileURL(driverPath).href);
+      sql = driver.default ?? driver;
     }
-    const driver = await import(pathToFileURL(driverPath).href);
-    const sql = driver.default ?? driver;
     return { sql, pool: new sql.ConnectionPool(config) };
   }
 
   async function withPool(action) {
     const { pool } = await openPool();
+    let result;
     try {
       await pool.connect();
-      return await action(pool);
-    } finally {
-      await pool.close();
+      result = await action(pool);
+    } catch (error) {
+      try { await pool.close(); }
+      catch (cleanupError) { throw new AggregateError([error, cleanupError], 'Database operation and cleanup failed'); }
+      throw error;
     }
+    await pool.close();
+    return result;
   }
 
   function commands(useRequest) {

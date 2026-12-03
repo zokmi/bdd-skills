@@ -360,6 +360,7 @@ test('ADO.NET parsing supports quoting, delimiters, aliases, instance, port and 
   assert.equal(conf.port, 65535);
   assert.equal(conf.connectionTimeout, 8000);
   assert.equal(conf.requestTimeout, 50);
+  assert.equal(toMssqlConfig('Server=old;Data Source=middle;Server=final' + base).server, 'final');
   for (const bad of ['host,0', 'host,65536', 'host,1.5', 'host\\a,10', ',100']) {
     assert.throws(() => toMssqlConfig('Server=' + bad + base), /host|port/);
   }
@@ -388,6 +389,11 @@ test('DB config honors environment priority, ordered overlays, disabled and miss
     appsettings: ['base.json', 'missing.json', 'overlay.json'] };
   assert.equal(resolveConnectionString(settings, root, {}), 'overlay');
   assert.equal(resolveConnectionString(settings, root, { TEST_DB: 'env' }), 'env');
+  assert.equal(resolveConnectionString(settings, root, Object.create({ TEST_DB: 'inherited' })), 'overlay');
+  fs.writeFileSync(path.join(root, 'overlay.json'), '{"connectionstrings":{"TEST":"case overlay"}}');
+  assert.equal(resolveConnectionString(settings, root, {}), 'case overlay');
+  fs.writeFileSync(path.join(root, 'overlay.json'), '{"ConnectionStrings":{"Test":"one","TEST":"two"}}');
+  assert.throws(() => resolveConnectionString(settings, root, {}), /Ambiguous database setting/);
   assert.throws(() => resolveConnectionString({ ...settings, enabled: false }, root), /disabled/);
   assert.throws(() => resolveConnectionString({ ...settings, connectionName: 'Missing' }, root, {}), /missing/);
   fs.writeFileSync(path.join(root, 'overlay.json'), '{invalid');
@@ -430,7 +436,7 @@ test('DB shares one pool in a scope, waits for pending queries, and reconnects a
     const { events } = state;
     export class ConnectionPool {
       async connect() { events.push('connect'); if (state.offline) throw Error('offline'); }
-      async close() { events.push('close'); }
+      async close() { events.push('close'); if (state.closeError) throw Error('close failed'); }
       request() {
         return {
           input(name, value) { events.push([name, value]); },
@@ -456,9 +462,13 @@ test('DB shares one pool in a scope, waits for pending queries, and reconnects a
   assert.deepEqual(sql.events.splice(0), ['connect', 'SELECT 4', 'close']);
   sql.offline = true;
   await assert.rejects(db.withSession(() => assert.fail('connected while offline')), /offline/);
+  sql.closeError = true;
+  await assert.rejects(db.withSession(() => assert.fail('connected while offline')), error =>
+    error instanceof AggregateError && error.errors.map(e => e.message).join(',') === 'offline,close failed');
+  sql.closeError = false;
   sql.offline = false;
   assert.deepEqual(await db.withSession(session => session.query('SELECT 5')), ['SELECT 5']);
-  assert.deepEqual(sql.events, ['connect', 'close', 'connect', 'SELECT 5', 'close']);
+  assert.deepEqual(sql.events, ['connect', 'close', 'connect', 'close', 'connect', 'SELECT 5', 'close']);
 });
 
 test('DB lazily loads project driver, binds values and closes after all lock outcomes', async (t) => {
