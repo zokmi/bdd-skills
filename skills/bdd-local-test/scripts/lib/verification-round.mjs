@@ -149,7 +149,14 @@ export function readVerificationRound(args) {
       const entries = round[key];
       if (entries) result[key] = Object.fromEntries([...paths].filter(name => Object.hasOwn(entries, name)).map(name => [name, entries[name]]));
     }
-    if (round.dirtyPaths) result.dirtyPaths = round.dirtyPaths.filter(name => paths.has(name));
+    if (round.dirtyPaths) result.dirtyPaths = round.dirtyPaths.filter(name => {
+      if (paths.has(name)) return true;
+      // Existing records render a rename as "source -> destination". Keep it for either endpoint.
+      for (let cut = name.indexOf(' -> '); cut >= 0; cut = name.indexOf(' -> ', cut + 4)) {
+        if (paths.has(name.slice(0, cut)) || paths.has(name.slice(cut + 4))) return true;
+      }
+      return false;
+    });
   }
   console.log(JSON.stringify(result));
   return 0;

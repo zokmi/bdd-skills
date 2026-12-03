@@ -42,7 +42,7 @@ test('verification-round reads the selected receipt index and projects original 
     recordedAt: '2026-01-02T03:04:05Z', repo: { name: 'orders', url: '' }, branch: 'main', note: 'reviewed',
     result: { passed: 0, failed: 1, blocked: 0, notRun: 0 }, revision: { head, dirtySha256: null },
     fileModes: { '舊檔名.txt': null, 'tool.sh': '100755' }, files: { '舊檔名.txt': null, 'tool.sh': head, config: head },
-    dirtyPaths: ['config', '舊檔名.txt'], scenarios: [
+    dirtyPaths: ['config', '舊檔名.txt', '舊檔名.txt -> file -> moved', 'old -> tool.sh'], scenarios: [
       { path: '訂單.feature', ids: ['ORD-01'], blob: head, role: 'changed' },
       { path: 'other.feature', ids: ['OTHER-01'], role: 'regression' },
       { path: '訂單.feature', ids: ['ORD-02'], role: 'regression' },
@@ -126,7 +126,8 @@ test('verification-round reads the selected receipt index and projects original 
   const selected = (...opts) => readVerificationRound(args('0', head, '--part', 'files', ...opts));
   selected('--path', '舊檔名.txt', '--path', 'tool.sh', '--path', 'tool.sh');
   assert.deepEqual(printed, { roundIndex: 0, head, files: { '舊檔名.txt': null, 'tool.sh': head },
-    fileModes: round.fileModes, dirtyPaths: ['舊檔名.txt'], base: round.base, baseRef: round.baseRef, fileScope: 'base' });
+    fileModes: round.fileModes, dirtyPaths: ['舊檔名.txt', '舊檔名.txt -> file -> moved', 'old -> tool.sh'],
+    base: round.base, baseRef: round.baseRef, fileScope: 'base' });
   readVerificationRound(args('1', head, '--part', 'files', '--path', 'constructor'));
   assert.deepEqual(printed, { roundIndex: 1, head, files: { constructor: head } });
   assert.throws(() => selected('--path', 'tool.sh', '--path', 'constructor'), /未記錄/);
@@ -324,6 +325,29 @@ test('a tracked report removed from the index after the first status cannot ente
   const retry = captureWorktreeSnapshot(repo, status.head, file);
   assert.equal(resolved.mock.calls.filter(({ arguments: [name] }) => name === repo).length, 1);
   assert.equal(git('ls-tree', '-r', '--name-only', retry.tree, '--', report), '');
+});
+
+test('snapshot checks a sequence of sibling file parents once per independent status sample', t => {
+  const { repo, output, git, base } = fixture(t);
+  const dir = path.join(repo, 'edits');
+  fs.mkdirSync(dir);
+  for (let i = 0; i < 12; i++) fs.writeFileSync(path.join(dir, String(i)), String(i));
+  const canonical = t.mock.method(fs.realpathSync, 'native');
+  const snapshot = captureWorktreeSnapshot(repo, base, path.join(output, 'verification.json'));
+  assert.equal(canonical.mock.calls.filter(({ arguments: [file] }) => file === dir).length, 2);
+  assert.equal(git('ls-tree', '-r', '--name-only', snapshot.tree, '--', 'edits').split('\n').length, 12);
+});
+
+test('historical path discovery rejects invalid UTF-8 without losing a valid leading BOM in a name', t => {
+  const { repo, git, base } = fixture(t);
+  const blob = git('rev-parse', 'HEAD:readme');
+  function revision(name) {
+    const tree = execFileSync('git', ['-C', repo, 'mktree', '-z'], { encoding: 'utf8',
+      input: Buffer.concat([Buffer.from('100644 blob ' + blob + '\t'), name, Buffer.from('\0')]) }).trim();
+    return git('commit-tree', tree, '-p', base, '-m', 'fixture tree');
+  }
+  assert.throws(() => changedPaths(repo, base, revision(Buffer.from([0xff, 0x61]))), /encoding|UTF-8/i);
+  assert.ok(changedPaths(repo, base, revision(Buffer.from('\ufeffcase'))).includes('\ufeffcase'));
 });
 
 test('approved clean previous snapshots sample status once and still reject a stale approval', t => {

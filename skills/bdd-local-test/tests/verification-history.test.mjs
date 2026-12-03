@@ -135,7 +135,28 @@ test('a recreated deleted test path stays dirty when Git hides untracked files',
   git('config', 'status.showUntrackedFiles', 'no');
   fs.writeFileSync(path.join(repo, 'readme'), 'local replacement');
   assert.deepEqual((await verify(1, '--check')).dirtyPaths, ['readme']);
+  fs.mkdirSync(path.join(repo, '.git', 'info'), { recursive: true });
+  fs.appendFileSync(path.join(repo, '.git', 'info', 'exclude'), '\n/readme\n');
+  assert.equal(git('status', '--porcelain'), '');
+  assert.deepEqual((await verify(1, '--check')).dirtyPaths, ['readme']);
   assert.deepEqual((await verify(0, '--record', '--base', base)).dirtyPaths, ['readme']);
+});
+
+test('verification cannot certify tested paths hidden by index flags', async t => {
+  const { git, repo, output, base } = fixture(t);
+  const verify = localVerification(t, repo, output);
+  fs.writeFileSync(path.join(repo, 'readme'), 'tested');
+  git('commit', '-qam', 'test change');
+  await verify(0, '--record', '--base', base);
+  for (const flag of ['assume-unchanged', 'skip-worktree']) {
+    git('update-index', '--' + flag, 'readme');
+    fs.writeFileSync(path.join(repo, 'readme'), 'not tested');
+    assert.equal(git('status', '--porcelain'), '');
+    assert.ok((await verify(1, '--check', '--brief')).reasons.some(reason => reason.includes('readme') && reason.includes(flag)));
+    fs.writeFileSync(path.join(repo, 'readme'), 'tested');
+    git('update-index', '--no-' + flag, 'readme');
+  }
+  assert.equal((await verify(0, '--check')).verdict, 'current');
 });
 
 test('mode-only changes invalidate both new and historical verification rounds', async t => {

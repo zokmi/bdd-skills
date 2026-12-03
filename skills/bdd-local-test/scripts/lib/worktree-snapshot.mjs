@@ -27,6 +27,7 @@ function isOutput(name, records) {
 function productStatus(repo, head, records, status = readStatus(repo)) {
   if (status.head !== head) throw changed();
   const files = new Map(), removed = new Set(), additions = [], trackedOutputs = [], addedOutputs = [];
+  let previousParent;
   for (const row of status.entries) {
     const tracked = /^1 \S+ (\S+) (\d+) (\d+) (\d+) [\da-f]+ ([\da-f]+) ([\s\S]+)$/.exec(row);
     if (!tracked && !row.startsWith('? ')) throw new Error('請先解決工作樹的合併衝突再保存快照');
@@ -45,7 +46,11 @@ function productStatus(repo, head, records, status = readStatus(repo)) {
     }
     const file = path.join(repo, name);
     const parent = path.dirname(file);
-    if (path.relative(parent, fs.realpathSync.native(parent))) throw changed();
+    // Git usually groups siblings. Check the directory again in the independent post-staging sample.
+    if (parent !== previousParent) {
+      if (path.relative(parent, fs.realpathSync.native(parent))) throw changed();
+      previousParent = parent;
+    }
     const stat = fs.lstatSync(file, { bigint: true });
     if (!stat.isFile() && !stat.isSymbolicLink() && !(stat.isDirectory() && submodule)) {
       throw new Error('無法保存工作樹中的特殊檔案：' + name);

@@ -200,9 +200,13 @@ async function record(file, opts) {
   });
   const { blobs, modes } = tree;
   const scenarios = scenarioRecords(root, selections, tree, historicalHead);
+  // Current HEAD snapshots check all index flags before publication.
+  const hiddenPaths = head === currentHead ? undefined : new Set();
+  const dirty = dirtyPaths(root, allPaths, hiddenPaths);
+  if (hiddenPaths?.size) throw new Error('受測路徑含有 assume-unchanged 或 skip-worktree：' + [...hiddenPaths].join('、'));
   const round = {
     recordedAt: recordedAt(new Date()), repo: repoIdentity(root), branch,
-    head, base, baseRef: opts.base || '', dirtyPaths: dirtyPaths(root, allPaths), commits: await commitInfo(root, changes.shas, subjects, emptyCommits),
+    head, base, baseRef: opts.base || '', dirtyPaths: dirty, commits: await commitInfo(root, changes.shas, subjects, emptyCommits),
     fileScope: refs.length ? 'commits-first-parent' : 'base',
     fileModes: modes,
     files: Object.fromEntries(paths.map(p => [p, blobs[p]])), scenarios, result, note: opts.note || '',
@@ -292,7 +296,9 @@ async function check(last, depth, brief) {
   const changedFiles = files.filter(p => recordedFiles[p] !== blobs[p] || (blobs[p] !== null && modeChanged(p)));
   const changedScenarios = new Set();
   for (const s of scenarios) if (!s.blob || s.blob !== blobs[s.path] || modeChanged(s.path)) changedScenarios.add(s.path);
-  const dirty = dirtyPaths(root, paths);
+  const hiddenPaths = new Set();
+  const dirty = dirtyPaths(root, paths, hiddenPaths);
+  if (hiddenPaths.size) reasons.push('Git 狀態無法確認受測路徑（assume-unchanged 或 skip-worktree）：' + [...hiddenPaths].join('、'));
   const changedScenarioPaths = [...changedScenarios];
   if (changedScenarioPaths.length) reasons.push(changedScenarioPaths.length + ' 個情境檔與受測時不同或受測時未提交：' + changedScenarioPaths.join('、'));
   if (changedFiles.length) reasons.push(changedFiles.length + ' 個受測檔案的內容或檔案模式與受測時不同');

@@ -281,11 +281,17 @@ export function treeEntriesAt(root, head, paths, { includeSizes = false } = {}) 
   return includeSizes ? { blobs, modes, sizes } : { blobs, modes };
 }
 
-export function dirtyPaths(root, paths) {
+export function dirtyPaths(root, paths, hiddenPaths) {
   const dirty = new Set();
   for (const batch of pathspecBatches(paths)) {
+    if (hiddenPaths) {
+      const tags = git(root, ['ls-files', '-v', '-z', '--', ...batch]);
+      for (const row of tags.split('\0')) {
+        if (/^[a-zS] /.test(row)) hiddenPaths.add(row.slice(2));
+      }
+    }
     const output = git(root, ['-c', 'core.fsmonitor=false', 'status', '--porcelain=v1', '-z',
-      '--untracked-files=all', '--ignore-submodules=none', '--', ...batch]);
+      '--untracked-files=all', '--ignored=traditional', '--ignore-submodules=none', '--', ...batch]);
     for (let start = 0, end; start < output.length; start = end + 1) {
       end = output.indexOf('\0', start);
       const dest = output.slice(start + 3, end);
