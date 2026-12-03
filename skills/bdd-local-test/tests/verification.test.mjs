@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { changedPaths, readStatus } from '../scripts/lib/git-changes.mjs';
+import { declaredScenarioIds, parseFeature, readDeclaredScenarioIds } from '../scripts/lib/module-index.mjs';
 import { qualityPlan } from '../scripts/lib/quality-plan.mjs';
 import { commitInfo, mapCommits, probeCheckoutMetadata } from '../scripts/lib/verification-git.mjs';
 import { briefCheck, readVerificationRound, verificationCommand } from '../scripts/lib/verification.mjs';
@@ -16,6 +17,18 @@ import { captureWorktreeSnapshot } from '../scripts/lib/worktree-snapshot.mjs';
 import { cli, fixture } from './verification-fixture.mjs';
 
 const runAsync = promisify(execFile);
+
+test('verification reads just declared scenario IDs in the same source order as full review', () => {
+  const lines = ['@OR-99', 'Feature: orders', '@#1 @OR-02 @API', '# comment', 'Scénario: avant',
+    '@OR-01 @OR-02', '', 'Scenario:', '"""json', '@OR-12', 'Example: hidden', '"""',
+    '@OR-04', 'Given a step', '@OR-03', '情境大綱：下一個', '@OR-09', 'Exemple:', '@OR-11'];
+  for (const newline of ['\n', '\r', '\r\n']) {
+    const bytes = Buffer.from('\uFEFF' + lines.join(newline));
+    const expected = [...declaredScenarioIds(parseFeature(bytes, 'orders.feature'))];
+    assert.deepEqual(expected, ['OR-02', 'OR-01', 'OR-03']);
+    assert.deepEqual([...readDeclaredScenarioIds(bytes)], expected);
+  }
+});
 
 test('verification-round reads the selected receipt index and projects original fields', t => {
   const output = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-round-'));

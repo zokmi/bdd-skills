@@ -66,10 +66,13 @@ function worktreeTree(repo, head, dir, checkout, willConfirmCleanRevision) {
   // status intentionally hides these paths. A clean tree shortcut could otherwise
   // certify stale contents (including paths missing from a sparse checkout).
   const exclusions = new Set();
-  for (const row of splitPaths(git(repo, ['ls-files', '-v', '-z']))) {
-    const name = row.slice(2);
+  const inventory = git(repo, ['ls-files', '-v', '-z']);
+  for (let start = 0, end; start < inventory.length; start = end + 1) {
+    end = inventory.indexOf('\0', start);
+    if (end < 0) end = inventory.length;
+    const name = inventory.slice(start + 2, end);
     if (isOutput(name, records)) exclusions.add(name);
-    else if (/^[a-zS] /.test(row)) throw new Error('工作樹含有 assume-unchanged 或 skip-worktree 路徑，無法完整保存受測內容：' + name);
+    else if (/[a-zS]/.test(inventory[start]) && inventory[start + 1] === ' ') throw new Error('工作樹含有 assume-unchanged 或 skip-worktree 路徑，無法完整保存受測內容：' + name);
   }
   // Untracked report artifacts do not contribute to the tree. For product edits,
   // sample status and filesystem metadata together immediately before staging.

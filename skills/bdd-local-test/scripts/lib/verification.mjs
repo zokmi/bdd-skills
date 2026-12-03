@@ -7,7 +7,7 @@ import { captureApprovedRevision } from './approved-revision.mjs';
 import { hasEngineeringCoverage, validateEngineeringChecks } from './engineering-checks.mjs';
 import { readGitBlobs } from './git-blobs.mjs';
 import { commit, repoRoot } from './git-changes.mjs';
-import { checkScenarioIds, declaredScenarioIds, parseFeature, readFeature } from './module-index.mjs';
+import { checkScenarioIds, readDeclaredScenarioIds } from './module-index.mjs';
 import { readContract } from './parallel-contracts.mjs';
 import { checkoutMetadata, git, repoIdentity, treeEntriesAt, dirtyPaths, selectedCommitPaths, testedChanges, commitInfo, mapCommits, reachableCommits } from './verification-git.mjs';
 import { captureWorktreeSnapshot, pinWorktreeSnapshot } from './worktree-snapshot.mjs';
@@ -70,11 +70,11 @@ function historicalScenarioIds(root, selections, { blobs, sizes }) {
   const entries = new Map();
   for (const { path: file } of selections) {
     const oid = blobs[file];
-    if (sizes[file] !== null) entries.set(oid, { oid, size: sizes[file], file });
+    if (sizes[file] !== null && !entries.has(oid)) entries.set(oid, { oid, size: sizes[file] });
   }
   const ids = new Map();
   for (const { oid, bytes } of readGitBlobs(root, entries.values())) {
-    ids.set(oid, declaredScenarioIds(parseFeature(bytes, entries.get(oid).file)));
+    ids.set(oid, readDeclaredScenarioIds(bytes));
   }
   return ids;
 }
@@ -88,14 +88,14 @@ function workingScenarioIds(root, rel, cache) {
   const file = path.join(root, rel);
   const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
   if (!stat?.isFile()) throw new Error('找不到情境檔：' + rel);
-  if (!cache.has(rel)) return declaredScenarioIds(readFeature(file, root));
+  if (!cache.has(rel)) return readDeclaredScenarioIds(fs.readFileSync(file));
   const cached = cache.get(rel);
   if (cached && sameFeatureVersion(cached.stat, stat)) return cached.ids;
 
   const fd = fs.openSync(file, 'r');
   try {
     const before = fs.fstatSync(fd, { bigint: true });
-    const ids = declaredScenarioIds(parseFeature(fs.readFileSync(fd), rel));
+    const ids = readDeclaredScenarioIds(fs.readFileSync(fd));
     // Bind the cached IDs to the file actually read, including a symlink's target.
     const stable = sameFeatureVersion(before, fs.fstatSync(fd, { bigint: true }));
     cache.set(rel, stable ? { stat: before, ids } : null);
@@ -123,7 +123,7 @@ function scenarioRecords(root, selections, tree, historicalHead) {
       // Non-blobs, missing files and legacy path spellings retain Git's revision:path semantics.
       available = historical.get(blob) ?? legacyPaths.get(rel);
       if (!available) {
-        available = declaredScenarioIds(parseFeature(git(root, ['cat-file', 'blob', historicalHead + ':' + rel]), rel));
+        available = readDeclaredScenarioIds(git(root, ['cat-file', 'blob', historicalHead + ':' + rel]));
         legacyPaths.set(rel, available);
       }
     } else {
@@ -247,7 +247,7 @@ function checkedScope(root, last, sameRepo, reasons) {
   }
 }
 
-async function check(last, depth) {
+async function check(last, depth, brief) {
   if (!last?.repo || typeof last.repo.url !== 'string' || !Array.isArray(last.commits) ||
       !last.files || typeof last.files !== 'object' || Array.isArray(last.files) ||
       !/^(?:[a-f\d]{40}|[a-f\d]{64})$/i.test(last.head)) throw new Error('verification.json 缺少有效的版本紀錄');
@@ -259,12 +259,14 @@ async function check(last, depth) {
   const sameRepo = sameUrl && (repo.url || last.repo.name === repo.name);
   if (!sameRepo) reasons.push('repo 不同：紀錄於 ' + last.repo.name + '（' + last.repo.url + '），目前為 ' + repo.name + '（' + repo.url + '）');
   const reachable = reachableCommits(root, head, last.commits, last.head);
-  const mapping = await mapCommits(root, head, last, depth, reachable);
+  // A successful brief check returns a count. Build rows only if a rerun later needs them.
+  const countOnly = brief && last.commits.every(entry => reachable.has(entry.sha));
+  let mapping = countOnly ? null : await mapCommits(root, head, last, depth, reachable);
   const descended = reachable.has(last.head);
   if (!descended) reasons.push('目前 HEAD 並非由受測版本前進');
   let cherryCount = 0;
   const sameSubject = [], missing = [];
-  for (const { status, subject } of mapping) {
+  for (const { status, subject } of mapping ?? []) {
     if (status === 'patch') cherryCount++;
     else if (status === 'subject') sameSubject.push(subject);
     else if (status === 'missing') missing.push(subject);
@@ -279,8 +281,14 @@ async function check(last, depth) {
   const { blobs, modes } = treeEntriesAt(root, head, paths);
   // Older rounds stored only object IDs. Recover the modes from their immutable tested tree.
   let recordedModes = fileModes;
-  if (!recordedModes && (descended || git(root, ['cat-file', '-e', last.head + '^{commit}'], [0, 1, 128]) !== null)) {
-    recordedModes = head === last.head ? modes : treeEntriesAt(root, last.head, paths).modes;
+  if (!recordedModes && head === last.head) recordedModes = modes;
+  if (!recordedModes) {
+    // A missing or different object already requires a rerun regardless of its mode.
+    const comparable = files.filter(p => blobs[p] != null && recordedFiles[p] === blobs[p]);
+    for (const scenario of scenarios) if (scenario.blob && scenario.blob === blobs[scenario.path]) comparable.push(scenario.path);
+    if (comparable.length && (descended || git(root, ['cat-file', '-e', last.head + '^{commit}'], [0, 1, 128]) !== null)) {
+      recordedModes = treeEntriesAt(root, last.head, comparable).modes;
+    }
   }
   const modeChanged = p => recordedModes && recordedModes[p] !== modes[p];
   const changedFiles = files.filter(p => recordedFiles[p] !== blobs[p] || (blobs[p] !== null && modeChanged(p)));
@@ -291,12 +299,15 @@ async function check(last, depth) {
   if (dirty.length) reasons.push(dirty.length + ' 個受測檔案有未提交異動');
   if (last.dirtyPaths?.length) reasons.push('記錄時有未提交異動：' + last.dirtyPaths.join('、'));
   else if (last.revision?.dirtySha256) reasons.push('實測快照包含未提交內容，無法從 commit 確認相同的受測版本');
-  return {
-    verdict: reasons.length ? 'rerun' : head === last.head ? 'current' : 'still-valid', reasons,
+  const summary = {
+    verdict: reasons.length ? 'rerun' : head === last.head ? 'current' : 'still-valid',
     recorded: { repo: last.repo, branch: last.branch, head: last.head, recordedAt: last.recordedAt, result: last.result },
     current: { repo, branch, head },
-    commits: mapping, changedFiles, changedScenarios, dirtyPaths: dirty,
   };
+  if (countOnly && !reasons.length) return { ...summary, sameCommitCount: last.commits.length };
+  mapping ??= await mapCommits(root, head, last, depth, reachable);
+  return { verdict: summary.verdict, reasons, recorded: summary.recorded, current: summary.current,
+    commits: mapping, changedFiles, changedScenarios, dirtyPaths: dirty };
 }
 
 export function briefCheck(result, briefRerun, file, roundIndex, compactRound) {
@@ -359,8 +370,9 @@ export async function verificationCommand(args) {
   }
   const depth = intOption(v['search-depth'] ?? '3000', 'search-depth');
   const round = doc.rounds.at(-1);
-  const result = await check(round, depth);
-  const output = v.brief || v['brief-rerun'] || v['compact-rerun']
+  const brief = v.brief || v['brief-rerun'] || v['compact-rerun'];
+  const result = await check(round, depth, brief);
+  const output = brief && result.commits
     ? briefCheck(result, v['brief-rerun'], file, doc.rounds.length - 1, v['compact-rerun'] ? round : undefined)
     : result;
   console.log(JSON.stringify(output));

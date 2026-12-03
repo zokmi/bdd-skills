@@ -93,7 +93,7 @@ test('empty-range records do not validate diverged histories, including reposito
 });
 
 test('mode-only changes invalidate both new and historical verification rounds', t => {
-  const { repo, git, base, output, run } = fixture(t);
+  const { repo, git, base, output, run, args } = fixture(t);
   git('config', 'core.filemode', 'false');
   fs.writeFileSync(path.join(repo, 'run.sh'), 'exit 0\n');
   git('add', '--chmod=+x', '--', 'run.sh');
@@ -114,6 +114,16 @@ test('mode-only changes invalidate both new and historical verification rounds',
   git('restore', '--source', nonExecutable, '--staged', '--worktree', '--', 'run.sh');
   git('commit', '-qm', 'add script on a divergent branch');
   assert.deepEqual(run(1, '--check').changedFiles, ['run.sh']);
+  fs.writeFileSync(path.join(repo, 'run.sh'), 'exit 1\n');
+  git('commit', '-qam', 'change script contents');
+  const trace = path.join(output, 'changed-blob.ndjson');
+  const result = spawnSync(process.execPath, args('--check'), { cwd: repo, encoding: 'utf8',
+    env: { ...process.env, GIT_TRACE2_EVENT: trace } });
+  assert.equal(result.status, 1, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout).changedFiles, ['run.sh']);
+  const trees = fs.readFileSync(trace, 'utf8').trim().split('\n').map(JSON.parse)
+    .filter(event => event.event === 'start' && event.argv.includes('ls-tree'));
+  assert.equal(trees.length, 1);
 });
 
 test('checks reachable commits in a batch and preserves order and duplicate explicit selections', t => {
@@ -363,44 +373,8 @@ test('records touched paths and ordered subjects in one Git query across explici
   }
 });
 
-test('explicit merge selections track rename endpoints and recheck incomplete historical rounds', t => {
-  const { repo, git, output, base, run } = fixture(t);
-  checkoutGraph(repo, base, [
-    ['topic', ['base'], { readme: null, renamed: 'base\n' }],
-    ['main-change', ['base'], { 'main-only': 'unselected' }],
-    ['merged', ['main-change', 'topic'], { readme: null, renamed: 'base\n' }],
-  ]);
-  const [merge, renamed] = git('rev-parse', 'HEAD', 'HEAD:renamed').split(/\r?\n/);
-  const round = run(0, '--record', '--commits', merge);
-  assert.deepEqual(round.files, { readme: null, renamed });
-  assert.equal(run(0, '--check').verdict, 'current');
-  fs.appendFileSync(path.join(repo, 'renamed'), 'changed');
-  assert.deepEqual(run(1, '--check').dirtyPaths, ['renamed']);
-  git('commit', '-qam', 'change merged file');
-  assert.deepEqual(run(1, '--check').changedFiles, ['renamed']);
-  const recordFile = path.join(output, 'verification.json');
-  for (const scope of [{ fileScope: 'commits' }, { fileScope: undefined }, { fileScope: undefined, base }]) {
-    const oldRound = { ...round, ...scope, files: {}, fileModes: {} };
-    const historical = JSON.stringify({ rounds: [oldRound] });
-    fs.writeFileSync(recordFile, historical);
-    const checked = run(1, '--check');
-    assert.deepEqual(checked.changedFiles, ['renamed']);
-    assert.match(checked.reasons.join(' '), /未涵蓋.*readme.*renamed/);
-    assert.equal(fs.readFileSync(recordFile, 'utf8'), historical);
-  }
-  git('switch', '--detach', merge);
-  const same = run(1, '--check');
-  assert.deepEqual(same.changedFiles, []);
-  assert.match(same.reasons.join(' '), /未涵蓋/);
-  fs.writeFileSync(path.join(repo, '.git', 'shallow'), merge + '\n');
-  run(2, '--record', '--commits', merge);
-  assert.match(run(1, '--check').reasons.join(' '), /無法重建/);
-});
-
-test('base rounds cover merge resolutions, rename endpoints and transient paths at the tested HEAD', async t => {
-  const { repo, git, base, run, output } = fixture(t);
-  // Keep the first record and final rerun on the CLI. Check the intermediate repository states in this process.
-  async function verify(code, ...options) {
+function localVerification(t, repo, output) {
+  return async (code, ...options) => {
     const cwd = process.cwd();
     const log = t.mock.method(console, 'log', () => {});
     try {
@@ -412,7 +386,48 @@ test('base rounds cover merge resolutions, rename endpoints and transient paths 
       process.chdir(cwd);
       log.mock.restore();
     }
+  };
+}
+
+test('explicit merge selections track rename endpoints and recheck incomplete historical rounds', async t => {
+  const { repo, git, output, base, run } = fixture(t);
+  const verify = localVerification(t, repo, output);
+  checkoutGraph(repo, base, [
+    ['topic', ['base'], { readme: null, renamed: 'base\n' }],
+    ['main-change', ['base'], { 'main-only': 'unselected' }],
+    ['merged', ['main-change', 'topic'], { readme: null, renamed: 'base\n' }],
+  ]);
+  const [merge, renamed] = git('rev-parse', 'HEAD', 'HEAD:renamed').split(/\r?\n/);
+  const round = run(0, '--record', '--commits', merge);
+  assert.deepEqual(round.files, { readme: null, renamed });
+  assert.equal((await verify(0, '--check')).verdict, 'current');
+  fs.appendFileSync(path.join(repo, 'renamed'), 'changed');
+  assert.deepEqual((await verify(1, '--check')).dirtyPaths, ['renamed']);
+  git('commit', '-qam', 'change merged file');
+  assert.deepEqual((await verify(1, '--check')).changedFiles, ['renamed']);
+  const recordFile = path.join(output, 'verification.json');
+  for (const scope of [{ fileScope: 'commits' }, { fileScope: undefined }, { fileScope: undefined, base }]) {
+    const oldRound = { ...round, ...scope, files: {}, fileModes: {} };
+    const historical = JSON.stringify({ rounds: [oldRound] });
+    fs.writeFileSync(recordFile, historical);
+    const checked = await verify(1, '--check');
+    assert.deepEqual(checked.changedFiles, ['renamed']);
+    assert.match(checked.reasons.join(' '), /未涵蓋.*readme.*renamed/);
+    assert.equal(fs.readFileSync(recordFile, 'utf8'), historical);
   }
+  git('switch', '--detach', merge);
+  const same = await verify(1, '--check');
+  assert.deepEqual(same.changedFiles, []);
+  assert.match(same.reasons.join(' '), /未涵蓋/);
+  fs.writeFileSync(path.join(repo, '.git', 'shallow'), merge + '\n');
+  run(2, '--record', '--commits', merge);
+  assert.match(run(1, '--check').reasons.join(' '), /無法重建/);
+});
+
+test('base rounds cover merge resolutions, rename endpoints and transient paths at the tested HEAD', async t => {
+  const { repo, git, base, run, output } = fixture(t);
+  // Keep the first record and final rerun on the CLI. Check the intermediate repository states in this process.
+  const verify = localVerification(t, repo, output);
   const write = (name, value) => fs.writeFileSync(path.join(repo, name), value);
   checkoutGraph(repo, base, [
     ['side', ['base'], { 'component.js': 'component' }],

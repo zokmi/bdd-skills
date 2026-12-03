@@ -88,6 +88,16 @@ export function hasMatchingScenarioTags({ tags, ids, methods }) {
 }
 
 export function parseFeature(bytes, feature, hashFeatures = false) {
+  return scanFeature(bytes, feature, hashFeatures);
+}
+
+// Verification only needs IDs attached to declared headings, in source order.
+// Use the same fence, comment and localization rules without retaining scenario rows.
+export function readDeclaredScenarioIds(bytes) {
+  return scanFeature(bytes, undefined, false, new Set());
+}
+
+function scanFeature(bytes, feature, hashFeatures, declared) {
   const scenarios = [];
   const unindexedScenarios = [];
   let tags = [];
@@ -118,10 +128,12 @@ export function parseFeature(bytes, feature, hashFeatures = false) {
       lastTagLine = lineNumber;
       continue;
     }
-    if (!tags.length && !line.includes(':') && !line.includes('：')) continue;
+    if (!tags.length && (declared || (!line.includes(':') && !line.includes('：')))) continue;
     const indexedTitle = line.match(/^(?:場景大綱|場景|劇本大綱|劇本|Scenario Outline|Scenario Template|Scenario|Example)\s*[:：]\s*(.*)$/i);
     const title = indexedTitle ?? line.match(/^(?:Démonstration|Scénario|Plan du scénario|Exemple|情境(?:大綱)?|场景(?:大纲)?|剧本(?:大纲)?)\s*[:：]\s*(\S.*)$/iu);
-    if (title) {
+    if (declared) {
+      if (title) for (const tag of tags) if (scenarioIdTag.test(tag)) declared.add(tag.slice(1));
+    } else if (title) {
       const ids = [], methods = [];
       for (const tag of tags) {
         if (isMethodTag(tag)) methods.push(tag.slice(1));
@@ -136,6 +148,7 @@ export function parseFeature(bytes, feature, hashFeatures = false) {
     }
     tags = [];
   } while (next);
+  if (declared) return declared;
   const result = { feature, scenarios };
   const trailingIds = scenarioIds(tags);
   if (trailingIds.length) unindexedScenarios.push({ line: lastTagLine, ids: trailingIds, unattached: true });
