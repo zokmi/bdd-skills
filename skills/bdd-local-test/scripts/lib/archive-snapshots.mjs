@@ -10,27 +10,22 @@ const bufferedBlobLimit = 64 * 1024;
 const bufferedBatchLimit = 1024 * 1024;
 
 // Verify every path at the recorded revision before requesting any blob contents.
-function checkedBlobs(paths, commit, snapshots, output) {
-  const lines = output.split('\n');
-  if (lines.pop() !== '' || lines.length !== paths.length) {
-    throw new Error(`無法核對受測 commit ${commit} 的情境版本`);
-  }
-  const records = new Map();
-  for (const [index, name] of paths.entries()) records.set(name, lines[index]);
+function checkedBlobs(paths, commit, output) {
   const blobs = new Map();
-  for (const { scenarioPath, blob } of snapshots) {
-    const record = records.get(scenarioPath);
-    // A repeated scenario must still match the OID verified for this exact path.
-    if (typeof record === 'object' && record.blob === blob) continue;
-    const match = /^([0-9a-f]{40}|[0-9a-f]{64}) blob (\d+)$/.exec(record);
+  let offset = 0;
+  for (const [scenarioPath, blob] of paths) {
+    const end = output.indexOf('\n', offset);
+    if (end < 0) throw new Error(`無法核對受測 commit ${commit} 的情境版本`);
+    const match = /^([0-9a-f]{40}|[0-9a-f]{64}) blob (\d+)$/.exec(output.slice(offset, end));
     if (!match || match[1] !== blob) {
       throw new Error(`情境檔在受測 commit ${commit} 的版本與紀錄不符：${scenarioPath}`);
     }
     const size = Number(match[2]);
     if (!Number.isSafeInteger(size) || size > byteLimit) throw new Error('封存超出還原位元組上限：' + byteLimit);
     blobs.set(blob, size);
-    records.set(scenarioPath, { blob });
+    offset = end + 1;
   }
+  if (offset !== output.length) throw new Error(`無法核對受測 commit ${commit} 的情境版本`);
   return blobs;
 }
 
@@ -112,7 +107,14 @@ async function stageBatch(stdout, blobs, staging, privateStaging) {
           yield bytes;
         }
       }
-      await writeFile(file, payload(), { flag: 'wx' });
+      if (pending.length >= size) {
+        const bytes = pending.subarray(0, size);
+        pending = pending.subarray(size);
+        hash.update(bytes);
+        await writeFile(file, bytes, { flag: 'wx' });
+      } else {
+        await writeFile(file, payload(), { flag: 'wx' });
+      }
       source = { path: file, mtime: (await stat(file)).mtime };
     }
     await expect('\n');
@@ -158,14 +160,20 @@ async function withCatFile(repo, args, exchange) {
 export async function stageSnapshots(repo, commit, snapshots, staging, { privateStaging = false } = {}) {
   // The path components have already been validated. Keep revisions on one protocol line too.
   if (/[\r\n\0]/.test(commit)) throw new Error('受測 commit 含無效字元');
-  const paths = [...new Set(snapshots.map(s => s.scenarioPath))];
-  if (!paths.length) return new Map();
-  const specs = paths.map(name => commit + ':' + name);
+  const paths = new Map();
+  for (const { scenarioPath, blob } of snapshots) {
+    if (paths.has(scenarioPath) && paths.get(scenarioPath) !== blob) {
+      throw new Error(`情境檔在受測 commit ${commit} 的版本與紀錄不符：${scenarioPath}`);
+    }
+    paths.set(scenarioPath, blob);
+  }
+  if (!paths.size) return new Map();
+  const specs = Array.from(paths.keys(), name => commit + ':' + name);
   const maxBytes = specs.reduce((size, spec) => size + Buffer.byteLength(spec) + 101, 0);
   const staged = await withCatFile(repo, ['--batch-command', '--buffer'], async (stdout, transfer) => {
     const input = specs.map(spec => 'info ' + spec).join('\n') + '\nflush\n';
-    const output = await transfer(readInfo(stdout, paths.length, maxBytes), input, false);
-    const blobs = checkedBlobs(paths, commit, snapshots, output);
+    const output = await transfer(readInfo(stdout, paths.size, maxBytes), input, false);
+    const blobs = checkedBlobs(paths, commit, output);
     const requests = [...blobs.keys()].map(oid => 'contents ' + oid).join('\n') + '\nflush\n';
     return transfer(stageBatch(stdout, blobs, staging, privateStaging), requests);
   });
@@ -177,7 +185,7 @@ export async function stageSnapshots(repo, commit, snapshots, staging, { private
   });
   if (checked.error) throw checked.error;
   if (checked.status !== 0) throw new Error(`無法核對受測 commit ${commit} 的情境版本`);
-  const blobs = checkedBlobs(paths, commit, snapshots, checked.stdout);
+  const blobs = checkedBlobs(paths, commit, checked.stdout);
   return withCatFile(repo, ['--batch'], (stdout, transfer) =>
     transfer(stageBatch(stdout, blobs, staging, privateStaging), [...blobs.keys()].join('\n') + '\n'));
 }

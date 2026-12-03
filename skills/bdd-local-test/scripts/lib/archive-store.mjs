@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { appendIndexEvents, previousArchives, withIndexLock } from './archive-index.mjs';
-import { git, hashBytes, hashStream } from './archive-pack.mjs';
+import { git, hashStream } from './archive-pack.mjs';
 import { byteLimit, entryLimit, manifestLimit, safePathComponent, sequentialReadOptions } from './archive-limits.mjs';
 import { loadBddOutputConfig } from './bdd-output-config.mjs';
 
@@ -130,14 +130,14 @@ async function publish(temporary, location, created) {
 }
 
 export async function writeVerifiedArchive(temporary, plan, manifest) {
-  const { openZip, writeZip } = await import('./zip-io.mjs');
-  const prefix = manifest.topic + '/';
-  const data = Buffer.from(JSON.stringify(manifest, null, 2));
   const restored = Object.values(plan.files);
   if (restored.length > entryLimit || plan.stored.length + 1 > entryLimit) throw new Error('封存超出還原項目數上限：' + entryLimit);
   if (restored.reduce((sum, entry) => sum + entry.size, 0) > byteLimit) throw new Error('封存超出還原位元組上限：' + byteLimit);
+  const prefix = manifest.topic + '/';
+  const data = Buffer.from(JSON.stringify(manifest, null, 2));
   if (data.length > manifestLimit) throw new Error('封存 manifest 超出 8 MiB 上限');
-  const metadata = { name: prefix + 'bdd-manifest.json', data, size: data.length, sha256: hashBytes(data) };
+  const { openZip, writeZip } = await import('./zip-io.mjs');
+  const metadata = { name: prefix + 'bdd-manifest.json', data, size: data.length };
   const records = [...plan.stored.map(entry => ({ ...entry, name: prefix + entry.name,
     compress: !/\.(png|jpe?g|webp|gif|zip|gz|7z|br|bz2|xz|zst|woff2|mp4|webm|pdf)$/i.test(entry.name) })), metadata];
   const expected = new Map(records.map(record => [record.name, record]));
@@ -148,9 +148,18 @@ export async function writeVerifiedArchive(temporary, plan, manifest) {
     try {
       for (const entry of zip.entries) {
         const record = expected.get(entry.name);
-        if (!record || entry.isDirectory || record.size !== entry.size || await hashStream(await entry.open()) !== record.sha256) {
+        if (!record || entry.isDirectory || record.size !== entry.size) {
           throw new Error(`封存內容不符：${entry.name}`);
         }
+        const input = await entry.open();
+        if (record === metadata) {
+          let offset = 0;
+          for await (const chunk of input) {
+            if (!data.subarray(offset, offset + chunk.length).equals(chunk)) throw new Error(`封存內容不符：${entry.name}`);
+            offset += chunk.length;
+          }
+          if (offset !== data.length) throw new Error(`封存內容不符：${entry.name}`);
+        } else if (await hashStream(input) !== record.sha256) throw new Error(`封存內容不符：${entry.name}`);
         expected.delete(entry.name);
       }
       if (expected.size) throw new Error(`封存缺少檔案：${expected.keys().next().value}`);

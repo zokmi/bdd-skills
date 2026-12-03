@@ -6,9 +6,11 @@ import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { buffer } from 'node:stream/consumers';
+import { Readable } from 'node:stream';
 import { brotliCompressSync } from 'node:zlib';
 import { openZip, writeZip } from '../scripts/lib/zip-io.mjs';
-import { openReader } from '../scripts/lib/zip-runtime.mjs';
+import { openReader, ZipWriter } from '../scripts/lib/zip-runtime.mjs';
+import { byteLimit, entryLimit } from '../scripts/lib/archive-limits.mjs';
 import { deduplicate, fileEntry, hashBytes } from '../scripts/lib/archive-pack.mjs';
 import { writeVerifiedArchive } from '../scripts/lib/archive-store.mjs';
 
@@ -90,6 +92,26 @@ test('only output verification skips decoding entry modification times', async t
     assert.equal(decode.mock.callCount(), 2);
     assert.deepEqual(reader.entries.find(entry => entry.name === 'sample/report.txt').mtime, mtime);
   } finally { await reader.close(); }
+});
+
+test('archive limits precede serialization and the ZIP must contain the exact manifest bytes', async t => {
+  const { zip } = await fixture(t);
+  const invalid = { toJSON() { assert.fail('serialized an oversized plan'); } };
+  await assert.rejects(writeVerifiedArchive(zip, { files: {}, stored: Array(entryLimit) }, invalid), /項目數上限/);
+  await assert.rejects(writeVerifiedArchive(zip, { files: { report: { size: byteLimit + 1 } }, stored: [] }, invalid), /位元組上限/);
+  const manifest = { topic: 'report', note: 'x'.repeat(128 * 1024) };
+  const add = ZipWriter.prototype.addReadStreamLazy;
+  t.mock.method(ZipWriter.prototype, 'addReadStreamLazy', function(name, options, getInput) {
+    return add.call(this, name, options, cb => getInput((error, stream) => {
+      if (error) return cb(error);
+      buffer(stream).then(bytes => {
+        bytes[bytes.length - 2] ^= 1;
+        cb(null, Readable.from([bytes]));
+      }, cb);
+    }));
+  });
+  await assert.rejects(writeVerifiedArchive(zip, { files: {}, stored: [] }, manifest), /封存內容不符.*bdd-manifest/);
+  await assert.rejects(fs.stat(zip), { code: 'ENOENT' });
 });
 
 test('detects a corrupted payload even when the ZIP still declares its original size', async t => {

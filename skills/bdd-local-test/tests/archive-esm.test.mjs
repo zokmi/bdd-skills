@@ -574,6 +574,13 @@ test('archive snapshots checked versioned features once and supports historical 
   const saved = await f.command();
   const r = await expandArchive({ archive: saved.archive, to: path.join(f.base, 'snapshots') });
   assert.deepEqual(await readdir(path.join(r.folder, 'features/reports')), ['01.feature']);
+  assert.equal(r.manifest.files['features/reports/01.feature'].role, 'regression');
+  const spawn = t.mock.method(childProcess, 'spawn');
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(addSnapshots([], f.repo, f.head, [scenario, { ...scenario, blob: '0'.repeat(40) }], f.base), /版本與紀錄不符/);
+    assert.equal(spawn.mock.callCount(), 0);
+  } finally { spawn.mock.restore(); syncBuiltinESMExports(); }
   await save([]);
   await assert.rejects(archive(), /情境/);
   await writeFile(path.join(f.dir, 'scenario.feature'), 'Feature: historical');
@@ -632,7 +639,12 @@ test('archive batches Git lookups and restores exact bytes and roles for paths s
   assert.equal(await readFile(occupied, 'utf8'), 'existing file');
   const occupiedSmall = path.join(staging, 'snapshot-' + scenarios[2].blob);
   await writeFile(occupiedSmall, 'existing small file');
-  await assert.rejects(addSnapshots([], f.repo, head, [scenarios[2]], staging), { code: 'EEXIST' });
+  const stageWrite = t.mock.method(fs.promises, 'writeFile');
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(addSnapshots([], f.repo, head, [scenarios[2]], staging), { code: 'EEXIST' });
+    assert.ok(Buffer.isBuffer(stageWrite.mock.calls[0].arguments[1]), 'a complete frame is written as bytes');
+  } finally { stageWrite.mock.restore(); syncBuiltinESMExports(); }
   assert.equal(await readFile(occupiedSmall, 'utf8'), 'existing small file');
   for (const revision of ['absent-revision', head + '\n' + head, head + '\r' + head, head + '\0' + head]) {
     await assert.rejects(addSnapshots([], f.repo, revision, scenarios, staging), /受測 commit/);

@@ -59,21 +59,21 @@ export function git(repo, args) {
 export async function addSnapshots(entries, repo, commit, scenarios, staging, options) {
   if (!scenarios.length) return;
   const existing = new Map(entries.map(entry => [entry.name.toLowerCase(), entry]));
-  const names = new Set(existing.keys());
   const snapshots = scenarios.map(scenario => {
     const { blob, role } = scenario;
     if (!blob) throw new Error(`情境檔受測時尚未提交：${scenario.path}`);
     const scenarioPath = scenario.path.replaceAll('\\', '/');
     scenarioPath.split('/').forEach(safePathComponent);
     const name = 'features/' + scenarioPath.replace(/^\.bdd\/modules\//, '');
-    names.add(name.toLowerCase());
-    if (names.size > entryLimit) throw new Error('封存超出還原項目數上限：' + entryLimit);
-    return { name, scenarioPath, blob, extra: { scenarioPath: scenario.path, blob, role: role ?? null } };
+    const key = name.toLowerCase();
+    if (!existing.has(key)) existing.set(key, null);
+    if (existing.size > entryLimit) throw new Error('封存超出還原項目數上限：' + entryLimit);
+    return { name, key, scenarioPath, blob, extra: { scenarioPath: scenario.path, blob, role: role ?? null } };
   });
   const staged = await stageSnapshots(repo, commit, snapshots, staging, options);
-  for (const { name, blob, extra } of snapshots) {
+  for (const { name, key, blob, extra } of snapshots) {
     const snapshot = { ...staged.get(blob), name, extra };
-    const prior = existing.get(name.toLowerCase());
+    const prior = existing.get(key);
     if (prior) {
       if (prior.sha256 !== snapshot.sha256 || prior.name !== name) {
         throw new Error(`輸出資料夾已有 ${name}，但內容與受測 commit 的情境不同`);
@@ -81,7 +81,7 @@ export async function addSnapshots(entries, repo, commit, scenarios, staging, op
       prior.extra = snapshot.extra;
     } else {
       entries.push(snapshot);
-      existing.set(name.toLowerCase(), snapshot);
+      existing.set(key, snapshot);
     }
   }
 }
