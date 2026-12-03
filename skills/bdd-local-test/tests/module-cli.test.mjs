@@ -50,6 +50,28 @@ test('batched Git reads preserve empty, repeated and individually large blobs', 
     assert.ok(blob.bytes.equals(inputs[index++]));
   }
   assert.equal(index, inputs.length);
+  // The shared payload crosses the 8 MiB logical limit when counted repeatedly.
+  const shared = Buffer.alloc(1024 * 1024, 37);
+  const repeated = { oid: execFileSync('git', ['-C', repo, 'hash-object', '-w', '--stdin'],
+    { input: shared, encoding: 'utf8' }).trim(), size: shared.length };
+  const trace = path.join(repo, 'repeat-trace.jsonl');
+  const previousTrace = process.env.GIT_TRACE2_EVENT;
+  try {
+    process.env.GIT_TRACE2_EVENT = trace;
+    let count = 0;
+    for (const { bytes } of readGitBlobs(repo, Array(12).fill(repeated))) {
+      assert.ok(bytes.equals(shared));
+      bytes[0] = 0;
+      count++;
+    }
+    assert.equal(count, 12);
+  } finally {
+    if (previousTrace === undefined) delete process.env.GIT_TRACE2_EVENT;
+    else process.env.GIT_TRACE2_EVENT = previousTrace;
+  }
+  const commands = fs.readFileSync(trace, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line));
+  assert.equal(commands.filter(e => e.event === 'start' && e.argv.includes('cat-file')).length, 1);
+
   const small = Buffer.from('shared feature');
   const oid = execFileSync('git', ['-C', repo, 'hash-object', '-w', '--stdin'], { input: small, encoding: 'utf8' }).trim();
   const entry = { oid, size: small.length };

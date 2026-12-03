@@ -249,17 +249,23 @@ test('parallel summary checks masking hashes and verification rounds, deduplicat
     secondRound.repo.name = path.basename(multiline);
     assert.equal(summarizePair('linked-newline', 0).counts.passed, 2);
   }
+  const checkRound = name => {
+    const summary = summarize([assignment], path.join(temp, name));
+    assert.equal(summary.eligibleForReview, false, name);
+    assert.equal(summary.counts['not-run'], 1, name);
+    return summary.issues.join('\n');
+  };
   const verificationPath = path.join(group, 'verification.json');
   json(verificationPath, { rounds: { 0: round } });
-  assert.equal(run('invalid-rounds', 1).counts['not-run'], 1);
+  assert.match(checkRound('invalid-rounds'), /Invalid verification roundIndex/);
   round.scenarios[0].blob = null;
   json(verificationPath, { rounds: [round] });
-  assert.equal(run('uncommitted-scenario', 1).counts['not-run'], 1);
+  checkRound('uncommitted-scenario');
   delete round.scenarios[0].blob;
   if (process.platform !== 'win32') {
     round.scenarios[0].path = scenario.feature.toUpperCase();
     json(verificationPath, { rounds: [round] });
-    assert.equal(run('case-mismatch', 1).counts['not-run'], 1);
+    checkRound('case-mismatch');
     round.scenarios[0].path = scenario.feature;
   }
   json(verificationPath, { rounds: [round] });
@@ -679,6 +685,11 @@ test('editable paths retain PowerShell string wildcard and literal rules', () =>
   checkModifiedPaths(['src/a/b.js', 'file3.txt', 'f*.js'], ['src/*.js', 'file[0-9].txt', 'f\x60*.js']);
   assert.throws(() => checkModifiedPaths(['filex.txt'], ['file[0-9].txt']), /Unauthorized/);
   assert.throws(() => checkModifiedPaths(['src/../outside'], ['*']), /Unsafe/);
+  const grants = Array.from({ length: 64 }, (_, i) => 'src/item-' + i);
+  grants.push('src/*.js', 'case[1].txt');
+  checkModifiedPaths(['src/item-62', 'src/example.js', 'case1.txt'], grants);
+  assert.throws(() => checkModifiedPaths(['src/item-62', 'case[1].txt'], grants), /Unauthorized/);
+  assert.throws(() => checkModifiedPaths(['src/item-62', '../outside'], [...grants, '../outside']), /Unsafe/);
 });
 
 test('numbered heading collisions keep their GitHub-style suffixes independent of HTML anchors', async () => {

@@ -56,11 +56,11 @@ test('status and concurrent marks retain existing ledger fields and detect later
 });
 
 test('an exemption requires a reason and applying a mask requires configured rectangles', async t => {
-  const { images, ledger, run } = fixture(t);
+  const { dir, images, ledger } = fixture(t);
   const file = path.join(images, 'chart.png');
   fs.writeFileSync(file, 'original');
-  await assert.rejects(run('--mark', '--method', 'exempt'), /--note/);
-  await assert.rejects(run('--apply'), /mask\.rects/);
+  await assert.rejects(maskCommand(['--dir', dir, '--mark', '--method', 'exempt']), /--note/);
+  await assert.rejects(maskCommand(['--dir', dir, '--apply']), /mask\.rects/);
   assert.equal(fs.existsSync(ledger), false);
   assert.equal(fs.readFileSync(file, 'utf8'), 'original');
 });

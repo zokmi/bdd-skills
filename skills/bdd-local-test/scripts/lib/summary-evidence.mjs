@@ -192,10 +192,13 @@ export function wildcard(pattern, ignoreCase = process.platform === 'win32') {
 
 export function checkModifiedPaths(paths, editable) {
   const patterns = editable.map(pattern => wildcard(pattern));
+  // Exact spellings dominate large per-file grants. Keep wildcard and platform case rules as the fallback.
+  const literals = paths.length > 1 && editable.length >= 16
+    ? new Set(editable.filter(pattern => !/[\x60*?\[]/.test(pattern))) : null;
   for (const file of paths) {
     if (path.win32.isAbsolute(file) || file.includes(':') || /(^|[\\/])\.\.([\\/]|$)/.test(file)) {
       throw new Error('Unsafe modified path: ' + file);
     }
-    if (!patterns.some(re => re.test(file))) throw new Error('Unauthorized modification: ' + file);
+    if (!literals?.has(file) && !patterns.some(re => re.test(file))) throw new Error('Unauthorized modification: ' + file);
   }
 }
