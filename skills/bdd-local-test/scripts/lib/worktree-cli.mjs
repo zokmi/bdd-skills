@@ -26,11 +26,19 @@ function launchSpec(cliPath) {
   throw new Error('Cannot find playwright-cli on PATH. Install @playwright/cli or supply --cli-path to its playwright-cli.js.');
 }
 
-export async function runPlaywrightCli(sessionName, args, { cwd = process.cwd(), cliPath } = {}) {
+function cliRunner(sessionName, cwd, cliPath) {
   if (typeof sessionName !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(sessionName)) {
     throw new Error('Expected a named Playwright CLI session using letters, numbers, hyphens or underscores');
   }
   const [command, prefix] = launchSpec(cliPath);
+  return (...args) => executePlaywright(command, prefix, sessionName, cwd, args);
+}
+
+export async function runPlaywrightCli(sessionName, args, { cwd = process.cwd(), cliPath } = {}) {
+  return cliRunner(sessionName, cwd, cliPath)(...args);
+}
+
+async function executePlaywright(command, prefix, sessionName, cwd, args) {
   let stdout;
   try {
     ({ stdout } = await execute(command, [...prefix, '-s=' + sessionName, ...args, '--json'], {
@@ -67,7 +75,7 @@ export async function openWorktreeCli(manifest, { cliPath = manifest?.cliPath } 
       args.filter(arg => arg.startsWith('--host-resolver-rules')).join('') !== resolver) {
     throw new Error('Playwright CLI config does not match the allocated localhost resolver');
   }
-  const run = (...args) => runPlaywrightCli(isolationId, args, { cwd: preflight.root, cliPath });
+  const run = cliRunner(isolationId, preflight.root, cliPath);
   let closed = false;
   async function close() {
     if (!closed) {

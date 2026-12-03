@@ -215,8 +215,9 @@ test('worktree preparation isolates sessions and uses a bindable port on collisi
   assert.deepEqual(receipt.effectivePorts, [mapping.effectivePort]);
   assert.ok(mapping.effectivePort > 0);
   await listen(receipt.ip, mapping.effectivePort);
-  const fixed = await fixture.bdd(a, 'loopback-slot', '--ports', String(port), '--keep-original-ports');
-  assert.equal(fixed.portMappings[0].effectivePort, port);
+  const fixed = await fixture.bdd(a, 'loopback-slot', '--ports', [port, port].join(','), '--keep-original-ports');
+  assert.deepEqual(fixed.portMappings, [{ originalPort: port, effectivePort: port }]);
+  assert.equal(fixed.occupied.filter(listener => listener.pid === process.pid && listener.port === port).length, 2);
   assert.equal(owner.address().port, port);
 
   const main = await prepare(repo, '4200');

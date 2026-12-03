@@ -56,6 +56,7 @@ test('one named CLI session probes before restoring state and reports command er
   await assert.rejects(openWorktreeCli({ ...manifest, cliPath: 'relative.mjs' }), /absolute/);
   await assert.rejects(openWorktreeCli({ ...manifest, cliPath: path.join(root, 'missing.mjs') }), /missing or empty/);
   await assert.rejects(openWorktreeCli({ ...manifest, preflight: { ...manifest.preflight, ip: '127.0.0.5' } }), /resolver/);
+  const stat = t.mock.method(fs, 'statSync');
   const session = await openWorktreeCli(manifest);
   try {
     assert.equal(session.probe.matched.ip, ip);
@@ -63,6 +64,8 @@ test('one named CLI session probes before restoring state and reports command er
     await assert.rejects(session.run('click', 'e1'), /missing ref/);
     assert.deepEqual(await session.run('snapshot'), { result: 'done' });
   } finally { await session.close(); }
+  assert.equal(stat.mock.calls.filter(call => call.arguments[0] === cliPath).length, 1);
+  stat.mock.restore();
   assert.equal(session.closed(), true);
   const logPath = path.join(root, 'calls.jsonl');
   const calls = () => fs.readFileSync(logPath, 'utf8').trim().split('\n').map(line => JSON.parse(line));

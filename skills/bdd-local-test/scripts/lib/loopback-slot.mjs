@@ -51,7 +51,7 @@ function readRegistry(file) {
   if (data?.version !== 1 || !Array.isArray(data.leases)) throw new Error('無效的跨 repo slot 登記，停止分配');
   const live = [];
   const owners = new Set();
-  const slots = new Set();
+  const slotOwners = new Map();
   for (const lease of data.leases) {
     if (!lease || !validSlot(lease.slot) || typeof lease.gitDir !== 'string' || !path.isAbsolute(lease.gitDir)) {
       throw new Error('無效的跨 repo slot 登記，停止分配');
@@ -60,21 +60,28 @@ function readRegistry(file) {
     if (current === null) continue;
     if (current !== lease.slot) throw new Error('既有 slot 與跨 repo 登記不一致，未重新分配');
     const owner = dirKey(lease.gitDir);
-    if (slots.has(lease.slot) || owners.has(owner)) throw new Error('跨 repo slot 登記重複，停止分配');
+    if (slotOwners.has(lease.slot) || owners.has(owner)) throw new Error('跨 repo slot 登記重複，停止分配');
     owners.add(owner);
-    slots.add(lease.slot);
+    slotOwners.set(lease.slot, owner);
     live.push(lease);
   }
-  return { data, live };
+  return { data, live, owners, slotOwners };
 }
 
-function registeredSiblings(commonDir, gitDir, slotAt) {
+function registeredSiblings(commonDir, own, slotAt) {
   const trees = path.join(commonDir, 'worktrees');
   let entries = [];
   try { entries = fs.readdirSync(trees, { withFileTypes: true }); }
   catch (err) { if (err.code !== 'ENOENT') throw err; }
-  const dirs = [commonDir, ...entries.filter(e => e.isDirectory()).map(e => path.join(trees, e.name))];
-  return dirs.filter(dir => dirKey(dir) !== dirKey(gitDir)).map(slotAt).filter(n => n !== null);
+  const slots = new Set();
+  function include(dir) {
+    if (dirKey(dir) === own) return;
+    const slot = slotAt(dir);
+    if (slot !== null) slots.add(slot);
+  }
+  include(commonDir);
+  for (const entry of entries) if (entry.isDirectory()) include(path.join(trees, entry.name));
+  return slots;
 }
 
 async function reserve(info, registry, listeners) {
@@ -82,29 +89,28 @@ async function reserve(info, registry, listeners) {
   const directory = path.dirname(registry);
   fs.mkdirSync(directory, { recursive: true });
   return withAllocationLocks(directory, commonDir, async publish => {
-    const { data, live } = readRegistry(registry);
+    const { data, live, owners, slotOwners } = readRegistry(registry);
     // Both allocation locks are held. Only reuse validated live markers at
     // their exact directory spelling; legacy or missing leases need a fresh read.
     const registered = new Map(live.map(lease => [lease.gitDir, lease.slot]));
     const slotAt = dir => registered.get(dir) ?? readSlot(dir);
-    const siblings = registeredSiblings(commonDir, gitDir, slotAt);
     const own = dirKey(gitDir);
+    const siblings = registeredSiblings(commonDir, own, slotAt);
     const existing = slotAt(gitDir);
     let slot = existing;
     if (slot === null) {
-      const used = new Set([...live.map(lease => lease.slot), ...siblings]);
       const addresses = new Set((await listeners()).map(l => l.address));
       for (let n = 2; n <= 254; n++) {
-        if (!used.has(n) && !addresses.has('127.0.0.' + n)) { slot = n; break; }
+        if (!slotOwners.has(n) && !siblings.has(n) && !addresses.has('127.0.0.' + n)) { slot = n; break; }
       }
       if (slot === null) throw new Error('127.0.0.2 ~ 127.0.0.254 都已被分配，請清理不用的 worktree');
     }
-    if (siblings.includes(slot)) throw new Error('worktree slot ' + slot + ' 重複，停止測試並確認既有服務歸屬');
-    if (live.some(lease => lease.slot === slot && dirKey(lease.gitDir) !== own)) {
+    if (siblings.has(slot)) throw new Error('worktree slot ' + slot + ' 重複，停止測試並確認既有服務歸屬');
+    if (slotOwners.has(slot) && slotOwners.get(slot) !== own) {
       throw new Error('跨 repo slot ' + slot + ' 已由其他工作區預約，停止並確認既有服務歸屬');
     }
     const count = data.leases.length;
-    const alreadyReserved = live.some(lease => dirKey(lease.gitDir) === own);
+    const alreadyReserved = owners.has(own);
     if (!alreadyReserved) live.push({ gitDir, slot });
     const registryJson = !alreadyReserved || live.length !== count
       ? JSON.stringify({ ...data, leases: live }, null, 2) : null;
@@ -127,22 +133,22 @@ async function bind(host, port) {
 
 const close = server => new Promise(resolve => server.close(resolve));
 
-async function mapPorts(ip, ports, occupied, allowFallback) {
-  const requested = new Set(ports);
+async function mapPorts(ip, requested, occupied, allowFallback) {
+  if (!allowFallback) return Array.from(requested, port => ({ originalPort: port, effectivePort: port }));
   const busy = new Set(occupied.map(l => l.port));
   const held = [];
   const mappings = [];
   try {
     for (const originalPort of requested) {
       let effectivePort = originalPort;
-      if (allowFallback && !busy.has(originalPort)) {
+      if (!busy.has(originalPort)) {
         try { held.push(await bind(ip, originalPort)); }
         catch (err) {
           if (!['EACCES', 'EADDRINUSE'].includes(err.code)) throw err;
           busy.add(originalPort);
         }
       }
-      if (allowFallback && busy.has(originalPort)) {
+      if (busy.has(originalPort)) {
         effectivePort = null;
         for (let attempt = 0; attempt < 10; attempt++) {
           const server = await bind(ip, 0);
@@ -177,14 +183,22 @@ export async function allocateSlot({ ports = [], isolate = false, keepOriginalPo
   }
   const ip = '127.0.0.' + slot;
   const occupied = [];
-  if (portList.length) {
-    const matches = (await listeners()).filter(l => [ip, '0.0.0.0', '::'].includes(l.address) && portList.includes(l.port));
-    const names = matches.length ? await processNames([...new Set(matches.map(l => l.pid))]) : new Map();
+  const requested = new Set(portList);
+  if (requested.size) {
+    const byPort = new Map();
+    const pids = new Set();
+    for (const listener of await listeners()) {
+      if (!requested.has(listener.port) || (listener.address !== ip && listener.address !== '0.0.0.0' && listener.address !== '::')) continue;
+      if (!byPort.has(listener.port)) byPort.set(listener.port, []);
+      byPort.get(listener.port).push(listener);
+      pids.add(listener.pid);
+    }
+    const names = pids.size ? await processNames([...pids]) : new Map();
     for (const port of portList) {
-      for (const l of matches.filter(l => l.port === port)) occupied.push({ ...l, process: names.get(l.pid) ?? null });
+      for (const l of byPort.get(port) ?? []) occupied.push({ ...l, process: names.get(l.pid) ?? null });
     }
   }
-  const portMappings = await mapPorts(ip, portList, occupied, isolated && !keepOriginalPorts);
+  const portMappings = await mapPorts(ip, requested, occupied, isolated && !keepOriginalPorts);
   const chromiumArg = isolated ? '--host-resolver-rules=MAP localhost ' + ip : '';
   const profile = path.join(os.tmpdir(), 'bdd-chrome-slot' + slot);
   return {
