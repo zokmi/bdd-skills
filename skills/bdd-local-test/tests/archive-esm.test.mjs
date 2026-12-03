@@ -35,8 +35,21 @@ test('reads a present archive config without a separate existence query', async 
   await writeFile(local, '\uFEFF{"location":"local"}');
   assert.deepEqual(loadBddOutputConfig(output, checkout), { file: local, config: { location: 'local' } });
   assert.equal(exists.mock.callCount(), 0);
-  await writeFile(local, 'bad JSON');
+  await writeFile(local, 'private-fixture-string');
+  assert.throws(() => loadBddOutputConfig(output, checkout),
+    error => error instanceof SyntaxError && error.message.includes(local) && !error.message.includes('private-fixture-string'));
+  await writeFile(local, Buffer.from([123, 34, 255, 34, 58, 48, 125]));
   assert.throws(() => loadBddOutputConfig(output, checkout), SyntaxError);
+  await writeFile(local, '[]');
+  assert.throws(() => loadBddOutputConfig(output, checkout), /configuration object/);
+  const read = t.mock.method(fs, 'readFileSync', () => { throw Object.assign(Error('denied'), { code: 'EACCES' }); });
+  exists.mock.mockImplementation(() => false);
+  assert.throws(() => loadBddOutputConfig(output, checkout), { code: 'EACCES' });
+  assert.equal(read.mock.callCount(), 1);
+  read.mock.mockImplementation(() => { throw Object.assign(Error('missing'), { code: 'ENOENT' }); });
+  read.mock.resetCalls();
+  assert.deepEqual(loadBddOutputConfig(path.join(checkout, '.bdd', 'topic'), checkout), { file: null, config: {} });
+  assert.equal(read.mock.callCount(), 1);
 });
 
 test('archive location resolves live worktrees directly and rejects dangling links', async t => {

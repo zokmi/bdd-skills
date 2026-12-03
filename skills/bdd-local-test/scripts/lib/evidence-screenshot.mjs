@@ -54,7 +54,8 @@ async function captureEvidence(session, root, args) {
     throw new Error('Configure a nonempty mask.selectors array of CSS selectors before taking evidence');
   }
 
-  const staging = await fs.mkdtemp(path.join(parent, '.screenshot-'));
+  // Mask and archive scans must only see the finished evidence.
+  const staging = await fs.mkdtemp(path.join(worktree, '.bdd', '.screenshot-'));
   const image = path.join(staging, 'capture.' + type);
   try {
     const settings = { selectors: [...new Set(selectors.map(selector => selector.trim()))],

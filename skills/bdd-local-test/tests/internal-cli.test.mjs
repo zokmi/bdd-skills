@@ -9,6 +9,9 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { promisify } from 'node:util';
 import { captureEvidence } from '../scripts/lib/evidence-screenshot.mjs';
+import { sourceFiles } from '../scripts/lib/archive-pack.mjs';
+import { maskCommand } from '../scripts/lib/mask-evidence.mjs';
+import { archiveCommandJson } from './archive-command-fixture.mjs';
 import { compactGitignoreResult, ensureGitignore } from '../scripts/lib/gitignore.mjs';
 import { resolveNewOutput } from '../scripts/lib/write-new-file.mjs';
 import { copyEmptyGitDir } from './empty-git-fixture.mjs';
@@ -138,6 +141,9 @@ test('CLI evidence capture applies locator masks and saves only the requested We
           assert.equal(Array.from(options.mask, loc => loc.selector).join(','), 'css=[data-pii],css=.avatar');
           rendered.push(options.path);
           fs.writeFileSync(options.path, 'RIFF\x00\x00\x00\x00WEBP', 'latin1');
+          const topic = path.dirname(output);
+          assert.equal((await archiveCommandJson(t, maskCommand, ['--dir', topic, '--status'])).total, 0);
+          assert.deepEqual(await sourceFiles(topic), []);
         },
       };
     },
