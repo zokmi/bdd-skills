@@ -5,7 +5,7 @@ import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { parseArgs } from 'node:util';
 import { openZip } from './zip-io.mjs';
-import { hashStream } from './archive-pack.mjs';
+import { hashBytes, hashStream } from './archive-pack.mjs';
 import { entryLimit, byteLimit, manifestLimit, safePathComponent, sequentialReadOptions } from './archive-limits.mjs';
 import { decodeArchiveText } from './archive-text.mjs';
 
@@ -20,9 +20,25 @@ function zipPath(root, name) {
   return path.join(root, ...parts);
 }
 
+// Consecutive ZIP siblings share a validated directory. No unvalidated component
+// is passed to path.join, even if an entry uses a different slash spelling.
+function siblingPaths(root) {
+  let lastParent, lastDirectory;
+  return name => {
+    const slash = name.lastIndexOf('/');
+    if (slash < 0) return path.join(root, safePathComponent(name));
+    const parent = name.slice(0, slash);
+    if (parent !== lastParent) {
+      lastDirectory = zipPath(root, parent);
+      lastParent = parent;
+    }
+    return path.join(lastDirectory, safePathComponent(name.slice(slash + 1)));
+  };
+}
+
 function inspect(file, directory) {
   const parent = path.dirname(file);
-  if (parent !== file) inspect(parent, true);
+  if (parent !== file && !inspect(parent, true)) return undefined;
   return inspectEntry(file, directory);
 }
 
@@ -35,11 +51,10 @@ function inspectEntry(file, directory) {
   return stat;
 }
 
-async function readManifest(entry) {
-  if (entry.size > manifestLimit) throw new Error('封存 manifest 超出 8 MiB 上限');
+async function boundedBytes(entry, sizeError) {
   let data, size = 0;
   for await (const bytes of await entry.open()) {
-    if (size + bytes.length > entry.size) throw new Error('封存 manifest 實際大小與宣告不符');
+    if (size + bytes.length > entry.size) throw new Error(sizeError);
     if (!bytes.length) continue;
     if (!data) {
       // A complete frame can be decoded in place. For split frames retain just the bounded destination.
@@ -48,9 +63,13 @@ async function readManifest(entry) {
     if (data !== bytes) data.set(bytes, size);
     size += bytes.length;
   }
-  if (size !== entry.size) throw new Error('封存 manifest 實際大小與宣告不符');
-  data ??= Buffer.alloc(0);
-  return JSON.parse(decodeArchiveText(data));
+  if (size !== entry.size) throw new Error(sizeError);
+  return data ?? Buffer.alloc(0);
+}
+
+async function readManifest(entry) {
+  if (entry.size > manifestLimit) throw new Error('封存 manifest 超出 8 MiB 上限');
+  return JSON.parse(decodeArchiveText(await boundedBytes(entry, '封存 manifest 實際大小與宣告不符')));
 }
 
 export async function planArchiveInventory(entries, destination, {
@@ -60,6 +79,7 @@ export async function planArchiveInventory(entries, destination, {
   if (entries.length > maxEntries) throw new Error('封存超出 ZIP 項目數上限：' + maxEntries);
   const files = new Map();
   const directories = new Set();
+  const entryPath = siblingPaths(destination);
   let remaining = maxOutputBytes;
   function reserveBytes(size) {
     remaining -= size;
@@ -75,7 +95,7 @@ export async function planArchiveInventory(entries, destination, {
       const hasPrefix = /^evidence\//i.test(normalized);
       outputName = hasPrefix ? 'evidence' + name.slice('evidence'.length) : 'evidence/' + name;
     }
-    const file = zipPath(destination, outputName);
+    const file = entryPath(outputName);
     if (entry.isDirectory) {
       directories.add(pathKey(file));
       continue;
@@ -101,12 +121,17 @@ export async function planArchiveInventory(entries, destination, {
     for (const field of ['aliases', 'files']) {
       if (manifest[field] != null && !isObject(manifest[field])) throw new Error('封存 manifest 的 ' + field + ' 無效');
     }
+    const folderPrefix = folder + path.sep;
     let previousSource, previousOriginal;
     for (const name of Object.keys(manifest.aliases ?? {})) {
       const source = manifest.aliases[name];
       const file = zipPath(folder, name);
       const key = pathKey(file);
-      const original = previousOriginal && source === previousSource ? previousOriginal : files.get(pathKey(zipPath(folder, source)));
+      let original = source === previousSource ? previousOriginal : undefined;
+      if (!original) {
+        if (typeof source === 'string') original = files.get(pathKey(folderPrefix + source.replaceAll(alternateSeparator, path.sep)));
+        if (!original) zipPath(folder, source); // Keep diagnostics for invalid components and types.
+      }
       if (files.has(key) || !original?.entry || key === headerKey) {
         throw new Error('封存 manifest 的 alias 無效：' + name);
       }
@@ -117,7 +142,6 @@ export async function planArchiveInventory(entries, destination, {
       previousOriginal = original;
     }
     let lastDigest, normalizedDigest;
-    const folderPrefix = folder + path.sep;
     for (const name of Object.keys(manifest.files ?? {})) {
       const record = manifest.files[name];
       // Lookup only: every stored key has already passed zipPath, including aliases.
@@ -163,6 +187,11 @@ export async function planArchiveInventory(entries, destination, {
 }
 
 export async function stageEntry(entry, file) {
+  if (entry.size <= 64 * 1024) {
+    const bytes = await boundedBytes(entry, 'ZIP entry size mismatch: ' + entry.name);
+    await fs.promises.writeFile(file, bytes, { flag: 'wx' });
+    return hashBytes(bytes);
+  }
   const digest = createHash('sha256');
   const hashAndForward = new Transform({
     transform(bytes, encoding, done) {
@@ -174,8 +203,7 @@ export async function stageEntry(entry, file) {
   return digest.digest('hex').toUpperCase();
 }
 
-async function identicalExisting(item) {
-  const stat = inspect(item.file, false);
+async function identicalExisting(item, stat = inspect(item.file, false)) {
   if (!stat) return null;
   if (stat.size === item.size && await hashStream(fs.createReadStream(item.file, sequentialReadOptions(stat.size))) === item.hash) return stat;
   throw new Error('目的地已有同名但內容不同的檔案，不覆蓋：' + item.file);
@@ -275,7 +303,8 @@ export async function expandArchive({
     }
     for (const item of files.values()) {
       if (item.existing) {
-        if (sameFileVersion(item.existing, inspect(item.file, false)) || await identicalExisting(item)) {
+        const current = inspect(item.file, false);
+        if (sameFileVersion(item.existing, current) || (current && await identicalExisting(item, current))) {
           skippedIdentical++;
           continue;
         }

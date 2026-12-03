@@ -60,10 +60,27 @@ test('large staged ZIP payloads group small decompressor chunks into bounded dis
   assert.ok(counter.writes > 0 && counter.writes < 64, 'writes: ' + counter.writes);
 });
 
+test('small staged payloads use one exclusive file write after consuming all verified bytes', async t => {
+  const { to } = fixture(t);
+  const bytes = Buffer.from([0, 255, 7, 2]);
+  const entry = chunks => ({ size: bytes.length, name: 'sample', open: () => chunks });
+  const writer = t.mock.method(fs.promises, 'writeFile');
+  const streams = t.mock.method(fs, 'createWriteStream');
+  const expected = createHash('sha256').update(bytes).digest('hex').toUpperCase();
+  assert.equal(await stageEntry(entry([bytes.subarray(0, 2), bytes.subarray(2)]), to), expected);
+  assert.deepEqual(fs.readFileSync(to), bytes);
+  assert.equal(writer.mock.callCount(), 1);
+  assert.equal(streams.mock.callCount(), 0);
+  await assert.rejects(stageEntry(entry([bytes]), to), { code: 'EEXIST' });
+  await assert.rejects(stageEntry(entry([bytes, bytes]), to + '-bad'), /size mismatch/);
+  assert.equal(fs.existsSync(to + '-bad'), false);
+});
+
 test('inventory checks shared parent chains once and detects ancestor file conflicts', async t => {
   const { to } = fixture(t);
   const shared = path.join(to, 'topic', 'reports', 'daily');
   const entries = Array.from({ length: 20 }, (_, i) => ({ name: 'topic/reports/daily/part-' + i, size: 1 }));
+  const join = t.mock.method(path, 'join');
   const dirname = path.dirname;
   let parentWalks = 0;
   t.mock.method(path, 'dirname', file => {
@@ -72,6 +89,7 @@ test('inventory checks shared parent chains once and detects ancestor file confl
   });
   const inventory = await planArchiveInventory(entries, to);
   assert.equal(inventory.files.size, 20);
+  assert.equal(join.mock.calls.filter(({ arguments: parts }) => parts[0] === to && parts.includes('reports')).length, 1);
   assert.equal(parentWalks, 1);
   parentWalks = 0;
   await planArchiveInventory(entries.map(item => ({ ...item, name: item.name + '/child' })), to);
@@ -167,9 +185,11 @@ test('identical restores verify legacy payloads and manifest aliases without wri
         out.on('close', () => { stagedBytes += out.bytesWritten; });
         return out;
       });
+      const smallWrite = t.mock.method(fs.promises, 'writeFile');
       const copy = t.mock.method(fs, 'copyFileSync');
       const again = await expandArchive(opts);
       assert.equal(again.skippedIdentical, count);
+      assert.equal(smallWrite.mock.callCount(), 0);
       assert.deepEqual(again.hashes, first.hashes);
       assert.equal(stagedBytes, 0);
       assert.equal(copy.mock.callCount(), 0);
@@ -318,7 +338,7 @@ test('a destination edited after verification keeps the edit and rolls back earl
   assert.deepEqual(fs.readFileSync(existing), edit);
 });
 
-test('consecutive aliases reuse an exact source and still reject an alias as a source', async t => {
+test('aliases look up already validated source paths and still reject unsafe paths and alias chains', async t => {
   const to = path.resolve('destination'), folder = path.join(to, 'topic');
   const aliases = Object.fromEntries(Array.from({ length: 48 }, (_, i) => ['alias-' + i, 'nested/data']));
   function inventory() {
@@ -333,7 +353,9 @@ test('consecutive aliases reuse an exact source and still reject an alias as a s
     return join(...parts);
   });
   assert.equal((await inventory()).files.size, 49);
-  assert.equal(sourceLookups, 1);
+  assert.equal(sourceLookups, 0);
+  aliases.invalid = 'nested/../nested/data';
+  await assert.rejects(inventory(), /不安全/);
   aliases.invalid = 'alias-0';
   await assert.rejects(inventory(), /alias 無效/);
 });
@@ -370,7 +392,8 @@ test('manifest file records look up validated names without rebuilding their dir
   entries.push({ name: 'topic/bdd-manifest.json', size: bytes.length, open: () => [bytes] });
   const join = t.mock.method(path, 'join');
   assert.equal((await planArchiveInventory(entries, to)).verifiedFiles, 40);
-  assert.equal(join.mock.calls.filter(({ arguments: [root] }) => root === folder).length, 0);
+  assert.deepEqual(join.mock.calls.filter(({ arguments: [root] }) => root === folder)
+    .map(({ arguments: [, leaf] }) => leaf), ['bdd-manifest.json']);
 });
 
 test('preparing a missing shared payload probes only its first missing destination', async t => {
@@ -390,7 +413,7 @@ test('preparing a missing shared payload probes only its first missing destinati
   });
   t.mock.method(fs, 'mkdtempSync', (...args) => { staging = true; return stage(...args); });
   const result = await expandArchive(opts);
-  assert.deepEqual(probes, ['source']);
+  assert.deepEqual(probes, [], 'the missing topic directory also proves the source is absent');
   assert.equal(result.restoredAliases, 16);
   for (const name of names) assert.equal(result.hashes[path.join(folder, name)], hash);
 });

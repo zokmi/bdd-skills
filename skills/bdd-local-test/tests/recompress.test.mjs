@@ -139,6 +139,7 @@ test('a retry without source images verifies all payloads without writing them t
   const f = await fixture(t, entries);
   const index = await readFile(f.index);
   const write = fs.createWriteStream;
+  const smallWrite = t.mock.method(fs.promises, 'writeFile');
   let writes = 0, bytes = 0;
   t.mock.method(fs, 'createWriteStream', (file, ...args) => {
     const out = write(file, ...args);
@@ -155,6 +156,7 @@ test('a retry without source images verifies all payloads without writing them t
     changed: false, bytes: f.original.length, savedBytes: 0, sha256: sha(f.original),
   });
   assert.deepEqual({ writes, bytes }, { writes: 0, bytes: 0 });
+  assert.ok(!smallWrite.mock.calls.some(({ arguments: [file] }) => /^payload-\d+$/.test(path.basename(file))));
   await assert.rejects(f.run({ BDD_WEBP_ENCODER: 'none' }), /Pillow/);
   assert.deepEqual(await readFile(f.index), index);
   assert.deepEqual(await readFile(f.archive), f.original);
