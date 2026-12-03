@@ -67,16 +67,19 @@ function checkedArtifact(root, relativeName, reference) {
   const file = path.resolve(root, relativeName);
   const relative = path.relative(root, file);
   if (!withinRoot(relative) || file === root) throw new Error('Artifact escapes outputDir: ' + reference);
-  const parts = ['', ...relative.split(path.sep)];
-  let current = root;
-  for (const [index, part] of parts.entries()) {
-    current = path.join(current, part);
+  const parts = relative.split(path.sep);
+  const absoluteRoot = path.isAbsolute(root);
+  let current = path.normalize(root);
+  for (let index = 0; ; index++) {
     const stat = fs.lstatSync(current, { throwIfNoEntry: false });
     if (!stat) throw new MissingArtifact(reference, current);
     if (stat.isSymbolicLink()) throw new Error('Linked artifact not accepted: ' + reference);
-    if (index === parts.length - 1 && !stat.isFile()) throw new Error('Missing artifact: ' + reference);
+    if (index === parts.length) {
+      if (!stat.isFile()) throw new Error('Missing artifact: ' + reference);
+      return file;
+    }
+    current = absoluteRoot && index + 1 === parts.length ? file : path.join(current, parts[index]);
   }
-  return file;
 }
 
 // Older converted archives retained the original image name in the result.

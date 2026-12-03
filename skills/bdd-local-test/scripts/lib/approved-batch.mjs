@@ -7,10 +7,13 @@ import { validateEngineeringChecks } from './engineering-checks.mjs';
 const commitId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const sha256 = /^[0-9a-f]{64}$/;
 // The numeric prefix ends at the first space, so every possible ID stays distinct.
-function scenarioKey(features, feature, id) {
-  let index = features.get(feature);
-  if (index === undefined) features.set(feature, index = features.size);
-  return index + ' ' + id;
+function featurePrefix(features, feature) {
+  let prefix = features.get(feature);
+  if (prefix === undefined) {
+    prefix = features.size + ' ';
+    features.set(feature, prefix);
+  }
+  return prefix;
 }
 
 function readSelection(reference, runId) {
@@ -44,11 +47,12 @@ function compareSelected(selected, { features, ids: approvedIds }, file) {
     if (typeof feature !== 'string' || !feature || !Array.isArray(scenarios) || !scenarios.length) {
       throw new Error('Expected selected scenarios in batch selection: ' + file);
     }
+    const prefix = featurePrefix(features, feature);
     for (const { ids } of scenarios) {
       if (!Array.isArray(ids) || !ids.length) throw new Error('Missing batch scenario ID in ' + feature);
       for (const id of ids) {
         if (typeof id !== 'string' || !id.trim()) throw new Error('Invalid batch scenario ID in ' + feature);
-        const key = scenarioKey(features, feature, id);
+        const key = prefix + id;
         const matched = approvedIds.get(key);
         if (matched === true) throw new Error('Duplicate batch scenario: ' + feature + '::' + id);
         if (matched === undefined) missing.push('Missing selected scenario: ' + feature + '::' + id);
@@ -71,7 +75,14 @@ export function validateBatchScope(plan, commonDir) {
     const key = candidate(group.repo, group.revision);
     if (!approved.has(key)) approved.set(key, { features: new Map(), ids: new Map(), checks: new Map() });
     const { features, ids, checks } = approved.get(key);
-    for (const s of group.scenarios) ids.set(scenarioKey(features, s.feature, s.id), s);
+    let previousFeature, prefix;
+    for (const s of group.scenarios) {
+      if (s.feature !== previousFeature) {
+        prefix = featurePrefix(features, s.feature);
+        previousFeature = s.feature;
+      }
+      ids.set(prefix + s.id, s);
+    }
     for (const check of group.engineeringChecks ?? []) checks.set(check.id, check);
   }
   let issue;

@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { briefSummary, parallelSummary, summarize } from '../scripts/lib/parallel-summary.mjs';
+import { parallelPlan } from '../scripts/lib/parallel-plan.mjs';
 import { checkModifiedPaths, checkSeparateDirectories, evidenceChecker, groupEvidenceChecker } from '../scripts/lib/summary-evidence.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
@@ -486,10 +487,10 @@ test('approved assignments account for the entire plan even when the caller omit
     })),
   };
   write(planFile, plan);
-  function command(expected, ...args) {
-    const cliResult = spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8' });
-    assert.equal(cliResult.status, expected, cliResult.stderr || cliResult.stdout);
-    return JSON.parse(cliResult.stdout);
+  function templateAssignment(file) {
+    const run = runParallelCommand(t, parallelPlan, ['--plan', planFile, '--template', file]);
+    assert.equal(run.status, 0, run.stderr || run.stdout);
+    return JSON.parse(run.stdout);
   }
   const files = plan.groups.map(group => {
     const outputDir = path.join(temp, group.groupId);
@@ -500,7 +501,7 @@ test('approved assignments account for the entire plan even when the caller omit
     delete template.scenarios;
     const templateFile = path.join(coord, 'template.json');
     write(templateFile, template);
-    const assignment = command(0, 'parallel-plan', '--plan', planFile, '--template', templateFile);
+    const assignment = templateAssignment(templateFile);
     const file = path.join(coord, 'assignment.json');
     write(file, assignment);
     const [{ feature, id, kind }] = assignment.scenarios;
@@ -515,8 +516,12 @@ test('approved assignments account for the entire plan even when the caller omit
     return file;
   });
   function summary(name, code, inputs, ...options) {
-    return command(code, 'parallel-summary', '--output-dir', path.join(temp, name),
-      ...inputs.flatMap(file => ['--assignment', file]), ...options);
+    const args = ['--output-dir', path.join(temp, name), ...inputs.flatMap(file => ['--assignment', file]), ...options];
+    const run = ['both', 'implicit'].includes(name)
+      ? spawnSync(process.execPath, [cli, 'parallel-summary', ...args], { encoding: 'utf8' })
+      : runParallelCommand(t, parallelSummary, args);
+    assert.equal(run.status, code, run.stderr || run.stdout);
+    return JSON.parse(run.stdout);
   }
   const complete = summary('both', 0, files);
   assert.equal(complete.eligibleForReview, true);
@@ -592,7 +597,7 @@ test('approved assignments account for the entire plan even when the caller omit
   write(planFile, plan);
   for (const file of files) {
     const template = path.join(path.dirname(file), 'template.json');
-    write(file, command(0, 'parallel-plan', '--plan', planFile, '--template', template));
+    write(file, templateAssignment(template));
   }
   const stale = rejectedSummary('old-results', files);
   assert.equal(stale.eligibleForReview, false);
@@ -772,6 +777,8 @@ test('Setext headings check the immediately preceding row when the underline is 
     ' ', '---', '  **Summary**  ', '===', 'recorded'];
   assert.deepEqual([...markdownAnchors(lines.join('\r\n'))], ['summary']);
   assert.deepEqual([...reportEvidence(lines.join('\n')).populated], ['summary']);
+  const fenced = ['> ~~~~', '## hidden', '> ~~~', '> ~~~~ trailing', '<a id="hidden">', '> ~~~~', '# Visible', 'Observed.'].join('\n');
+  assert.deepEqual([...markdownAnchors(fenced)], ['visible']);
   for (const separator of ['\n', '\r\n', '\r']) {
     const report = ['\uFEFFActual results', '===', 'See [data](evidence/data.csv) and `[sample](fake.log)`.'].join(separator);
     assert.deepEqual([...markdownAnchors(report)], ['actual-results']);
@@ -821,6 +828,10 @@ test('report-only evidence requires section contents and collects referenced loc
   assert.deepEqual([...populated].sort(), ['run', 'ss-1', 'response', 'scenario-2', 'observed-count', 'plain'].sort());
   assert.deepEqual([...attachments].sort(), ['evidence/測試.json', 'evidence/Result page.png', 'evidence/details.png', 'output.png', 'trace.json'].sort());
   assert.equal(attachmentScans, 0);
+  const paths = ['plain.json', './x/../plain.json#part', 'evidence//one%20item.log?raw',
+    'bad%name.csv', 'logs\\run.json', 'evidence/.../run.json'];
+  assert.deepEqual([...reportEvidence(paths.map(name => '[proof](' + name + ')').join('\n')).attachments],
+    ['plain.json', 'evidence/one item.log', 'bad%name.csv', 'logs/run.json', 'evidence/.../run.json']);
   for (const separator of ['\n', '\r', '\r\n']) {
     assert.deepEqual([...reportEvidence('\uFEFF## Proof' + separator + 'Observed.').populated], ['proof']);
   }

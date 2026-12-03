@@ -35,6 +35,8 @@ function scanReport(markdown, visitRow) {
   const nextSuffix = new Map();
   let fence, inComment = false, previous = '';
   for (let line of reportLines(markdown)) {
+    // Quoting cannot turn ordinary code into a closing fence.
+    if (!visitRow && fence && !line.includes(fence[0])) continue;
     // Plain prose can still become a Setext heading or contain a Markdown link.
     if (!fence && !inComment && line && !/^[ \t>#=~`-]/.test(line) && !line.includes('<')) {
       if (visitRow) queueRow({ line, markup: line.includes('`') ? line.replace(/(`+)(.*?)\1/g, '') : line });
@@ -122,11 +124,18 @@ function attachmentCollector() {
     }
     const local = /^(?:file:|[a-z]:[\\/])/i.test(destination);
     if (!local && /^(?:[a-z][\w+.-]*:|\/\/|#)/i.test(destination)) return;
-    let name = destination.split(/[?#]/, 1)[0];
-    try { name = decodeURIComponent(name); } catch { /* Preserve literal file names. */ }
-    name = name.replaceAll('\\', '/');
+    const suffix = destination.search(/[?#]/);
+    let name = suffix < 0 ? destination : destination.slice(0, suffix);
+    if (name.includes('%')) {
+      try { name = decodeURIComponent(name); } catch { /* Preserve literal file names. */ }
+    }
+    if (name.includes('\\')) name = name.replaceAll('\\', '/');
     const evidenceFile = /\.(?:png|jpe?g|gif|bmp|webp|svg|avif|pdf|zip|har|log|txt|csv|tsv|json|xml|xlsx?|mp4|webm)$/i.test(name);
-    if (name && (image || evidenceFile || /^(?:\.\/)*evidence\//i.test(name))) attachments.add(path.posix.normalize(name));
+    if (name && (image || evidenceFile || /^(?:\.\/)*evidence\//i.test(name))) {
+      // Only repeated separators and dot segments change an already slash-separated path.
+      const needsNormalization = /\/\/|(?:^|\/)\.{1,2}(?:\/|$)/.test(name);
+      attachments.add(needsNormalization ? path.posix.normalize(name) : name);
+    }
   }
   function markdownLinks(markup) {
     // Link text can itself contain bracketed button names or an image.
