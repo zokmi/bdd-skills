@@ -199,13 +199,15 @@ function moduleIndex(root, { hashFeatures = false, moduleName, retainedSources, 
       let error;
       try { fields = metadata(file); } catch (err) { error = err.message; }
       let parsed;
+      function* readFeatures() {
+        for (const feature of features) yield readFeature(feature, root, hashFeatures, retainedSources);
+      }
       modules.push({
         name: relative(base, dir), file, error, prefix: (fields.prefix || []).join(' '),
         paths: fields.paths || [], removed: (fields.removed || []).map(s => s.split(/\s+/)[0]),
-        features() {
-          parsed ??= features.map(file => readFeature(file, root, hashFeatures, retainedSources));
-          return parsed;
-        },
+        features() { return parsed ??= [...readFeatures()]; },
+        // A standalone number query needs only the running maximum across files.
+        iterateFeatures() { return parsed ?? readFeatures(); },
       });
     } else {
       for (const feature of features) orphans.push(relative(root, feature));
@@ -217,7 +219,7 @@ function moduleIndex(root, { hashFeatures = false, moduleName, retainedSources, 
   return { modules: modules.sort((a, b) => compare(a.file, b.file)), orphans };
 }
 
-function nextId(m) {
+function nextId(m, features = m.features()) {
   let max = '0';
   function consider(id) {
     const match = /^(.*)-(\d+)$/.exec(id);
@@ -229,7 +231,7 @@ function nextId(m) {
     for (const row of rows) for (const id of row.ids) consider(id);
   }
   for (const id of m.removed) consider(id);
-  for (const f of m.features()) {
+  for (const f of features) {
     considerRows(f.scenarios);
     if (f.unindexedScenarios) considerRows(f.unindexedScenarios);
   }

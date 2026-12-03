@@ -95,7 +95,7 @@ test('feedback selection reads old Feature blobs in one process and preserves ma
   const content = (id, result) => 'Feature: 訂單\n# zero\0byte\n' + scenario(id, result);
   write('MODULE.md', '---\nprefix: OR\npaths:\n  - src/**\n---\n');
   write('a.feature', content('01', '已付款💰'));
-  write('b.feature', content('02', '付款') + '\n' + scenario('03', '出貨'));
+  write('b.feature', content('02', '付款').replaceAll('\n', '\r\n') + '\r# shipping\r\n' + scenario('03', '出貨'));
   write('c.feature', content('04', '取消'));
   write('舊模式.feature', content('06', '查詢'));
   write('stable.feature', content('07', '既有回歸'));
@@ -1357,29 +1357,35 @@ test('native module queries and quality plans share the same scenario index', t 
   ].join('\r\n'));
   git('add', '.');
   git('-c', 'user.name=fixture', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'baseline');
-  function run(code, command, ...args) {
+  function runCli(code, command, ...args) {
     const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
     const result = spawnSync(process.execPath, [cli, command, '--repo', repo, ...args], { encoding: 'utf8' });
     assert.equal(result.status, code, result.stderr);
     return result.stdout && JSON.parse(result.stdout);
   }
-  assert.deepEqual(run(0, 'modules', '--lint').problems, []);
-  run(2, 'modules');
-  run(2, 'modules', '--next-id', '--module', 'missing');
-  assert.equal(run(0, 'modules', '--next-id', '--module', 'api/shared/orders').next, 'OR-10');
-  const brief = run(0, 'modules', '--path', 'src/訂單1.js', '--path', 'new file', '--brief');
+  const output = t.mock.method(console, 'log', () => {});
+  function query(command, ...args) {
+    output.mock.resetCalls();
+    assert.equal(command(['--repo', repo, ...args]), 0);
+    return JSON.parse(output.mock.calls[0].arguments[0]);
+  }
+  assert.deepEqual(runCli(0, 'modules', '--lint').problems, []);
+  runCli(2, 'modules');
+  runCli(2, 'modules', '--next-id', '--module', 'missing');
+  assert.equal(query(modulesCommand, '--next-id', '--module', 'api/shared/orders').next, 'OR-10');
+  const brief = query(modulesCommand, '--path', 'src/訂單1.js', '--path', 'new file', '--brief');
   assert.deepEqual(brief.modules, [{ name: 'api/shared/orders', fileCount: 1 }]);
   assert.deepEqual(brief.unmatched, ['new file']);
   const readme = path.join(repo, 'README.md');
   fs.writeFileSync(readme, 'documentation only');
-  const fast = run(0, 'quality-plan', '--base', 'HEAD', '--review-risk', 'LOW', '--review-reason', 'docs only', '--static-passed');
+  const fast = runCli(0, 'quality-plan', '--base', 'HEAD', '--review-risk', 'LOW', '--review-reason', 'docs only', '--static-passed');
   assert.deepEqual([fast.level, fast.bddStatus, fast.selected], ['FAST', 'SKIPPED', []]);
   fs.unlinkSync(readme);
   fs.mkdirSync(path.join(repo, 'src'));
   fs.writeFileSync(path.join(repo, 'src/訂單1.js'), 'test');
   git('config', 'core.quotepath', 'true');
-  assert.deepEqual(run(0, 'modules', '--base', 'HEAD').modules[0].files, ['src/訂單1.js']);
-  const plan = (...extra) => run(0, 'quality-plan', '--base', 'HEAD', '--review-risk', 'MEDIUM',
+  assert.deepEqual(query(modulesCommand, '--base', 'HEAD').modules[0].files, ['src/訂單1.js']);
+  const plan = (...extra) => query(qualityPlan, '--base', 'HEAD', '--review-risk', 'MEDIUM',
     '--review-reason', 'reviewed', '--static-passed', '--impact-complete', '--issue', '8', '--issue-scope', 'issue', ...extra);
   const targeted = plan();
   assert.equal(targeted.level, 'TARGETED');
@@ -1402,14 +1408,14 @@ test('native module queries and quality plans share the same scenario index', t 
   assert.equal(sharedPlan.level, 'TARGETED');
   assert.deepEqual(sharedPlan.selected[0].scenarios.flatMap(s => s.ids), ['OR-01', 'OR-02']);
   fs.appendFileSync(feature, '\n@OR-09 @#8 @API\n場景：已移除');
-  assert.deepEqual(run(1, 'modules', '--lint').problems.map(p => p.rule), ['reused-id']);
+  assert.deepEqual(runCli(1, 'modules', '--lint').problems.map(p => p.rule), ['reused-id']);
   assert.equal(plan().bddStatus, 'BLOCKED');
-  run(2, 'modules', '--lint', '--next-id');
-  run(1, 'quality-plan', '--base', 'HEAD');
+  runCli(2, 'modules', '--lint', '--next-id');
+  runCli(1, 'quality-plan', '--base', 'HEAD');
   const emptyModule = path.join(repo, '.bdd/modules/empty');
   fs.mkdirSync(emptyModule);
   fs.writeFileSync(path.join(emptyModule, 'MODULE.md'), '---\nprefix: MT\npaths:\n  - other/**\n---\n');
-  assert.equal(run(0, 'modules', '--next-id', '--module', 'empty').next, 'MT-01');
+  assert.equal(query(modulesCommand, '--next-id', '--module', 'empty').next, 'MT-01');
 });
 
 test('stored preview exposes the exact reviewed path scope independently of feature rows', t => {

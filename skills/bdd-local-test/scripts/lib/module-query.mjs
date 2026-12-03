@@ -85,7 +85,7 @@ export function modulesCommand(args) {
     const [m] = moduleIndex(repo, { moduleName: v.module }).modules;
     if (!m) throw new Error('找不到模組：' + v.module);
     if (m.error) throw new Error('模組的 MODULE.md 有錯誤：' + m.error);
-    console.log(JSON.stringify({ module: m.name, prefix: m.prefix, next: nextId(m) }));
+    console.log(JSON.stringify({ module: m.name, prefix: m.prefix, next: nextId(m, m.iterateFeatures()) }));
   } else {
     const paths = (v.path || []).concat(v.base ? moduleChanges(repo, v.base, checkout?.head, checkout?.base) : []);
     const { modules, ...details } = repositoryImpact(repo, paths, { brief: v.brief, countUnmatched: v['count-unmatched'] });

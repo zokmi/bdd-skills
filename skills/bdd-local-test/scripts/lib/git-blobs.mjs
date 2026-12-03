@@ -4,19 +4,7 @@ const batchBytes = 8 * 1024 * 1024;
 // The existing single-blob Git reader accepts up to 64 MiB per Feature.
 const maxBlobBytes = 64 * 1024 * 1024;
 
-function* readBatch(repo, entries) {
-  const requests = new Map();
-  let outputBytes = 0;
-  for (const entry of entries) {
-    const previous = requests.get(entry.oid);
-    if (!previous) {
-      requests.set(entry.oid, entry);
-      outputBytes += entry.header.length + entry.size + 1;
-    } else {
-      if (previous.size !== entry.size) throw new Error('Inconsistent Git blob size: ' + entry.oid);
-      previous.copies = (previous.copies ?? 1) + 1;
-    }
-  }
+function* readBatch(repo, entries, requests, outputBytes) {
   const result = spawnSync('git', ['-C', repo, '--no-optional-locks', 'cat-file', '--batch'], {
     input: [...requests.keys()].join('\n') + '\n', windowsHide: true,
     maxBuffer: Math.max(outputBytes, 64 * 1024),
@@ -37,43 +25,50 @@ function* readBatch(repo, entries) {
     request.bytes = output.subarray(start, end);
     offset = end + 1;
   }
-  for (const entry of entries) {
-    const request = requests.get(entry.oid);
+  for (const request of entries) {
     // Each occurrence must retain independent bytes, even when its consumer mutates the result.
     let bytes = request.bytes;
     if (request.copies > 1) {
       bytes = Buffer.from(bytes);
       request.copies--;
     }
-    yield { oid: entry.oid, bytes };
+    yield { oid: request.oid, bytes };
   }
 }
 
 // Sizes come from ls-tree -l, so the common path needs one Git process and
 // large groups never share an unbounded stdout buffer.
 export function* readGitBlobs(repo, entries) {
-  let batch = [], budget = 0;
-  const queued = new Set();
+  let batch = [], budget = 0, outputBytes = 0;
+  const requests = new Map();
   for (const { oid, size } of entries) {
     if (!/^(?:[a-f\d]{40}|[a-f\d]{64})$/.test(oid) || !Number.isSafeInteger(size) || size < 0 || size > maxBlobBytes) {
       throw new Error('Invalid or oversized Git blob: ' + oid + ' (' + size + ' bytes)');
     }
-    const header = oid + ' blob ' + size + '\n';
+    let request = requests.get(oid);
+    const header = request?.size === size ? request.header : oid + ' blob ' + size + '\n';
     // Count payload bytes once per request, but charge a header for every occurrence
     // to bound the batch's metadata even when an iterable repeats the same blob.
     const overhead = header.length + 1;
-    if (batch.length && budget + overhead + (queued.has(oid) ? 0 : size) > batchBytes) {
-      yield* readBatch(repo, batch);
+    if (batch.length && budget + overhead + (request ? 0 : size) > batchBytes) {
+      yield* readBatch(repo, batch, requests, outputBytes);
       batch = [];
-      queued.clear();
+      requests.clear();
+      request = undefined;
       budget = 0;
+      outputBytes = 0;
     }
     budget += overhead;
-    if (!queued.has(oid)) {
-      queued.add(oid);
+    if (!request) {
+      request = { oid, size, header, copies: 1 };
+      requests.set(oid, request);
+      outputBytes += overhead + size;
       budget += size;
+    } else {
+      if (request.size !== size) throw new Error('Inconsistent Git blob size: ' + oid);
+      request.copies++;
     }
-    batch.push({ oid, size, header });
+    batch.push(request);
   }
-  if (batch.length) yield* readBatch(repo, batch);
+  if (batch.length) yield* readBatch(repo, batch, requests, outputBytes);
 }

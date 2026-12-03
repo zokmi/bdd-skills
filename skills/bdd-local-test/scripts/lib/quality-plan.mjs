@@ -305,26 +305,26 @@ function batchChangedPaths(repo, base, head, revision) {
   return status && hasCollationTies(result) ? collect(null) : result;
 }
 
-function tagStart(lines, headingLine) {
-  let start = headingLine - 1;
-  while (start && /^(?:\s*$|\s*[@#])/.test(lines[start - 1])) start--;
-  return start;
-}
-
 // Include the tags preceding a heading and the steps/examples following it.
 // Shared declarations and removed IDs need an explicit decision about coverage.
 function scenarioSections(text, feature) {
   if (feature.requiresFullFeature) return null;
-  const lines = text.split(/\r\n?|\n/);
-  const starts = feature.scenarios.map(row => tagStart(lines, row.line));
+  const source = text.replace(/\r\n?/g, '\n');
+  const lines = [0];
+  for (let end = source.indexOf('\n'); end >= 0; end = source.indexOf('\n', end + 1)) lines.push(end + 1);
+  const starts = feature.scenarios.map(row => {
+    let line = row.line - 1;
+    while (line && /^(?:\s*$|\s*[@#])/.test(source.slice(lines[line - 1], lines[line] - 1))) line--;
+    return lines[line];
+  });
   const sections = new Map();
   for (const [i, row] of feature.scenarios.entries()) {
     if (row.ids.length !== 1 || sections.has(row.ids[0])) return null;
-    const block = lines.slice(starts[i], starts[i + 1]).join('\n').trimEnd();
+    const block = source.slice(starts[i], starts[i + 1]).trimEnd();
     if (/^\s*(?:Rule|Background|規則|规则|背景)\s*[:：]/mi.test(block)) return null;
     sections.set(row.ids[0], block);
   }
-  const header = lines.slice(0, starts[0]).join('\n').trimEnd();
+  const header = source.slice(0, starts[0]).trimEnd();
   return { header, sections };
 }
 

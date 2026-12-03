@@ -70,19 +70,32 @@ export function hasCollationTies(sorted) {
   return sorted.some((name, i) => i > 0 && name.localeCompare(sorted[i - 1]) === 0);
 }
 
+function addGitPaths(paths, output) {
+  for (let start = 0; start < output.length;) {
+    const end = output.indexOf('\0', start);
+    const name = output.slice(start, end < 0 ? undefined : end);
+    if (name) paths.add(name);
+    if (end < 0) break;
+    start = end + 1;
+  }
+}
+
 export function changedPaths(repo, baseline, head) {
   const options = ['--name-only', '--no-renames', '-z'];
   const pinned = fullCommitId.test(head);
-  const history = baseline === head && pinned ? [] : git(repo, 'diff', ...options, baseline + '...' + head, '--').split('\0').filter(Boolean);
-  const merge = (tracked, untracked = []) => [...new Set([...history, ...tracked, ...untracked])].sort((a, b) => a.localeCompare(b));
+  const history = new Set();
+  if (baseline !== head || !pinned) addGitPaths(history, git(repo, 'diff', ...options, baseline + '...' + head, '--'));
+  const sorted = files => [...files].sort((a, b) => a.localeCompare(b));
   const working = pinned ? worktreePaths(repo, head) : null;
   if (working) {
-    const merged = merge(working.tracked, working.untracked);
+    const files = working.tracked.length || working.untracked.length ? new Set(history) : history;
+    for (const name of working.tracked) files.add(name);
+    for (const name of working.untracked) files.add(name);
+    const merged = sorted(files);
     if (!hasCollationTies(merged)) return merged;
   }
-  return merge([
-    git(repo, 'diff', ...options, head, '--'),
-    git(repo, 'diff', '--cached', ...options, head, '--'),
-    git(repo, 'ls-files', '-z', '--others', '--exclude-standard'),
-  ].flatMap(output => output.split('\0').filter(Boolean)));
+  addGitPaths(history, git(repo, 'diff', ...options, head, '--'));
+  addGitPaths(history, git(repo, 'diff', '--cached', ...options, head, '--'));
+  addGitPaths(history, git(repo, 'ls-files', '-z', '--others', '--exclude-standard'));
+  return sorted(history);
 }
