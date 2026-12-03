@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { isAncestor, repoIdentity, testedChanges } from '../scripts/lib/verification-git.mjs';
+import { isAncestor, reachableCommits, repoIdentity, testedChanges } from '../scripts/lib/verification-git.mjs';
 import { fixture } from './verification-fixture.mjs';
 
 test('repository identity follows Git remote selection and fetch URL semantics', t => {
@@ -235,6 +235,25 @@ test('large verification histories adapt their batch and fall back beyond its bo
   }
 });
 
+test('multiple annotated tags at the tested HEAD are reachable without walking history', t => {
+  const { repo, output, git, base } = fixture(t);
+  for (const name of ['first', 'second']) git('tag', '-a', '--no-sign', name, base, '-m', name);
+  const tags = git('rev-parse', 'first', 'second').split(/\r?\n/);
+  const trace = path.join(output, 'tag-lookups.ndjson');
+  const previousTrace = process.env.GIT_TRACE2_EVENT;
+  try {
+    process.env.GIT_TRACE2_EVENT = trace;
+    const missing = '0'.repeat(base.length);
+    assert.deepEqual(reachableCommits(repo, base, [...tags, missing].map(sha => ({ sha }))), new Set([base, ...tags]));
+  } finally {
+    if (previousTrace === undefined) delete process.env.GIT_TRACE2_EVENT;
+    else process.env.GIT_TRACE2_EVENT = previousTrace;
+  }
+  const commands = fs.readFileSync(trace, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line));
+  assert.equal(commands.filter(e => e.event === 'start' && e.argv.includes('cat-file')).length, 1);
+  assert.ok(!commands.some(e => e.event === 'start' && e.argv.includes('rev-list')));
+});
+
 test('mixed and truncated histories classify original SHAs, tag objects and missing objects independently', t => {
   const { repo, output, git, base, run, args } = fixture(t);
   importHistory(repo, base, 48, { editReadme: true });
@@ -378,26 +397,14 @@ test('explicit merge selections track rename endpoints and recheck incomplete hi
 test('base rounds cover merge resolutions, rename endpoints and transient paths at the tested HEAD', t => {
   const { repo, git, base, run, output } = fixture(t);
   const write = (name, value) => fs.writeFileSync(path.join(repo, name), value);
-  git('switch', '-qc', 'side');
-  write('component.js', 'component');
-  git('add', '.');
-  git('commit', '-qm', 'side');
-  git('switch', 'main');
-  write('service.js', 'service');
-  git('add', '.');
-  git('commit', '-qm', 'main');
-  git('merge', '--no-commit', '--no-ff', 'side');
-  git('mv', 'readme', 'renamed');
-  write('policy.js', 'integration');
-  write('temporary', 'only at first merge');
-  git('add', '.');
-  git('commit', '-qm', 'integrate');
-  git('switch', '-qc', 'more');
-  git('commit', '--allow-empty', '-qm', 'other');
-  git('switch', 'main');
-  git('merge', '--no-commit', '--no-ff', 'more');
-  git('rm', '-q', 'temporary');
-  git('commit', '-qm', 'finish integration');
+  checkoutGraph(repo, base, [
+    ['side', ['base'], { 'component.js': 'component' }],
+    ['service', ['base'], { 'service.js': 'service' }],
+    ['integrate', ['service', 'side'], { 'component.js': 'component', readme: null, renamed: 'base\n',
+      'policy.js': 'integration', temporary: 'only at first merge' }],
+    ['more', ['integrate']],
+    ['finish', ['integrate', 'more'], { temporary: null }],
+  ]);
   const [component, merge, head, policy] = git('rev-parse', 'side', 'HEAD^1', 'HEAD', 'HEAD:policy.js').split(/\r?\n/);
 
   const round = run(0, '--record', '--base', base);

@@ -272,6 +272,10 @@ export function reachableCommits(root, head, commits, recordedHead = head) {
   }
   if (!peeled.size) return reachable;
   const tips = new Set(peeled.values());
+  if (tips.size === 1 && tips.has(head)) {
+    for (const source of peeled.keys()) reachable.add(source);
+    return reachable;
+  }
   // Give dense selections room for each distinct commit, while bounding work in deep forks.
   // One extra entry signals truncation; only unclassified tips then need their own lookup.
   const limit = Math.min(256, Math.max(32, tips.size));

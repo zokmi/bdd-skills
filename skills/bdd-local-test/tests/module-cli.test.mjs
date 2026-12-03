@@ -562,6 +562,15 @@ test('Feature steps bypass heading matching and pending tags keep their original
   assert.equal(stepHeadingMatches, 0);
 });
 
+test('long tag lines retain their order without exceeding the engine argument limit', () => {
+  const tags = Array(150000).fill('@context').join(' ');
+  const text = '@OR-01 ' + tags + ' @API\nScenario: batch\nGiven a row';
+  const [row] = parseFeature(text, 'many-tags.feature').scenarios;
+  assert.equal(row.tags.length, 150002);
+  assert.deepEqual(row.ids, ['OR-01']);
+  assert.deepEqual(row.methods, ['API']);
+});
+
 test('mixed Feature line endings preserve scenario locations and fenced content at EOF', () => {
   const source = '\uFEFF@OR-01 @UI\rScenario: 開始\r\n```gherkin\n@OR-99\r\nScenario: literal\r```\n@OR-02 @API\r\nExample: 終點';
   const bytes = Buffer.from(source);

@@ -774,7 +774,7 @@ test('batch dispatch rejects a real but stale ID at review, template, preflight 
   plan.groups[0].scenarios = [current];
   writeJson(file, plan);
   fs.appendFileSync(source, '\n');
-  assert.match(run('--report').stderr, /SHA-256 mismatch/);
+  assert.throws(() => loadApprovedPlan(file), /SHA-256 mismatch/);
 
   for (const [edit, error] of [
     [p => { p.runId = 'previous-round'; }, /runId/],
@@ -791,7 +791,7 @@ test('batch dispatch rejects a real but stale ID at review, template, preflight 
   }
   delete plan.selections;
   writeJson(file, plan);
-  assert.match(run('--report').stderr, /approved plan schema/);
+  assert.throws(() => loadApprovedPlan(file), /approved plan schema/);
 });
 
 test('one batch selection covers the union of assignments in linked worktrees at the same revision', t => {

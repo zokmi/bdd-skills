@@ -110,7 +110,9 @@ export function parseFeature(bytes, feature, hashFeatures = false) {
     }
     if (!line || line.startsWith('#')) continue;
     if (line.startsWith('@')) {
-      tags.push(...line.split(/\s+/).filter(tag => tag.startsWith('@')));
+      if (/\s/.test(line)) {
+        for (const tag of line.split(/\s+/)) if (tag.startsWith('@')) tags.push(tag);
+      } else tags.push(line);
       lastTagLine = lineNumber;
       continue;
     }
