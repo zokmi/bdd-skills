@@ -112,7 +112,7 @@ function screenshotFixture(t) {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const output = path.join(root, '.bdd', 'run', 'evidence');
   fs.mkdirSync(output, { recursive: true });
-  fs.writeFileSync(path.join(root, '.bdd', 'config.json'), JSON.stringify({ mask: { selectors: ['[data-pii]', '.avatar'] } }));
+  fs.writeFileSync(path.join(root, '.bdd', 'config.json'), JSON.stringify({ mask: { selectors: ['[data-pii]', '.avatar', ' .avatar '] } }));
   return { root, output };
 }
 
@@ -120,11 +120,15 @@ test('CLI evidence capture applies locator masks and saves only the requested We
   const { root, output } = screenshotFixture(t);
   const filename = '.bdd/run/evidence/IC-05_結帳.webp';
   const rendered = [];
+  let visibilityChecks = 0;
   const page = {
     locator(selector) {
       return {
         selector,
-        count: async () => Number(selector === 'css=[data-pii] >> visible=true'),
+        or(other) { assert.equal(other.selector, 'css=.avatar'); return this; },
+        filter({ visible }) { assert.equal(visible, true); return this; },
+        first() { return this; },
+        async isVisible() { visibilityChecks++; return selector === 'css=[data-pii]'; },
         screenshot: async options => {
           assert.equal(selector, 'css=#summary');
           assert.equal(options.type, 'webp');
@@ -144,6 +148,7 @@ test('CLI evidence capture applies locator masks and saves only the requested We
   } };
   assert.deepEqual(await captureEvidence(session, root, { filename, target: '#summary' }), { filename, type: 'webp' });
   assert.equal(rendered.length, 1);
+  assert.equal(visibilityChecks, 1);
   assert.deepEqual(fs.readdirSync(output), ['IC-05_結帳.webp']);
   await assert.rejects(captureEvidence(session, root, { filename, target: '#summary' }), /already exists/);
   assert.equal(rendered.length, 1);
@@ -153,12 +158,12 @@ test('CLI evidence capture leaves no file when masks do not match or capture fai
   const { root, output } = screenshotFixture(t);
   const filename = '.bdd/run/evidence/IC-06.png';
   const page = {
-    locator: () => ({ count: async () => 0 }),
+    locator: () => ({ or() { return this; }, filter() { return this; }, first() { return this; }, isVisible: async () => false }),
     screenshot: async () => assert.fail('screenshot taken without a visible mask'),
   };
   const session = { run: async (_, code) => vm.runInNewContext(`(${code})`)(page) };
   await assert.rejects(captureEvidence(session, root, { filename }), /No configured screenshot mask is visible/);
-  page.locator = () => ({ count: async () => 1 });
+  page.locator = () => ({ or() { return this; }, filter() { return this; }, first() { return this; }, isVisible: async () => true });
   page.screenshot = async ({ path: stagedPath, type }) => {
     assert.equal(type, 'png');
     fs.writeFileSync(stagedPath, 'partial');
@@ -167,6 +172,10 @@ test('CLI evidence capture leaves no file when masks do not match or capture fai
   await assert.rejects(captureEvidence(session, root, { filename }), /capture failed/);
   assert.deepEqual(fs.readdirSync(output), []);
   assert.deepEqual(fs.readdirSync(path.join(root, '.bdd')).sort(), ['config.json', 'run']);
+  page.screenshot = async options => fs.writeFileSync(options.path, 'not a screenshot');
+  await assert.rejects(captureEvidence(session, root, { filename }), /Unexpected screenshot format/);
+  assert.deepEqual(fs.readdirSync(output), []);
+  await assert.rejects(captureEvidence(session, root, { filename: '.bdd/run/evidence/CON.png' }), /evidence path/);
   await assert.rejects(captureEvidence(session, root, { filename: '.bdd/run/evidence/../outside.png' }), /evidence path/);
 });
 
