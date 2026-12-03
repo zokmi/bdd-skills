@@ -21,12 +21,15 @@ function* metadataLines(file) {
       if (!chunk) continue;
       if (afterCR && chunk.startsWith('\n')) chunk = chunk.slice(1);
       afterCR = chunk.endsWith('\r');
-      const lines = chunk.split(/\r\n?|\n/);
-      for (let i = 0; i < lines.length - 1; i++) {
-        yield fragments.length ? fragments.join('') + lines[i] : lines[i];
+      const newline = /\r\n?|\n/g;
+      let start = 0, match;
+      while ((match = newline.exec(chunk))) {
+        const line = chunk.slice(start, match.index);
+        yield fragments.length ? fragments.join('') + line : line;
         fragments.length = 0;
+        start = newline.lastIndex;
       }
-      if (lines.at(-1)) fragments.push(lines.at(-1));
+      if (start < chunk.length) fragments.push(chunk.slice(start));
     }
     yield fragments.join('') + decoder.end();
   } finally {
@@ -179,14 +182,19 @@ function moduleIndex(root, { hashFeatures = false, moduleName, retainedSources, 
     }
     // Only directories, manifests and Feature files participate in the index.
     const wanted = manifestsOnly ? /^module\.md$/i : /^module\.md$|\.feature$/i;
-    const relevant = entries.filter(entry => entry.isDirectory() || wanted.test(entry.name));
+    const relevant = entries.filter(entry => entry.isDirectory() ? remaining === undefined : wanted.test(entry.name));
     relevant.sort(compareEntries);
-    const files = relevant.filter(e => e.isFile() || (e.isSymbolicLink() &&
-      fs.statSync(path.join(dir, e.name), { throwIfNoEntry: false })?.isFile()));
-    const features = files.filter(e => /\.feature$/i.test(e.name)).map(e => path.join(dir, e.name));
-    const manifest = files.find(e => e.name.toLowerCase() === 'module.md');
-    if (manifest) {
-      const file = path.join(dir, manifest.name);
+    const features = [], children = [];
+    let file;
+    for (const entry of relevant) {
+      const name = path.join(dir, entry.name);
+      if (entry.isDirectory()) children.push(name);
+      else if (entry.isFile() || (entry.isSymbolicLink() && fs.statSync(name, { throwIfNoEntry: false })?.isFile())) {
+        if (entry.name.toLowerCase() === 'module.md') file ??= name;
+        else features.push(name);
+      }
+    }
+    if (file) {
       let fields = {};
       let error;
       try { fields = metadata(file); } catch (err) { error = err.message; }
@@ -200,11 +208,9 @@ function moduleIndex(root, { hashFeatures = false, moduleName, retainedSources, 
         },
       });
     } else {
-      orphans.push(...features.map(f => relative(root, f)));
+      for (const feature of features) orphans.push(relative(root, feature));
     }
-    if (remaining === undefined) {
-      for (const entry of relevant) if (entry.isDirectory()) visit(path.join(dir, entry.name));
-    }
+    for (const child of children) visit(child);
   }
   const parts = moduleName === '.' ? [] : moduleName?.replaceAll('\\', '/').toLowerCase().split('/');
   if (fs.statSync(base, { throwIfNoEntry: false })?.isDirectory()) visit(base, parts);
@@ -243,7 +249,8 @@ function globRegex(glob) {
 
 function impactMatcher(modules, fileCount) {
   // For short queries a linear scan is cheaper than building a directory index.
-  if (fileCount < 16 || fileCount * modules.reduce((n, m) => n + m.paths.length, 0) < 8192) {
+  const patternCount = modules.reduce((n, m) => n + m.paths.length, 0);
+  if (patternCount < 256 && fileCount * patternCount < 8192) {
     const rules = modules.map(m => ({ name: m.name, patterns: m.paths.map(globRegex) }));
     return file => rules.filter(r => r.patterns.some(rx => rx.test(file)));
   }
@@ -315,14 +322,18 @@ function impactPaths(paths) {
   return [...files].sort(compare);
 }
 
-function matchImpact(modules, files, brief = false) {
-  if (!files.length) return { modules: [], unmatched: [] };
+function matchImpact(modules, files, brief = false, countUnmatched = false) {
   const hits = new Map();
   const unmatched = [];
+  let unmatchedCount = 0;
+  if (!files.length) return { modules: [], ...(countUnmatched ? { unmatchedCount } : { unmatched }) };
   const matches = impactMatcher(modules.filter(m => !m.error), files.length);
   for (const file of files) {
     const matching = matches(file);
-    if (!matching.length) unmatched.push(file);
+    if (!matching.length) {
+      if (countUnmatched) unmatchedCount++;
+      else unmatched.push(file);
+    }
     for (const { name } of matching) {
       let hit = hits.get(name);
       if (!hit) {
@@ -333,17 +344,18 @@ function matchImpact(modules, files, brief = false) {
       else hit.files.push(file);
     }
   }
-  return { modules: [...hits.values()].sort((a, b) => compare(a.name, b.name)), unmatched };
+  return { modules: [...hits.values()].sort((a, b) => compare(a.name, b.name)),
+    ...(countUnmatched ? { unmatchedCount } : { unmatched }) };
 }
 
 function findImpact(modules, paths, { brief = false } = {}) {
   return matchImpact(modules, impactPaths(paths), brief);
 }
 
-export function repositoryImpact(repo, paths, { brief = false } = {}) {
+export function repositoryImpact(repo, paths, { brief = false, countUnmatched = false } = {}) {
   const files = impactPaths(paths);
   const modules = files.length ? moduleIndex(repo, { manifestsOnly: true }).modules : [];
-  return matchImpact(modules, files, brief);
+  return matchImpact(modules, files, brief, countUnmatched);
 }
 
 export { moduleIndex, findImpact, nextId, readFeature };

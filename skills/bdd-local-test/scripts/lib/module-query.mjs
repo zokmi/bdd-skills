@@ -88,11 +88,8 @@ export function modulesCommand(args) {
     console.log(JSON.stringify({ module: m.name, prefix: m.prefix, next: nextId(m) }));
   } else {
     const paths = (v.path || []).concat(v.base ? moduleChanges(repo, v.base, checkout?.head, checkout?.base) : []);
-    const { modules, unmatched } = repositoryImpact(repo, paths, { brief: v.brief });
-    let details = { unmatched };
-    if (v['group-unmatched']) details = groupUnmatched(unmatched);
-    if (v['count-unmatched']) details = { unmatchedCount: unmatched.length };
-    console.log(JSON.stringify({ repo, modules, ...details }));
+    const { modules, ...details } = repositoryImpact(repo, paths, { brief: v.brief, countUnmatched: v['count-unmatched'] });
+    console.log(JSON.stringify({ repo, modules, ...(v['group-unmatched'] ? groupUnmatched(details.unmatched) : details) }));
   }
   return 0;
 }

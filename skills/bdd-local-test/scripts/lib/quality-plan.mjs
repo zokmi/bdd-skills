@@ -330,8 +330,6 @@ function scenarioSections(text, feature) {
 
 function changedScenarioIds(feature, originalBytes, currentBytes) {
   if (!originalBytes) return { ids: feature.scenarios.flatMap(s => s.ids), needsMapping: Boolean(feature.requiresFullFeature) };
-  // A partial current index always needs explicit mapping, regardless of the previous bytes.
-  if (feature.requiresFullFeature) return { ids: [], needsMapping: true };
   // A mode-only change keeps the Feature bytes. Preserve conservative mapping
   // for ambiguous headings or shared declarations without parsing both versions.
   if (originalBytes.equals(currentBytes)) {
@@ -406,10 +404,10 @@ function feedbackPlan(repo, opts, index, result, currentSources) {
   if (!result.batchPaths && changedFeatures.length) {
     const { blobs, modes, sizes } = treeEntriesAt(repo, result.base, changedFeatures, { includeSizes: true });
     const regular = new Set(['100644', '100755']);
-    const oldFiles = changedFeatures.filter(file => regular.has(modes[file]));
+    const oldFiles = changedFeatures.filter(file => regular.has(modes[file]) && !features.get(file).feature.requiresFullFeature);
     const oldBlobs = readGitBlobs(repo, oldFiles.map(file => ({ oid: blobs[file], size: sizes[file] })));
     for (const file of changedFeatures) {
-      if (modes[file] && !regular.has(modes[file])) {
+      if (modes[file] && (!regular.has(modes[file]) || features.get(file).feature.requiresFullFeature)) {
         requiredMappings.add(file);
         continue;
       }

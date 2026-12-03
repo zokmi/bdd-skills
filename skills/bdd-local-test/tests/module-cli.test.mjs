@@ -105,6 +105,18 @@ test('feedback selection reads old Feature blobs in one process and preserves ma
   const oid = git('rev-parse', ':' + oldPath);
   git('update-index', '--cacheinfo', '120000', oid, oldPath);
   git('-c', 'commit.gpgsign=false', 'commit', '-qm', 'baseline');
+  const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
+  const trace = path.join(tmp, 'trace.ndjson');
+  write('stable.feature', content('07', '既有回歸').replace('Scenario:', 'Scénario:'));
+  const partial = spawnSync(process.execPath, [cli, 'quality-plan', '--base', 'HEAD', '--issue', '42',
+    '--review-reason', 'partial index', '--impact-complete', '--static-passed'], {
+    cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: trace },
+  });
+  assert.equal(partial.status, 0, partial.stderr);
+  assert.ok(JSON.parse(partial.stdout).blockers[0].includes('stable.feature'));
+  assert.ok(!fs.readFileSync(trace, 'utf8').trim().split('\n').map(JSON.parse)
+    .some(event => event.event === 'start' && event.argv.includes('cat-file')));
+  write('stable.feature', content('07', '既有回歸'));
   git('rm', '--cached', '--quiet', '--', oldPath);
   fs.unlinkSync(path.join(repo, dir, 'deleted.feature'));
   write('a.feature', content('01', '已退款💸'));
@@ -112,8 +124,6 @@ test('feedback selection reads old Feature blobs in one process and preserves ma
   write('c.feature', content('04', '取消').replace('Feature: 訂單', 'Feature: 客戶訂單'));
   write('new.feature', content('05', '新增'));
 
-  const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
-  const trace = path.join(tmp, 'trace.ndjson');
   const result = spawnSync(process.execPath, [cli, 'quality-plan', '--base', 'HEAD', '--issue', '42',
     '--review-reason', 'reviewed changed specifications', '--impact-complete', '--static-passed'], {
     cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: trace },
@@ -1102,6 +1112,10 @@ test('large impact queries retain glob semantics and skip unrelated directories'
   });
   assert.deepEqual(findImpact([...modules, ...unrelated], files), expected);
   assert.ok(tests < unrelated.length * files.length / 2, 'tested ' + tests + ' glob candidates');
+  const wide = Array.from({ length: 300 }, (_, i) => ({ name: String(i), paths: ['src/' + i + '/**'] }));
+  tests = 0;
+  assert.deepEqual(findImpact(wide, ['src/42/a.js']), { modules: [{ name: '42', files: ['src/42/a.js'] }], unmatched: [] });
+  assert.equal(tests, 1);
 });
 
 test('module impact and quality plans include both rename endpoints and staged-only content', t => {
