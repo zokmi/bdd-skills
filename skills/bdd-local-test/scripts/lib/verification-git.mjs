@@ -17,36 +17,42 @@ export function git(root, args, allowed = [0], input) {
   return result.status === 0 ? result.stdout : null;
 }
 
-export function probeCheckoutMetadata(repo, treeCommit, baseRef) {
-  // Peel one ordinary base ref with HEAD; keep revision-set expressions on the individual reader.
-  const includeBase = baseRef && baseRef !== 'HEAD' && !baseRef.includes('..') &&
-    /^[\p{L}\p{M}\p{N}_/][\p{L}\p{M}\p{N}_./-]*(?:[~^]\d*)*$/u.test(baseRef);
+export function probeCheckoutMetadata(repo, treeCommit, baseRef, testedRef) {
+  // Peel ordinary refs with HEAD. Revision-set expressions retain their individual reader.
+  const ordinary = ref => ref && ref !== 'HEAD' && !ref.includes('..') &&
+    /^[\p{L}\p{M}\p{N}_/][\p{L}\p{M}\p{N}_./-]*(?:[~^]\d*)*$/u.test(ref);
+  const includeBase = ordinary(baseRef);
+  // A recorded OID often is the current HEAD and already resolves from the first field.
+  const includeTested = ordinary(testedRef) && !fullCommitId.test(testedRef);
   const args = ['rev-parse', '--revs-only', '--show-toplevel', 'HEAD^{commit}',
     ...(treeCommit ? [treeCommit + '^{tree}'] : []), ...(includeBase ? [baseRef + '^{commit}'] : []),
+    ...(includeTested ? [testedRef + '^{commit}'] : []),
     '--symbolic-full-name', 'HEAD', '--'];
   const probe = spawnSync('git', command(repo, args), { encoding: 'utf8', windowsHide: true });
   if (probe.status === 0) {
     const fields = probe.stdout.trimEnd().split(/\r?\n/);
     const ref = fields.pop();
+    const testedHead = includeTested ? fields.pop() : null;
     const base = includeBase ? fields.pop() : null;
     const [root, head, tree] = fields;
     if (fields.length === (treeCommit ? 3 : 2) && path.isAbsolute(root) && fullCommitId.test(head) &&
         (!treeCommit || fullCommitId.test(tree)) && (!includeBase || fullCommitId.test(base ?? '')) &&
+        (!includeTested || fullCommitId.test(testedHead ?? '')) &&
         (ref === 'HEAD' || ref.startsWith('refs/heads/'))) {
       return { root: path.resolve(root), head, branch: ref === 'HEAD' ? '' : ref.slice('refs/heads/'.length).trim(),
-        ...(treeCommit === head && { tree }), ...(includeBase && { base }) };
+        ...(treeCommit === head && { tree }), ...(includeBase && { base }), ...(includeTested && { testedHead }) };
     }
   }
   return null;
 }
 
-export function checkoutMetadata(repo, { forWorktreeSnapshot = false, baseRef } = {}) {
+export function checkoutMetadata(repo, { forWorktreeSnapshot = false, baseRef, testedRef } = {}) {
   let status;
   if (forWorktreeSnapshot) {
     // Resolve the tree from the immutable status OID, even if HEAD moves during rev-parse.
     try { status = readStatus(repo); } catch { /* Keep the ordinary checkout and snapshot diagnostics. */ }
   }
-  const checkout = probeCheckoutMetadata(repo, status?.head, baseRef === status?.head ? undefined : baseRef);
+  const checkout = probeCheckoutMetadata(repo, status?.head, baseRef === status?.head ? undefined : baseRef, testedRef);
   if (checkout) return checkout.tree ? { ...checkout, status } : checkout;
   // An ambiguous HEAD omits the symbolic ref. Unusual roots and repository errors
   // also need the individual commands' path handling and diagnostics.

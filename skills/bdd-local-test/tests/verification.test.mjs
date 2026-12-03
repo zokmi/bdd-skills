@@ -182,6 +182,13 @@ test('verification reads checkout metadata once per command and preserves detach
   fs.writeFileSync(path.join(repo, 'readme'), 'different tree\n');
   git('commit', '-qam', 'later');
   const [later, laterTree] = git('rev-parse', 'HEAD', 'HEAD^{tree}').split(/\r?\n/);
+  fs.writeFileSync(trace, '');
+  const ordinary = fromChild('--record', '--head', 'HEAD^', '--base', 'HEAD^');
+  assert.deepEqual([ordinary.head, ordinary.base], [base, base]);
+  const revisionCalls = fs.readFileSync(trace, 'utf8').trim().split('\n').map(JSON.parse)
+    .filter(e => e.event === 'start' && e.argv.includes('rev-parse'));
+  assert.equal(revisionCalls.length, 1);
+  assert.ok(revisionCalls[0].argv.includes('HEAD^^{commit}'));
   git('update-ref', 'refs/tags/HEAD', base);
   git('config', 'core.warnAmbiguousRefs', 'true');
   assert.deepEqual(run(0, '--check').current, { ...current, head: later });

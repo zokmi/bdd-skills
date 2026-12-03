@@ -4,7 +4,7 @@ const batchBytes = 8 * 1024 * 1024;
 // The existing single-blob Git reader accepts up to 64 MiB per Feature.
 const maxBlobBytes = 64 * 1024 * 1024;
 
-function* readBatch(repo, entries, requests, outputBytes) {
+function* readBatch(repo, entries, requests, outputBytes, shareDuplicateBytes) {
   const result = spawnSync('git', ['-C', repo, '--no-optional-locks', 'cat-file', '--batch'], {
     input: [...requests.keys()].join('\n') + '\n', windowsHide: true,
     maxBuffer: Math.max(outputBytes, 64 * 1024),
@@ -26,9 +26,9 @@ function* readBatch(repo, entries, requests, outputBytes) {
     offset = end + 1;
   }
   for (const request of entries) {
-    // Each occurrence must retain independent bytes, even when its consumer mutates the result.
+    // Mutable consumers get independent bytes for each occurrence.
     let bytes = request.bytes;
-    if (request.copies > 1) {
+    if (!shareDuplicateBytes && request.copies > 1) {
       bytes = Buffer.from(bytes);
       request.copies--;
     }
@@ -38,7 +38,7 @@ function* readBatch(repo, entries, requests, outputBytes) {
 
 // Sizes come from ls-tree -l, so the common path needs one Git process and
 // large groups never share an unbounded stdout buffer.
-export function* readGitBlobs(repo, entries) {
+export function* readGitBlobs(repo, entries, { shareDuplicateBytes = false } = {}) {
   let batch = [], budget = 0, outputBytes = 0;
   const requests = new Map();
   for (const { oid, size } of entries) {
@@ -54,7 +54,7 @@ export function* readGitBlobs(repo, entries) {
     // add only headers and must not launch another process for the same bytes.
     const used = request && requests.size === 1 ? budget - request.size : budget;
     if (batch.length && used + overhead + (request ? 0 : size) > batchBytes) {
-      yield* readBatch(repo, batch, requests, outputBytes);
+      yield* readBatch(repo, batch, requests, outputBytes, shareDuplicateBytes);
       batch = [];
       requests.clear();
       request = undefined;
@@ -73,5 +73,5 @@ export function* readGitBlobs(repo, entries) {
     }
     batch.push(request);
   }
-  if (batch.length) yield* readBatch(repo, batch, requests, outputBytes);
+  if (batch.length) yield* readBatch(repo, batch, requests, outputBytes, shareDuplicateBytes);
 }

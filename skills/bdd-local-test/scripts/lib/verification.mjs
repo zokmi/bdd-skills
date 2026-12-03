@@ -164,14 +164,15 @@ async function record(file, opts) {
     return [name === 'not-run' ? 'notRun' : name, count];
   }));
   const checkout = checkoutMetadata('.', {
-    forWorktreeSnapshot: !opts.head || opts.head === 'HEAD', baseRef: opts.base === opts.head ? undefined : opts.base,
+    forWorktreeSnapshot: !opts.head || opts.head === 'HEAD', testedRef: opts.head,
+    baseRef: opts.base === opts.head ? undefined : opts.base,
   });
   const { root, head: currentHead, branch } = checkout;
   const resolveCommit = ref => {
     if (ref === 'HEAD' || ref === currentHead) return currentHead;
     return ref === opts.base && checkout.base ? checkout.base : commit(root, ref);
   };
-  const head = resolveCommit(opts.head || 'HEAD');
+  const head = checkout.testedHead ?? resolveCommit(opts.head || 'HEAD');
   const sources = opts['engineering-assignment']
     ? assignedSources(opts['engineering-assignment'], opts['engineering-check'], root, currentHead, head) : [];
   let revision;

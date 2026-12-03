@@ -6,7 +6,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { findImpact, moduleIndex, nextId, parseFeature } from '../scripts/lib/module-index.mjs';
+import { findImpact, findUnmatched, moduleIndex, nextId, parseFeature } from '../scripts/lib/module-index.mjs';
 import { modulesCommand } from '../scripts/lib/module-query.mjs';
 import { lint } from '../scripts/lib/module-lint.mjs';
 import { buildQualityPlan, qualityPlan } from '../scripts/lib/quality-plan.mjs';
@@ -83,6 +83,9 @@ test('batched Git reads preserve empty, repeated and individually large blobs', 
   copies.next().value.bytes.fill(0);
   assert.equal(copies.next().value.bytes.length, 0);
   assert.deepEqual(copies.next().value.bytes, small);
+  const sharedBytes = [...readGitBlobs(repo, [entry, entry], { shareDuplicateBytes: true })];
+  assert.strictEqual(sharedBytes[0].bytes, sharedBytes[1].bytes);
+  assert.deepEqual(sharedBytes[0].bytes, small);
   assert.throws(() => [...readGitBlobs(repo, [entry, { oid, size: 1 }])], /Inconsistent Git blob size/);
 });
 
@@ -362,13 +365,17 @@ test('batch quality-plan shares one status for staged and untracked paths and in
   write('reverted', 'current\n');
   git('add', '.');
   commit('current feedback');
-  const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
   const trace = path.join(tmp, 'trace.jsonl');
+  const previousTrace = process.env.GIT_TRACE2_EVENT;
   const plan = (base, paths, commands) => {
     fs.writeFileSync(trace, '');
-    const output = execFileSync(process.execPath, [cli, 'quality-plan', '--base', base, '--issue', '42',
-      '--review-reason', 'feedback'], { cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: trace } });
-    assert.deepEqual(JSON.parse(output).paths, paths);
+    try {
+      process.env.GIT_TRACE2_EVENT = trace;
+      assert.deepEqual(buildQualityPlan({ repo, base, issue: '42', 'review-reason': 'feedback' }).paths, paths);
+    } finally {
+      if (previousTrace === undefined) delete process.env.GIT_TRACE2_EVENT;
+      else process.env.GIT_TRACE2_EVENT = previousTrace;
+    }
     const starts = fs.readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
       .filter(event => event.event === 'start').map(event => event.argv);
     const pathQueries = starts.flatMap(args => args.filter(arg => ['rev-parse', 'status', 'diff', 'ls-files'].includes(arg)));
@@ -376,6 +383,9 @@ test('batch quality-plan shares one status for staged and untracked paths and in
   };
   write('untracked', 'new\n');
   plan('HEAD^', ['reverted', 'untracked'], ['rev-parse', 'diff', 'status']);
+  write('staged-only', 'staged and visible\n');
+  git('add', '--', 'staged-only');
+  plan('HEAD^', ['reverted', 'staged-only', 'untracked'], ['rev-parse', 'diff', 'status']);
   write('reverted', 'prior\n');
   write('staged-only', 'staged\n');
   git('add', '--', 'reverted', 'staged-only');
@@ -1108,6 +1118,7 @@ test('large impact queries retain glob semantics and skip unrelated directories'
     'a/b/notice.js', 'notice.js', 'root.cfg', '/top/sub', 'exact/file', '.bdd/skip', 'unmatched'];
   for (let i = 0; i < 75; i++) files.push('elsewhere/unchanged-' + i);
   const expected = findImpact(modules, files);
+  assert.deepEqual(findUnmatched(modules, files), expected.unmatched);
   assert.ok(expected.modules.find(m => m.name === 'unicode').files.includes('色/ς/x'));
   assert.ok(expected.unmatched.includes('K/file'));
   const unrelated = Array.from({ length: 120 }, (_, i) => ({ name: 'extra-' + i, paths: ['src/extra-' + i + '/**'] }));
@@ -1123,6 +1134,13 @@ test('large impact queries retain glob semantics and skip unrelated directories'
   tests = 0;
   assert.deepEqual(findImpact(wide, ['src/42/a.js']), { modules: [{ name: '42', files: ['src/42/a.js'] }], unmatched: [] });
   assert.equal(tests, 1);
+  assert.deepEqual(findUnmatched([...modules, ...unrelated], files), expected.unmatched);
+  for (const count of [8, 300]) {
+    const overlap = Array.from({ length: count }, (_, i) => ({ name: String(i), paths: ['src/**', 'src/file' + i + '*'] }));
+    tests = 0;
+    assert.deepEqual(findUnmatched(overlap, ['src/file0', '.bdd/artifact']), []);
+    assert.equal(tests, 1);
+  }
 });
 
 test('module impact and quality plans include both rename endpoints and staged-only content', t => {

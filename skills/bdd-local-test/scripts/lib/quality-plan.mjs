@@ -8,7 +8,7 @@ import { readGitBlobs } from './git-blobs.mjs';
 import { groupUnmatched } from './group-unmatched.mjs';
 import { changedPaths, commit, hasCollationTies, repoRoot, worktreePaths } from './git-changes.mjs';
 import { lint } from './module-lint.mjs';
-import { moduleIndex, findImpact, parseFeature, reviewableScenarios, hasMatchingScenarioTags } from './module-index.mjs';
+import { moduleIndex, findImpact, findUnmatched, parseFeature, reviewableScenarios, hasMatchingScenarioTags } from './module-index.mjs';
 import { git, probeCheckoutMetadata, treeEntriesAt } from './verification-git.mjs';
 import { previousWorktreeChanges } from './worktree-snapshot.mjs';
 import { resolveNewOutput, writeNewFile } from './write-new-file.mjs';
@@ -291,7 +291,7 @@ function batchChangedPaths(repo, base, head, revision) {
   const collect = status => {
     const changed = new Set(fromBase);
     const staged = status?.tracked ?? paths([...diff, '--cached', head, '--']);
-    if (staged.length) {
+    if (staged.some(p => !changed.has(p))) {
       // A saved feedback snapshot can differ from HEAD even when the index is untouched.
       const differsFromBase = new Set(paths([...diff, '--cached', base, '--']));
       for (const p of staged) if (differsFromBase.has(p)) changed.add(p);
@@ -406,7 +406,7 @@ function feedbackPlan(repo, opts, index, result, currentSources) {
     const { blobs, modes, sizes } = treeEntriesAt(repo, result.base, changedFeatures, { includeSizes: comparable });
     const regular = new Set(['100644', '100755']);
     const oldFiles = changedFeatures.filter(file => regular.has(modes[file]) && comparable.has(file));
-    const oldBlobs = readGitBlobs(repo, oldFiles.map(file => ({ oid: blobs[file], size: sizes[file] })));
+    const oldBlobs = readGitBlobs(repo, oldFiles.map(file => ({ oid: blobs[file], size: sizes[file] })), { shareDuplicateBytes: true });
     for (const file of changedFeatures) {
       if (modes[file] && (!regular.has(modes[file]) || features.get(file).feature.requiresFullFeature)) {
         requiredMappings.add(file);
@@ -479,14 +479,15 @@ function selectPlan(v, { repo, head, pinnedBase, issueScope, risk, staticPassed,
   const currentSources = compareFeatures ? new Map(paths.filter(p => /\.feature$/i.test(p)).map(p => [p, null])) : undefined;
   const index = moduleIndex(repo, { hashFeatures: true, retainedSources: currentSources });
   const problems = lint(index);
+  const docsOnly = paths.every(isDocumentation);
+  const fast = risk === 'LOW' && staticPassed && docsOnly && !checks;
+  const feedback = issueScope === 'batch' && !v.full && risk !== 'HIGH' && !(fast && !problems.length && paths.length);
   const reviewMappings = !problems.length && issueScope !== 'batch' && v['impact-scenario']?.length;
-  const impact = findImpact(index.modules, paths, { brief: !reviewMappings });
+  const impact = feedback ? { unmatched: findUnmatched(index.modules, paths) } : findImpact(index.modules, paths, { brief: !reviewMappings });
   const result = { head, base, ...(snapshot && { baseHead: snapshot.baseHead }), paths, risk: v['review-risk'] ?? risk, reviewReason: v['review-reason'],
     staticPassed, unmatched: impact.unmatched, lint: problems, ...(issueScope && { issue: v.issue, issueScope }),
     ...(batchPaths && { batchPaths, allChangedPaths: allPaths }), ...(checks && { engineeringChecks: checks }) };
-  const docsOnly = paths.every(isDocumentation);
-  const fast = risk === 'LOW' && staticPassed && docsOnly && !checks;
-  if (issueScope === 'batch' && !v.full && risk !== 'HIGH' && !(fast && !problems.length && paths.length)) {
+  if (feedback) {
     return feedbackPlan(repo, v, index, result, currentSources);
   }
   const affected = new Set(impact.modules.map(m => m.name));

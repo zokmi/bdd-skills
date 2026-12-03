@@ -270,11 +270,12 @@ function globRegex(glob) {
   return new RegExp('^' + pattern + '$', 'i');
 }
 
-function impactMatcher(modules, fileCount) {
+function impactMatcher(modules, fileCount, firstOnly = false) {
   // For short queries a linear scan is cheaper than building a directory index.
   const patternCount = modules.reduce((n, m) => n + m.paths.length, 0);
   if (patternCount < 256 && fileCount * patternCount < 8192) {
     const rules = modules.map(m => ({ name: m.name, patterns: m.paths.map(globRegex) }));
+    if (firstOnly) return file => rules.some(r => r.patterns.some(rx => rx.test(file)));
     return file => rules.filter(r => r.patterns.some(rx => rx.test(file)));
   }
 
@@ -285,7 +286,7 @@ function impactMatcher(modules, fileCount) {
     for (const glob of module.paths) {
       const existing = byGlob.get(glob);
       if (existing) {
-        if (existing.index !== index && existing.also?.at(-1) !== index) {
+        if (!firstOnly && existing.index !== index && existing.also?.at(-1) !== index) {
           (existing.also ??= []).push(index);
         }
         continue;
@@ -306,19 +307,20 @@ function impactMatcher(modules, fileCount) {
   }
   let previousDirectory, directoryRules;
   return file => {
-    const found = new Set();
+    const found = firstOnly ? null : new Set();
     function check(rules) {
       for (const rule of rules) {
-        if (!rule.also && found.has(rule.index)) continue;
+        if (!rule.also && found?.has(rule.index)) continue;
         // Most directory buckets never match a changed path.
         rule.regex ??= globRegex(rule.glob);
         if (rule.regex.test(file)) {
+          if (firstOnly) return true;
           found.add(rule.index);
           if (rule.also) for (const index of rule.also) found.add(index);
         }
       }
     }
-    check(general);
+    if (check(general)) return true;
     // Sorted changes commonly share the same directory. Reuse its candidate buckets only.
     const directory = file.slice(0, file.lastIndexOf('/') + 1);
     if (directory !== previousDirectory) {
@@ -330,7 +332,8 @@ function impactMatcher(modules, fileCount) {
       }
       previousDirectory = directory;
     }
-    for (const rules of directoryRules) check(rules);
+    for (const rules of directoryRules) if (check(rules)) return true;
+    if (firstOnly) return false;
     return [...found].sort((a, b) => a - b).map(i => modules[i]);
   };
 }
@@ -373,6 +376,13 @@ function matchImpact(modules, files, brief = false, countUnmatched = false) {
 
 function findImpact(modules, paths, { brief = false } = {}) {
   return matchImpact(modules, impactPaths(paths), brief);
+}
+
+export function findUnmatched(modules, paths) {
+  const files = impactPaths(paths);
+  if (!files.length) return [];
+  const covered = impactMatcher(modules.filter(m => !m.error), files.length, true);
+  return files.filter(file => !covered(file));
 }
 
 export function repositoryImpact(repo, paths, { brief = false, countUnmatched = false } = {}) {
