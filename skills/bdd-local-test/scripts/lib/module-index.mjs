@@ -219,9 +219,13 @@ function nextId(m) {
     const digits = match[2].replace(/^0+(?=\d)/, '');
     if (digits.length > max.length || (digits.length === max.length && digits > max)) max = digits;
   }
+  function considerRows(rows) {
+    for (const row of rows) for (const id of row.ids) consider(id);
+  }
   for (const id of m.removed) consider(id);
   for (const f of m.features()) {
-    for (const s of f.scenarios.concat(f.unindexedScenarios || [])) for (const id of s.ids) consider(id);
+    considerRows(f.scenarios);
+    if (f.unindexedScenarios) considerRows(f.unindexedScenarios);
   }
   return m.prefix + '-' + String(BigInt(max) + 1n).padStart(2, '0');
 }

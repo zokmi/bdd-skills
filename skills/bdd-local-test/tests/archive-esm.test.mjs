@@ -455,12 +455,13 @@ test('a malformed index or unfinished mask operation leaves the archive unpublis
   await mkdir(f.root);
   const index = path.join(f.root, 'index.jsonl');
   const archive = path.join(f.root, 'test.zip');
+  const publish = () => archiveCommand(['--dir', f.dir, '--archive-root', f.root, '--destination', archive]);
   await writeFile(index, 'bad index');
-  await assert.rejects(f.command('--destination', archive));
+  await assert.rejects(publish(), SyntaxError);
   assert.deepEqual(await readdir(f.root), ['index.jsonl']);
   assert.equal(await readFile(index, 'utf8'), 'bad index');
   await writeFile(path.join(f.dir, 'masking.json.lock'), 'pending');
-  await assert.rejects(f.command('--destination', archive), /稍後重試/);
+  await assert.rejects(publish(), /稍後重試/);
   assert.deepEqual(await readdir(f.root), ['index.jsonl']);
 });
 

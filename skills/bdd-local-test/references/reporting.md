@@ -11,7 +11,7 @@
 
 同一張 issue 接到新回饋時，在〈驗證階段與範圍〉指明本批回饋、上批實測快照或調整前的基準 commit、候選版本及受影響行為。通過、失敗、阻塞與未執行各欄合計本批選入的業務情境與工程檢查，四項計數均須為非負安全整數。前批未受影響的結果保留在原輪次；引用時附原版本。若前批仍有未解問題，保留其狀態，只有本批涉及的項目才進入本輪清單。
 
-有實測的輪次依[驗證紀錄寫入指引](verification-record.md)在受測工作區保存結果，再切換版本或清理。整理既有結果時，報告引用原輪次與受測 SHA。填寫〈版本紀錄〉可依回執使用 [`verification-round --part result`](verification-round.md)；填寫〈受測 commit〉再選 `--part commits`。
+有實測的輪次依[驗證紀錄寫入指引](verification-record.md)在受測工作區保存結果，再切換版本或清理。整理既有結果時，報告引用原輪次與受測 SHA。填寫〈版本紀錄〉可依回執使用 [`verification-round --part result`](verification-round.md)；填寫〈受測 commit〉再選 `--part commit-subjects`。
 
 **報告必須註記 git commit**：標題表格的「repo」「測試版本」寫完整資訊，〈版本紀錄〉逐輪列出 repo、分支、受測 HEAD（短 SHA）、
 工作區是否乾淨與結果統計，〈受測 commit〉列出本輪涵蓋的每個 commit（短 SHA＋標題）。

@@ -12,6 +12,8 @@ node "<skill 目錄>/scripts/bdd.mjs" verification-round --file "<verificationPa
 
 交接上批快照或排查快照不可讀時，用 `--part snapshot` 取得該輪的 repo、紀錄時間與原始 `worktreeSnapshot`（含受測 HEAD、tree、單號、輸出目錄與本機 ref）。舊輪缺少快照時維持省略；實際 Git 物件與引用由後續選測核對。
 
+報告只列 SHA 與標題時，`--part commit-subjects` 依原順序回傳每筆提交的 `sha`、`subject`，重複的提交也保留。舊輪次缺少的欄位維持省略。
+
 `commits` 保留該輪每筆 commit 的原始順序及欄位，供還原例外對照。`--part scenarios` 讀取情境；只核對特定 Feature 時可重複加 `--path "<原紀錄 Feature 路徑>"`，依原序保留每個符合項目的角色、ID 與版本，任何指定路徑未記錄時整批停止。`files` 讀取檔案版本、模式、範圍、比較基準（`base` 與 `baseRef`）及異動路徑，`engineering` 讀取工程檢查 ID 與來源。抽查特定工程項目時用 `--part engineering --check "<ID>"`，可重複指定。各欄仍依紀錄順序，任何 ID 未登記就停止。舊輪次缺少來源時仍保留原狀。各投影均附 `roundIndex` 與 `head`，舊紀錄缺少的欄位維持省略。抽查個別檔案時，在 `--part files` 後逐次加入 `--path "<原紀錄的 repo 相對路徑>"`。只輸出所選檔案的原雜湊、模式與異動狀態，已記錄的刪除值保留 `null`；任一路徑未記錄時整批停止。省略 `--part` 或指定 `round` 可取得完整單輪。索引或 HEAD 不符時命令以結束碼 2 停止。
 
 ## 還原精簡比對

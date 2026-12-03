@@ -293,22 +293,13 @@ test('mixed and truncated histories classify original SHAs, tag objects and miss
 test('records touched paths and ordered subjects in one Git query across explicit commits', t => {
   const { repo, output, git, base, args } = fixture(t);
   git('config', 'core.logAllRefUpdates', 'true');
-  git('switch', '-qc', 'side');
-  fs.writeFileSync(path.join(repo, 'only-on-side'), 'side');
-  git('add', '.');
-  git('commit', '-qm', 'side');
-  git('switch', 'main');
-
   const name = process.platform === 'win32' ? '[暫存] file' : '[暫存]\nfile';
-  fs.writeFileSync(path.join(repo, name), 'temporary');
-  fs.mkdirSync(path.join(repo, '.bdd'));
-  fs.writeFileSync(path.join(repo, '.bdd', 'note'), 'internal');
-  git('add', '-f', '.');
-  git('commit', '-qm', '加入暫存檔');
-  fs.unlinkSync(path.join(repo, name));
-  git('add', '-u');
-  git('commit', '-qm', 'remove');
-  git('merge', '--no-ff', '-qm', 'merge side', 'side');
+  checkoutGraph(repo, base, [
+    ['side', ['base'], { 'only-on-side': 'side' }],
+    ['added', ['base'], { [name]: 'temporary', '.bdd/note': 'internal' }, '加入暫存檔'],
+    ['remove', ['added'], { [name]: null }],
+    ['joined', ['remove', 'side'], { 'only-on-side': 'side' }, 'merge side'],
+  ]);
   const [merge, remove, add, sideBlob, blob] = git('rev-parse',
     'HEAD', 'HEAD^1', 'HEAD^1^', 'HEAD:only-on-side', base + ':readme').split(/\r?\n/);
 
@@ -466,8 +457,8 @@ function checkoutGraph(repo, base, commits) {
       commands.push((i === 0 ? 'from ' : 'merge ') + marks.get(parent));
     });
     for (const [file, contents] of Object.entries(files)) {
-      if (contents === null) commands.push('D ' + file);
-      else commands.push('M 100644 inline ' + file, 'data ' + Buffer.byteLength(contents), contents);
+      if (contents === null) commands.push('D ' + JSON.stringify(file));
+      else commands.push('M 100644 inline ' + JSON.stringify(file), 'data ' + Buffer.byteLength(contents), contents);
     }
     commands.push('');
     marks.set(name, mark);

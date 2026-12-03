@@ -26,8 +26,9 @@ async function exists(file) {
 }
 
 function briefArchive(root, { archive, issue, topic, status, exists, attachments, legacy, recompressed }) {
+  const relative = path.relative(root, archive);
   return {
-    archive: within(root, archive) ? path.relative(root, archive) || '.' : path.resolve(archive),
+    archive: insideRelativePath(relative) ? relative || '.' : path.resolve(archive),
     issue, topic, status, exists, attachments,
     ...(legacy && { legacy }), ...(recompressed && { recompressed }),
   };
@@ -129,7 +130,10 @@ async function markArchive(index, opts) {
 }
 
 function within(root, file) {
-  const relative = path.relative(root, file);
+  return insideRelativePath(path.relative(root, file));
+}
+
+function insideRelativePath(relative) {
   return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 }
 

@@ -33,7 +33,7 @@ test('verification-round reads the selected receipt index and projects original 
       { path: 'other.feature', ids: ['OTHER-01'], role: 'regression' },
       { path: '訂單.feature', ids: ['ORD-02'], role: 'regression' },
     ],
-    commits: [{ sha: head, subject: 'same' }, { sha: head, subject: 'again' }],
+    commits: [{ sha: head, subject: 'same', patchId: 'c'.repeat(40) }, { sha: head, subject: 'again', patchId: '' }],
     engineeringChecks: ['DB-01', 'CLI-01', 'OLD-01'],
     engineeringSources: [{ id: 'CLI-01', path: 'tool.sh' }, { id: 'DB-01', path: '舊檔名.txt' }],
   };
@@ -57,6 +57,8 @@ test('verification-round reads the selected receipt index and projects original 
     assert.deepEqual(printed, { roundIndex: index, head, ...fields });
   }
   expectPart(0, 'commits', { commits: round.commits });
+  expectPart(0, 'commit-subjects', { commits: [{ sha: head, subject: 'same' }, { sha: head, subject: 'again' }] });
+  expectPart(1, 'commit-subjects', {});
   expectPart(0, 'snapshot', { repo: round.repo, recordedAt: round.recordedAt, worktreeSnapshot: round.worktreeSnapshot });
   expectPart(1, 'snapshot', {});
   expectPart(0, 'result', {
