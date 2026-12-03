@@ -11,6 +11,7 @@ import { promisify } from 'node:util';
 import { runParallelCommand } from './parallel-command-fixture.mjs';
 import { hasEngineeringCoverage, validateEngineeringChecks } from '../scripts/lib/engineering-checks.mjs';
 import { resolveNewOutput } from '../scripts/lib/write-new-file.mjs';
+import { qualityPlan } from '../scripts/lib/quality-plan.mjs';
 import { approvedRepoKey, compareApprovedPlan, loadApprovedPlan, parallelPlan } from '../scripts/lib/parallel-plan.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
@@ -50,9 +51,10 @@ test('engineering-only feedback can be reviewed and assigned with its changed pa
   const checks = [{ id: 'build-matrix', path: 'build.yml', action: 'Run the matrix', expected: 'All jobs pass', evidence: 'Job logs' }];
   const input = path.join(dir, 'checks.json');
   const source = path.join(dir, 'selection.json');
-  const quality = (...args) => spawnSync(process.execPath, [cli, 'quality-plan', '--repo', repo, '--base', base, '--issue', '42',
-    '--review-reason', 'Only the build changed', '--static-passed', '--impact-complete', '--engineering-checks', input, ...args],
-  { encoding: 'utf8' });
+  const qualityArgs = ['--repo', repo, '--base', base, '--issue', '42', '--review-reason', 'Only the build changed',
+    '--static-passed', '--impact-complete', '--engineering-checks', input];
+  const quality = (...args) => spawnSync(process.execPath, [cli, 'quality-plan', ...qualityArgs, ...args], { encoding: 'utf8' });
+  const localQuality = (...args) => runParallelCommand(t, qualityPlan, [...qualityArgs, ...args]);
   writeJson(input, checks);
   const selection = quality('--run-id', plan.runId, '--output', source);
   assert.equal(selection.status, 0, selection.stderr);
@@ -99,6 +101,12 @@ test('engineering-only feedback can be reviewed and assigned with its changed pa
   const extraPaths = [checks[0].path];
   Object.defineProperty(extraPaths, 1, { get() { throw new Error('Read unrelated changed path'); } });
   assert.deepEqual(validateEngineeringChecks(checks, extraPaths), checks);
+  const repeated = Array.from({ length: 128 }, (_, i) => ({ ...checks[0], id: 'check-' + i }));
+  const absolute = t.mock.method(path.win32, 'isAbsolute');
+  try {
+    assert.equal(validateEngineeringChecks(repeated, selected.paths), repeated);
+    assert.equal(absolute.mock.callCount(), 1);
+  } finally { absolute.mock.restore(); }
   assert.throws(() => validate([]), /fewer than 1 item/);
   assert.throws(() => validate([checks[0], checks[0]]), /duplicate engineering check ID: build-matrix/);
   assert.throws(() => validate([{ ...checks[0], action: ' ' }]), /\/0\/action must match pattern/);
@@ -109,12 +117,12 @@ test('engineering-only feedback can be reviewed and assigned with its changed pa
   writeJson(input, checks);
   const orderSource = 'order-list.js';
   fs.writeFileSync(path.join(repo, orderSource), 'export const showOrders = true;\n');
-  assert.equal(JSON.parse(quality().stdout).bddStatus, 'BLOCKED');
-  const full = JSON.parse(quality('--full').stdout);
+  assert.equal(JSON.parse(localQuality().stdout).bddStatus, 'BLOCKED');
+  const full = JSON.parse(localQuality('--full').stdout);
   assert.ok(full.selected.some(f => f.scenarios.some(s => s.ids.includes('OR-01'))));
   assert.equal(full.bddStatus, 'BLOCKED', 'FULL cannot stand in for mapping a second changed file');
   const mixedSource = path.join(dir, 'mixed-selection.json');
-  const mixed = quality('--impact-scenario', orderSource + '=OR-01', '--run-id', plan.runId, '--output', mixedSource);
+  const mixed = localQuality('--impact-scenario', orderSource + '=OR-01', '--run-id', plan.runId, '--output', mixedSource);
   assert.equal(mixed.status, 0, mixed.stderr);
   const mixedSelection = JSON.parse(fs.readFileSync(mixedSource));
   assert.deepEqual(mixedSelection.selected.map(f => [f.feature, f.scenarios.flatMap(s => s.ids)]), [[feature, ['OR-01']]]);

@@ -24,21 +24,25 @@ export function validateEngineeringChecks(checks, paths) {
     throw new Error('Invalid engineering checks: ' + (error.instancePath || '/') + ' ' + error.message);
   }
   if (!Array.isArray(paths)) throw new Error('Engineering checks require explicit batch paths');
-  const missing = new Set(checks.map(check => check.path));
+  const missing = new Set();
+  for (const check of checks) missing.add(check.path);
   for (const file of paths) {
     missing.delete(file);
     if (!missing.size) break;
   }
   const ids = new Set();
+  let previousPath;
   for (const check of checks) {
     if (check.id !== check.id.trim() || /[\r\n]/.test(check.id) || ids.has(check.id)) {
       throw new Error('Invalid or duplicate engineering check ID: ' + check.id);
     }
     ids.add(check.id);
+    if (check.path === previousPath) continue;
     if (missing.has(check.path) || path.win32.isAbsolute(check.path) || check.path.includes('\\') ||
         check.path.split('/').some(part => !part || part === '.' || part === '..') || /\.feature$/i.test(check.path)) {
       throw new Error('Engineering check must reference a changed non-Feature path in this batch: ' + check.path);
     }
+    previousPath = check.path;
   }
   return checks;
 }

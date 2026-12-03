@@ -7,7 +7,7 @@ import { approvedPlan, assignment } from './parallel-validators.mjs';
 import { captureApprovedRevision } from './approved-revision.mjs';
 import { validateBatchScope } from './approved-batch.mjs';
 import { repoRoot } from './git-changes.mjs';
-import { checkScenarioIds, declaredScenarioIds, readFeature } from './module-index.mjs';
+import { checkScenarioIds, readDeclaredScenarioIds } from './module-index.mjs';
 import { sha256File } from './mask-ledger.mjs';
 import { pathKey } from './summary-evidence.mjs';
 import { git } from './verification-git.mjs';
@@ -218,7 +218,7 @@ function liveRevisionIssues(groups, assignments = [], checkFeatures = true, issu
           const file = path.join(repo, scenario.feature);
           available = featureIds.get(file);
           if (!available) {
-            available = declaredScenarioIds(readFeature(file, repo));
+            available = readDeclaredScenarioIds(fs.readFileSync(file));
             featureIds.set(file, available);
           }
           previousFeature = scenario.feature;

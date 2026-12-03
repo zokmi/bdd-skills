@@ -5,7 +5,7 @@ import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { hasEngineeringCoverage } from './engineering-checks.mjs';
 import { commit, fullCommitId, repoRoot } from './git-changes.mjs';
 import { readGitBlobs } from './git-blobs.mjs';
-import { checkScenarioIds, declaredScenarioIds, parseFeature } from './module-index.mjs';
+import { checkScenarioIds, readDeclaredScenarioIds } from './module-index.mjs';
 import { git, repoIdentity, treeEntriesAt } from './verification-git.mjs';
 import { readContract } from './parallel-contracts.mjs';
 import {
@@ -17,7 +17,6 @@ import { artifact, checkModifiedPaths, checkSeparateDirectories, groupEvidenceCh
 const statusFields = { passed: 'passed', failed: 'failed', blocked: 'blocked', 'not-run': 'notRun' };
 const counts = () => ({ passed: 0, failed: 0, blocked: 0, 'not-run': 0 });
 const key = (...parts) => JSON.stringify(parts.map(s => s.toLowerCase()));
-const featureRole = (feature, role) => JSON.stringify([pathKey(feature), role]);
 const label = s => s.feature + '|' + s.id;
 
 function checkoutIdentity(target) {
@@ -185,7 +184,7 @@ function historicalFeatureReader(submissions) {
         }
         const byBlob = new Map();
         for (const { oid, bytes } of readGitBlobs(repo, entries.values())) {
-          byBlob.set(oid, declaredScenarioIds(parseFeature(bytes, entries.get(oid).file)));
+          byBlob.set(oid, readDeclaredScenarioIds(bytes));
         }
         for (const file of paths) if (byBlob.has(blobs[file])) ids.set(file, byBlob.get(blobs[file]));
       } catch { /* Retry each requested path below if the shared Git read failed. */ }
@@ -193,7 +192,7 @@ function historicalFeatureReader(submissions) {
     }
     if (!ids.has(feature)) {
       const source = git(repo, ['cat-file', 'blob', head + ':' + feature]);
-      ids.set(feature, declaredScenarioIds(parseFeature(source, feature)));
+      ids.set(feature, readDeclaredScenarioIds(source));
     }
     const available = ids.get(feature);
     if (available === null) throw new Error('Feature is absent from recorded commit ' + head + ': ' + feature);
@@ -206,17 +205,20 @@ function recordedScenarios(round, submitted) {
   if (!submitted.length) return recorded;
   const wanted = new Map();
   for (const s of submitted) {
-    const key = featureRole(s.feature, s.kind);
-    let ids = wanted.get(key);
-    if (!ids) wanted.set(key, ids = new Map());
+    const feature = pathKey(s.feature);
+    let roles = wanted.get(feature);
+    if (!roles) wanted.set(feature, roles = new Map());
+    let ids = roles.get(s.kind);
+    if (!ids) roles.set(s.kind, ids = new Map());
     const id = s.id.toLowerCase();
     // Duplicate submissions are diagnosed in result order by checkResults.
     if (!ids.has(id)) ids.set(id, s);
   }
   for (const s of round.scenarios) {
     if (typeof s?.path !== 'string' || typeof s.role !== 'string' || !Array.isArray(s.ids) || s.blob === null) continue;
-    const key = featureRole(s.path, s.role);
-    const ids = wanted.get(key);
+    const feature = pathKey(s.path);
+    const roles = wanted.get(feature);
+    const ids = roles?.get(s.role);
     if (!ids) continue;
     for (const value of s.ids) {
       if (typeof value !== 'string') continue;
@@ -225,7 +227,11 @@ function recordedScenarios(round, submitted) {
       if (!row) continue;
       recorded.add(row);
       ids.delete(id);
-      if (!ids.size) { wanted.delete(key); break; }
+      if (!ids.size) {
+        roles.delete(s.role);
+        if (!roles.size) wanted.delete(feature);
+        break;
+      }
     }
     if (!wanted.size) break;
   }
@@ -354,6 +360,7 @@ function collectSummary(assignments, destination, planFile, queries) {
   const submissions = assignments.map((file, index) => {
     const groupIssues = [];
     const a = records[index];
+    records[index] = null;
     const root = path.resolve(a.outputDir);
     checkSeparateDirectories(root, destination);
     runId ??= a.runId;
@@ -376,7 +383,10 @@ function collectSummary(assignments, destination, planFile, queries) {
     const prepared = prepareGroupResults(root, a, group, groupIssues, versions, checkout, approved?.revision, queries);
     const bound = approved?.submissions === 1 && a.runId === runId && matchesPlanReference(plan, a) &&
       approved.repo === approvedRepoKey(a.target.repo) && matchesApprovedTarget(approved.revision, a.target);
-    return { a, checkout, approved, bound, prepared, groupIssues };
+    // Permissions, environment and version details are only needed during preparation.
+    const { groupId, scenarios, engineeringChecks, resources } = a;
+    const assignment = { groupId, repo: a.target.repo, scenarios, engineeringChecks, resources };
+    return { a: assignment, checkout, approved, bound, prepared, groupIssues };
   });
   const historicalFeatures = historicalFeatureReader(submissions);
   for (const { a, checkout, approved, bound, prepared, groupIssues } of submissions) {
@@ -415,7 +425,7 @@ function collectSummary(assignments, destination, planFile, queries) {
       else if (actual.kind !== s.kind) issues.push('Scenario kind mismatch: ' + label(s));
       else status = actual.status;
       if (!plan) {
-        scenarios.push({ groupId: a.groupId, repo: a.target.repo, ...s, status });
+        scenarios.push({ groupId: a.groupId, repo: a.repo, ...s, status });
       } else if (bound) {
         const row = approved.rows.get(id);
         if (row && sameApprovedScenario(row, s, plan.scope === 'batch')) row.status = status;
