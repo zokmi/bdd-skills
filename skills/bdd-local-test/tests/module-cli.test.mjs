@@ -115,9 +115,6 @@ test('feedback selection reads old Feature blobs in one process and preserves ma
   fs.writeFileSync(path.join(outside, 'MODULE.md'), '---\nprefix: BI\npaths:\n  - billing/**\n---\n');
   fs.writeFileSync(path.join(outside, 'billing.feature'), '@BI-01 @#99 @API\nScenario: bill the customer\n');
   git('add', '.');
-  const oldPath = dir + '/舊模式.feature';
-  const oid = git('rev-parse', ':' + oldPath);
-  git('update-index', '--cacheinfo', '120000', oid, oldPath);
   git('-c', 'commit.gpgsign=false', 'commit', '-qm', 'baseline');
   const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
   const trace = path.join(tmp, 'trace.ndjson');
@@ -127,11 +124,18 @@ test('feedback selection reads old Feature blobs in one process and preserves ma
     cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: trace },
   });
   assert.equal(partial.status, 0, partial.stderr);
-  assert.ok(JSON.parse(partial.stdout).blockers[0].includes('stable.feature'));
+  const partialPlan = JSON.parse(partial.stdout);
+  assert.deepEqual(partialPlan.paths, [dir + '/stable.feature']);
+  assert.ok(partialPlan.blockers[0].includes('stable.feature'));
   const starts = fs.readFileSync(trace, 'utf8').trim().split('\n').map(JSON.parse).filter(e => e.event === 'start');
   assert.ok(!starts.some(e => e.argv.includes('cat-file')));
   assert.deepEqual(starts.filter(e => e.argv.includes('ls-tree')).map(e => e.argv.includes('-lz')), [false]);
   write('stable.feature', content('07', '既有回歸'));
+  // Record the historical symlink only for the phase that replaces it with a regular Feature.
+  const oldPath = dir + '/舊模式.feature';
+  const oid = git('rev-parse', ':' + oldPath);
+  git('update-index', '--cacheinfo', '120000', oid, oldPath);
+  git('-c', 'commit.gpgsign=false', 'commit', '-qm', 'record old Feature mode');
   git('rm', '--cached', '--quiet', '--', oldPath);
   fs.unlinkSync(path.join(repo, dir, 'deleted.feature'));
   write('a.feature', content('01', '已退款💸'));
