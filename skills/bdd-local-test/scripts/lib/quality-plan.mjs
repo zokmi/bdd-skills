@@ -87,7 +87,10 @@ function previewFeatures(selected, paths, compact) {
 }
 
 function readPreview(v) {
-  const allowed = ['read-preview', 'sha256', 'feature', 'section', 'compact', 'group-unmatched'];
+  const allowed = ['read-preview', 'sha256', 'feature', 'section', 'check', 'compact', 'group-unmatched'];
+  if (v.check && (v.section !== 'engineering-checks' || v.check.some(id => !id.trim()))) {
+    throw new Error('--check <ID> 須搭配 --section engineering-checks');
+  }
   const diagnosticSections = ['lint', 'blockers', 'unmatched'];
   if (v.compact && !v.feature) throw new Error('--read-preview 的 --compact 須搭配 --feature');
   if (!v['read-preview']?.trim() || !/^[a-f\d]{64}$/i.test(v.sha256 ?? '') ||
@@ -109,9 +112,21 @@ function readPreview(v) {
     }
     return { bddStatus, staticPassed, paths: plan.paths };
   }
-  const { engineeringChecks = [] } = plan;
+  let { engineeringChecks = [] } = plan;
   if ((v.section === 'engineering' || v.section === 'engineering-checks') && !Array.isArray(engineeringChecks)) {
     throw new Error('無效的選測預覽檔：engineeringChecks 須為陣列');
+  }
+  if (v.check) {
+    const requested = new Set(v.check);
+    const found = new Set();
+    engineeringChecks = engineeringChecks.filter(row => {
+      if (!requested.has(row?.id)) return false;
+      found.add(row.id);
+      return true;
+    });
+    for (const id of requested) {
+      if (!found.has(id)) throw new Error('預覽檔找不到工程檢查：' + id);
+    }
   }
   if (diagnosticSections.includes(v.section) || v.section === 'engineering-checks') {
     if (!Array.isArray(blockers)) throw new Error('無效的選測預覽檔：blockers 須為陣列');
@@ -129,7 +144,7 @@ export function qualityPlan(args) {
   const { values: v } = parseArgs({ args, options: {
     repo: string, base: string, 'previous-verification': string, 'review-risk': string, 'issue-scope': string,
     output: string, 'run-id': string, 'engineering-checks': string, compact: boolean, 'preview-output': string, brief: boolean,
-    'read-preview': string, sha256: string, feature: { type: 'string', multiple: true }, section: string, 'group-unmatched': boolean,
+    'read-preview': string, sha256: string, feature: { type: 'string', multiple: true }, section: string, check: { type: 'string', multiple: true }, 'group-unmatched': boolean,
     'review-reason': string, 'static-passed': boolean, 'impact-complete': boolean, issue: string, full: boolean,
     'impact-scenario': { type: 'string', multiple: true }, 'batch-path': { type: 'string', multiple: true },
   } });
@@ -138,7 +153,7 @@ export function qualityPlan(args) {
     throw new Error('--group-unmatched 須搭配 --read-preview 的診斷查詢或 --section engineering／unmatched');
   }
   if (v.brief && previewFile === undefined) throw new Error('--brief 須搭配 --preview-output');
-  if (v['read-preview'] !== undefined || v.sha256 !== undefined || v.feature !== undefined || v.section !== undefined) {
+  if (v['read-preview'] !== undefined || v.sha256 !== undefined || v.feature !== undefined || v.section !== undefined || v.check !== undefined) {
     console.log(JSON.stringify(readPreview(v)));
     return 0;
   }

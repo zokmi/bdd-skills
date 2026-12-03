@@ -17,15 +17,16 @@ const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
 const run = promisify(execFile);
 const sha = data => createHash('sha256').update(data).digest('hex').toUpperCase();
 const payload = Buffer.from('已封存的證據');
+const payloadDigest = sha(payload);
 const topic = '123-[測試]';
 
 const fixtureArchives = new Map();
-async function writeFixtureArchive(zip, key, entries) {
+async function writeFixtureArchive(zip, key, makeEntries) {
   let stored = fixtureArchives.get(key);
   if (stored) {
     fs.writeFileSync(zip, stored.bytes, { flag: 'wx' });
   } else {
-    await writeZip(zip, entries);
+    await writeZip(zip, makeEntries());
     const bytes = fs.readFileSync(zip);
     stored = { bytes, sha256: sha(bytes) };
     fixtureArchives.set(key, stored);
@@ -45,13 +46,14 @@ async function fixture(t) {
   fs.writeFileSync(path.join(evidence, 'a.txt'), payload);
   fs.writeFileSync(path.join(output, 'REPORT.md'), 'keep');
   const index = path.join(root, 'index.jsonl');
-  const manifest = { schema: 2, topic, aliases: { 'evidence/b.txt': 'evidence/a.txt' },
-    files: Object.fromEntries(['evidence/a.txt', 'evidence/b.txt'].map(name => [name, { sha256: sha(payload), size: payload.length }])) };
   async function publish({ owner = repo, archiveTopic = topic, omit = false } = {}) {
-    const m = { ...manifest, topic: archiveTopic };
-    const entries = [{ name: archiveTopic + '/bdd-manifest.json', data: Buffer.from(JSON.stringify(m)) }];
-    if (!omit) entries.push({ name: archiveTopic + '/evidence/a.txt', data: payload });
-    const { bytes, sha256 } = await writeFixtureArchive(zip, JSON.stringify([archiveTopic, omit]), entries);
+    const { bytes, sha256 } = await writeFixtureArchive(zip, JSON.stringify([archiveTopic, omit]), () => {
+      const manifest = { schema: 2, topic: archiveTopic, aliases: { 'evidence/b.txt': 'evidence/a.txt' },
+        files: Object.fromEntries(['evidence/a.txt', 'evidence/b.txt'].map(name => [name, { sha256: payloadDigest, size: payload.length }])) };
+      const entries = [{ name: archiveTopic + '/bdd-manifest.json', data: Buffer.from(JSON.stringify(manifest)) }];
+      if (!omit) entries.push({ name: archiveTopic + '/evidence/a.txt', data: payload });
+      return entries;
+    });
     const created = { event: 'created', archive: zip, repo: owner, topic, sha256, bytes: bytes.length };
     const status = { event: 'status', archive: zip, status: 'uploaded-verified', attachments: ['1'] };
     fs.writeFileSync(index, JSON.stringify(created) + '\n' + JSON.stringify(status) + '\n');
@@ -180,9 +182,11 @@ test('keeps evidence added while the original directory is being staged', async 
 
 async function writeBatchArchive(zip, name) {
   const file = 'evidence/a.txt';
-  const manifest = { schema: 2, topic: name, files: { [file]: { sha256: sha(payload) } } };
-  const { sha256 } = await writeFixtureArchive(zip, name, [{ name: name + '/' + file, data: payload },
-    { name: name + '/bdd-manifest.json', data: Buffer.from(JSON.stringify(manifest)) }]);
+  const { sha256 } = await writeFixtureArchive(zip, name, () => {
+    const manifest = { schema: 2, topic: name, files: { [file]: { sha256: payloadDigest } } };
+    return [{ name: name + '/' + file, data: payload },
+      { name: name + '/bdd-manifest.json', data: Buffer.from(JSON.stringify(manifest)) }];
+  });
   return sha256;
 }
 

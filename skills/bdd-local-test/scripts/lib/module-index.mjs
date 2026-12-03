@@ -254,6 +254,7 @@ function impactMatcher(modules, fileCount) {
       }
     }
   }
+  let previousDirectory, directoryRules;
   return file => {
     const found = new Set();
     function check(rules) {
@@ -265,11 +266,18 @@ function impactMatcher(modules, fileCount) {
       }
     }
     check(general);
-    const key = file.toLowerCase();
-    for (let slash = key.indexOf('/'); slash >= 0; slash = key.indexOf('/', slash + 1)) {
-      const rules = byDirectory.get(key.slice(0, slash + 1));
-      if (rules) check(rules);
+    // Sorted changes commonly share the same directory. Reuse its candidate buckets only.
+    const directory = file.slice(0, file.lastIndexOf('/') + 1);
+    if (directory !== previousDirectory) {
+      directoryRules = [];
+      const key = directory.toLowerCase();
+      for (let slash = key.indexOf('/'); slash >= 0; slash = key.indexOf('/', slash + 1)) {
+        const rules = byDirectory.get(key.slice(0, slash + 1));
+        if (rules) directoryRules.push(rules);
+      }
+      previousDirectory = directory;
     }
+    for (const rules of directoryRules) check(rules);
     return [...found].sort((a, b) => a - b).map(i => modules[i]);
   };
 }

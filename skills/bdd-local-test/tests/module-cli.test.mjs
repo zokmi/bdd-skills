@@ -808,7 +808,10 @@ test('stored preview reads requested Features in order once and returns engineer
   const returns = { feature: '退貨.feature', scenarios: [], requiresFullFeature: true };
   const diagnostics = { bddStatus: 'BLOCKED', staticPassed: false, blockers: ['review pending'],
     lint: [{ rule: 'missing-method-tag' }], unmatched: ['other.js', '文 件/a b.js', '文 件/a b.js', 'other.js', '文 件/[x].js'] };
-  const engineeringChecks = [{ id: 'ENG-01', path: 'config.json', action: 'parse', expected: 'valid JSON', evidence: 'parse.log' }];
+  const engineeringChecks = [
+    { id: 'ENG-01', path: 'config.json', action: 'parse', expected: 'valid JSON', evidence: 'parse.log' },
+    { id: 'ENG-02', path: 'config.json', action: 'validate', expected: 'valid schema', evidence: 'schema.log' },
+  ];
   const bytes = JSON.stringify({ selected: [returns, orders, returns], engineeringChecks, ...diagnostics });
   fs.writeFileSync(file, bytes);
   const args = ['--read-preview', file, '--sha256', createHash('sha256').update(bytes).digest('hex')];
@@ -844,6 +847,12 @@ test('stored preview reads requested Features in order once and returns engineer
     counts: { lint: 1, unmatched: unmatched.length, blockers: 1 } };
   qualityPlan([...args, '--section', 'engineering-checks']);
   assert.deepEqual(output.pop(), { ...header, engineeringChecks });
+  qualityPlan([...args, '--section', 'engineering-checks', '--check', 'ENG-02', '--check', 'ENG-02']);
+  assert.deepEqual(output.pop(), { ...header, engineeringChecks: [engineeringChecks[1]] });
+  qualityPlan([...args, '--section', 'engineering-checks', '--check', 'ENG-02', '--check', 'ENG-01']);
+  assert.deepEqual(output.pop(), { ...header, engineeringChecks });
+  assert.throws(() => qualityPlan([...args, '--section', 'engineering-checks', '--check', 'ENG-02', '--check', 'missing']), /missing/);
+  assert.throws(() => qualityPlan([...args, '--check', 'ENG-02']), /--check/);
   assert.throws(() => qualityPlan([...args, '--section', 'engineering-checks', '--group-unmatched']), /--group-unmatched/);
   for (const name of ['blockers', 'lint', 'unmatched']) {
     qualityPlan([...args, '--section', name]);

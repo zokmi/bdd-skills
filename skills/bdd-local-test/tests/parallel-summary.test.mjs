@@ -185,11 +185,15 @@ test('parallel summary checks masking hashes and verification rounds, deduplicat
   const nonexistent = '1'.repeat(head.length);
   json(assignment, { ...a, target: { ...a.target, head: nonexistent } });
   json(roundFile, { rounds: [{ ...round, head: nonexistent }] });
-  assert.equal(run('nonexistent-revision', 1).eligibleForReview, false);
+  const unknown = summarize([assignment], path.join(temp, 'nonexistent-revision'));
+  assert.equal(unknown.eligibleForReview, false);
+  assert.ok(unknown.issues.length);
   json(assignment, a);
   json(roundFile, { rounds: [round] });
   run('valid', 2, ['--brief']);
-  assert.equal(run('duplicate', 1, ['--assignment', assignment]).counts.passed, 1);
+  const duplicate = summarize([assignment, assignment], path.join(temp, 'duplicate'));
+  assert.equal(duplicate.eligibleForReview, false);
+  assert.equal(duplicate.counts.passed, 1);
   const secondCoord = path.join(group, 'coordination/second');
   fs.mkdirSync(secondCoord);
   const otherAssignment = structuredClone(a);
@@ -197,7 +201,8 @@ test('parallel summary checks masking hashes and verification rounds, deduplicat
   otherAssignment.target.repo = group;
   json(path.join(secondCoord, 'assignment.json'), otherAssignment);
   json(path.join(secondCoord, 'result.json'), { ...r, groupId: 'other-team' });
-  const aliased = run('shared-checkout', 1, ['--assignment', path.join(secondCoord, 'assignment.json')]);
+  const aliased = summarize([assignment, path.join(secondCoord, 'assignment.json')], path.join(temp, 'shared-checkout'));
+  assert.equal(aliased.eligibleForReview, false);
   assert.equal(aliased.counts.passed, 1);
   assert.match(aliased.issues.join('\n'), /Repeated cross-group/);
   const linked = path.join(temp, 'linked checkout 中文');
