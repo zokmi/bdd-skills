@@ -359,14 +359,11 @@ test('records touched paths and ordered subjects in one Git query across explici
 
 test('explicit merge selections track rename endpoints and recheck incomplete historical rounds', t => {
   const { repo, git, output, base, run } = fixture(t);
-  git('switch', '-qc', 'topic');
-  git('mv', 'readme', 'renamed');
-  git('commit', '-qm', 'rename');
-  git('switch', 'main');
-  fs.writeFileSync(path.join(repo, 'main-only'), 'unselected');
-  git('add', 'main-only');
-  git('commit', '-qm', 'main change');
-  git('merge', '--no-ff', '-qm', 'merge topic', 'topic');
+  checkoutGraph(repo, base, [
+    ['topic', ['base'], { readme: null, renamed: 'base\n' }],
+    ['main-change', ['base'], { 'main-only': 'unselected' }],
+    ['merged', ['main-change', 'topic'], { readme: null, renamed: 'base\n' }],
+  ]);
   const [merge, renamed] = git('rev-parse', 'HEAD', 'HEAD:renamed').split(/\r?\n/);
   const round = run(0, '--record', '--commits', merge);
   assert.deepEqual(round.files, { readme: null, renamed });

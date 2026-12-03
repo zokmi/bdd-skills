@@ -375,13 +375,19 @@ test('rolls back files published earlier when a later publication fails, preserv
   fs.writeFileSync(path.join(opts.to, 'existing.txt'), data);
   await writeZip(opts.archive, ['new/first.txt', 'existing.txt', 'new/second.txt'].map(name => ({ name, data })));
   const link = fs.linkSync;
-  t.mock.method(fs, 'linkSync', (source, dest) => {
+  const failedPublish = t.mock.method(fs, 'linkSync', (source, dest) => {
     if (dest === path.join(opts.to, 'new/second.txt')) throw new Error('fixture publication interrupted');
     link(source, dest);
   });
   await assert.rejects(expandArchive(opts), /fixture publication interrupted/);
   assert.deepEqual(fs.readdirSync(opts.to), ['existing.txt']);
   assert.deepEqual(fs.readFileSync(path.join(opts.to, 'existing.txt')), data);
+  failedPublish.mock.restore();
+  const retry = await expandArchive(opts);
+  assert.deepEqual(retry.writtenPaths.map(file => path.relative(opts.to, file)).sort(),
+    ['new/first.txt', 'new/second.txt'].map(file => path.normalize(file)));
+  assert.equal(retry.skippedIdentical, 1);
+  assert.deepEqual(fs.readFileSync(path.join(opts.to, 'new/second.txt')), data);
 });
 
 test('a schema 2 archive cannot publish a payload omitted from its hash manifest', async t => {

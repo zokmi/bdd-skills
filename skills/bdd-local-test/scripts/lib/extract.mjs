@@ -107,14 +107,19 @@ export async function planArchiveInventory(entries, destination, {
       previousSource = source;
       previousOriginal = original;
     }
+    let lastDigest, normalizedDigest;
     for (const [name, record] of Object.entries(manifest.files ?? {})) {
       const item = files.get(pathKey(zipPath(folder, name)));
       if (!item) throw new Error('還原後缺少檔案：' + name);
       if (item.expectedHash) throw new Error('封存 manifest 的檔案路徑重複：' + name);
-      if (typeof record?.sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(record.sha256)) {
-        throw new Error('封存 SHA-256 無效：' + name);
+      const digest = record?.sha256;
+      if (typeof digest !== 'string') throw new Error('封存 SHA-256 無效：' + name);
+      if (digest !== lastDigest) {
+        if (!/^[a-f0-9]{64}$/i.test(digest)) throw new Error('封存 SHA-256 無效：' + name);
+        normalizedDigest = digest.toUpperCase();
+        lastDigest = digest;
       }
-      item.expectedHash = record.sha256.toUpperCase();
+      item.expectedHash = normalizedDigest;
       if (includeFileRecords) item.record = record;
       verifiedFiles++;
     }

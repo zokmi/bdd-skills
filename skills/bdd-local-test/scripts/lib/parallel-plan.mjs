@@ -192,10 +192,18 @@ function liveRevisionIssues(groups, assignments = [], checkFeatures = true) {
         continue;
       }
       if (!checkFeatures) continue;
+      let previousFeature, available;
       for (const scenario of group.scenarios) {
-        const file = path.join(repo, scenario.feature);
-        if (!featureIds.has(file)) featureIds.set(file, declaredScenarioIds(readFeature(file, repo)));
-        checkScenarioIds(featureIds.get(file), [scenario.id], scenario.feature);
+        if (previousFeature !== scenario.feature) {
+          const file = path.join(repo, scenario.feature);
+          available = featureIds.get(file);
+          if (!available) {
+            available = declaredScenarioIds(readFeature(file, repo));
+            featureIds.set(file, available);
+          }
+          previousFeature = scenario.feature;
+        }
+        checkScenarioIds(available, [scenario.id], scenario.feature);
       }
     } catch (error) {
       issues.push('Cannot confirm candidate revision for ' + group.groupId + ': ' + error.message);
