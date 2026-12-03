@@ -790,9 +790,10 @@ test('compact quality plans round-trip and previews keep the full plan and block
     counts: { ...header.counts, requiresFullFeature: requiresFullFeature.length },
   });
   assert.deepEqual(fs.readFileSync(briefFile), bytes);
-  assert.match(run('--preview-output', output).stderr, /EEXIST/);
+  const preview = file => qualityPlan(['--repo', repo, ...planArgs, '--preview-output', file]);
+  assert.throws(() => preview(output), /EEXIST/);
   assert.deepEqual(fs.readFileSync(output), bytes);
-  assert.match(run('--preview-output', 'visible.json').stderr, /Git 忽略/);
+  assert.throws(() => preview(path.join(repo, 'visible.json')), /Git 忽略/);
   assert.equal(fs.existsSync(path.join(repo, 'visible.json')), false);
 
   const trace = path.join(repo, 'plans', 'read-preview.trace');

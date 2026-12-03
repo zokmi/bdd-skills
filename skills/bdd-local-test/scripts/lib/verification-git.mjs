@@ -324,13 +324,21 @@ export async function mapCommits(root, head, last, depth, reachable = reachableC
         const history = git(root, ['log', '--stdin', '--no-merges', '--format=%H%x00%s', '-z', '-n',
           String(depth), head, '--', ...multiline], [0], ['--', ...regular].join('\n') + '\n');
         const fields = history.split('\0');
+        const pending = new Set(), wantedSubjects = new Set();
+        for (const candidate of last.commits) {
+          if (reachable.has(candidate.sha)) continue;
+          if (candidate.patchId) pending.add(candidate.patchId);
+          if (typeof candidate.subject === 'string') wantedSubjects.add(candidate.subject.toLowerCase());
+        }
         const shas = [], subjects = new Map();
         for (let i = 0; i + 1 < fields.length; i += 2) {
-          shas.push(fields[i]);
-          const subject = fields[i + 1].trim().toLowerCase();
-          if (!subjects.has(subject)) subjects.set(subject, fields[i]);
+          if (pending.size) shas.push(fields[i]);
+          else if (!wantedSubjects.size) break;
+          if (wantedSubjects.size) {
+            const subject = fields[i + 1].trim().toLowerCase();
+            if (wantedSubjects.delete(subject)) subjects.set(subject, fields[i]);
+          }
         }
-        const pending = new Set(last.commits.filter(c => c.patchId && !reachable.has(c.sha)).map(c => c.patchId));
         index = { patches: await matchingPatches(root, shas, pending), subjects };
       }
       if (entry.patchId && index.patches.has(entry.patchId)) {

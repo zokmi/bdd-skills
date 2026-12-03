@@ -342,9 +342,14 @@ function changedScenarioIds(feature, originalBytes, currentBytes) {
   if (!before) return { ids: [], needsMapping: true };
   const after = scenarioSections(currentBytes.toString('utf8'), feature);
   if (!after) return { ids: [], needsMapping: true };
-  const ids = [...after.sections.keys()].filter(id => after.sections.get(id) !== before.sections.get(id));
-  const removed = [...before.sections.keys()].some(id => !after.sections.has(id));
-  return { ids, needsMapping: before.header !== after.header || removed };
+  const ids = [];
+  let retained = 0;
+  for (const [id, block] of after.sections) {
+    const original = before.sections.get(id);
+    if (original !== undefined) retained++;
+    if (original !== block) ids.push(id);
+  }
+  return { ids, needsMapping: before.header !== after.header || retained !== before.sections.size };
 }
 
 function feedbackPlan(repo, opts, index, result, currentSources) {

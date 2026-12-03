@@ -444,14 +444,11 @@ test('base rounds cover merge resolutions, rename endpoints and transient paths 
 
 test('criss-cross coverage uses the same common ancestor as a standalone merge-base', t => {
   const { repo, git, base } = fixture(t);
-  fs.writeFileSync(path.join(repo, 'side-only'), 'left');
-  git('add', 'side-only');
-  const leftTree = git('write-tree');
-  const rightTree = base + '^{tree}';
-  const left = git('commit-tree', leftTree, '-p', base, '-m', 'left');
-  const right = git('commit-tree', rightTree, '-p', base, '-m', 'right');
-  const first = git('commit-tree', leftTree, '-p', left, '-p', right, '-m', 'first merge');
-  const second = git('commit-tree', rightTree, '-p', right, '-p', left, '-m', 'second merge');
+  checkoutGraph(repo, base, [
+    ['left', ['base'], { 'side-only': 'left' }], ['right', ['base']],
+    ['first', ['left', 'right']], ['second', ['right', 'left']],
+  ]);
+  const [left, right, first, second] = git('rev-parse', 'left', 'right', 'first', 'second').split(/\r?\n/);
   assert.deepEqual(new Set(git('merge-base', '--all', first, second).split(/\r?\n/)), new Set([left, right]));
   // Both merges keep their first parent's tree, so only the chosen common base can contribute paths.
   for (const [from, to] of [[first, second], [second, first]]) {
