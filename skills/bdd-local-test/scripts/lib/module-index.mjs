@@ -199,14 +199,14 @@ function moduleIndex(root, { hashFeatures = false, moduleName, retainedSources, 
       let error;
       try { fields = metadata(file, manifestBuffer ??= Buffer.allocUnsafe(8192)); } catch (err) { error = err.message; }
       let parsed;
-      function* readFeatures() {
-        for (const feature of features) yield readFeature(feature, root, hashFeatures, retainedSources);
+      function* readFeatures(hash = hashFeatures) {
+        for (const feature of features) yield readFeature(feature, root, hash, retainedSources);
       }
       modules.push({
         name: relative(base, dir), file, error, prefix: (fields.prefix || []).join(' '),
         paths: fields.paths || [], removed: (fields.removed || []).map(s => s.split(/\s+/)[0]),
         features() { return parsed ??= [...readFeatures()]; },
-        iterateFeatures() { return parsed ?? readFeatures(); },
+        iterateFeatures(hash = hashFeatures) { return parsed ?? readFeatures(hash); },
         *reservedIds() {
           if (parsed) {
             yield* indexedIds(parsed);

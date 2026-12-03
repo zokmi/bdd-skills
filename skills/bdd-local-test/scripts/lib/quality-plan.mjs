@@ -61,16 +61,26 @@ function previewFeaturePaths(selected, section = 'features') {
 function preview(plan, output, brief) {
   const sha256 = savePlan(output, plan);
   const { head, level, bddStatus, reason, staticPassed, selected } = plan;
+  let indexedScenarios = 0, fullCount = 0;
+  const paths = brief ? null : { features: [], requiresFullFeature: [] };
+  for (const row of selected) {
+    indexedScenarios += row.scenarios.length;
+    paths?.features.push(row.feature);
+    if (row.requiresFullFeature) {
+      fullCount++;
+      paths?.requiresFullFeature.push(row.feature);
+    }
+  }
   return {
     previewPath: output.file, sha256, head, level, bddStatus, reason, staticPassed,
     counts: {
       paths: plan.paths.length, features: selected.length,
-      indexedScenarios: selected.reduce((sum, feature) => sum + feature.scenarios.length, 0),
+      indexedScenarios,
       engineeringChecks: plan.engineeringChecks?.length ?? 0, lint: plan.lint.length,
       blockers: plan.blockers?.length ?? 0, unmatched: plan.unmatched.length,
-      ...(brief && { requiresFullFeature: selected.reduce((sum, f) => sum + (f.requiresFullFeature ? 1 : 0), 0) }),
+      ...(brief && { requiresFullFeature: fullCount }),
     },
-    ...(!brief && previewFeaturePaths(selected)),
+    ...paths,
   };
 }
 
@@ -333,7 +343,11 @@ function changedScenarioIds(feature, originalBytes, currentBytes) {
   // A mode-only change keeps the Feature bytes. Preserve conservative mapping
   // for ambiguous headings or shared declarations without parsing both versions.
   if (originalBytes.equals(currentBytes)) {
-    return { ids: [], needsMapping: !scenarioSections(currentBytes.toString('utf8'), feature) };
+    // Lint already established unique scenario IDs. Only shared declarations
+    // can still make a completely indexed, byte-identical Feature ambiguous.
+    const text = currentBytes.toString('utf8');
+    return { ids: [], needsMapping: feature.requiresFullFeature === true ||
+      (/^\s*(?:Rule|Background|規則|规则|背景)\s*[:：]/mi.test(text) && !scenarioSections(text, feature)) };
   }
   const previousText = originalBytes.toString('utf8');
   const before = scenarioSections(previousText, parseFeature(previousText, feature.feature));
@@ -350,7 +364,16 @@ function changedScenarioIds(feature, originalBytes, currentBytes) {
   return { ids, needsMapping: before.header !== after.header || retained !== before.sections.size };
 }
 
-function feedbackPlan(repo, opts, index, result, currentSources) {
+function feedbackModules(modules, paths, entries) {
+  const prefixes = new Set();
+  for (const entry of entries ?? []) prefixes.add(entry.slice(entry.lastIndexOf('=') + 1).split('-')[0]);
+  const directories = new Set(paths.filter(p => /\.feature$/i.test(p)).map(p => path.posix.dirname(p)));
+  if (!prefixes.size && !directories.size) return new Set();
+  return new Set(modules.filter(mod => prefixes.has(mod.prefix) ||
+    (directories.size && directories.has(path.posix.join('.bdd/modules', mod.name)))));
+}
+
+function feedbackPlan(repo, opts, candidates, result, currentSources) {
   const reason = '只選取本批新增、修改的情境，以及已核對的來源與相依回歸映射';
   if (result.lint.length) return { ...result, level: 'TARGETED', reason, selected: [], bddStatus: 'BLOCKED',
     blockers: ['修正 lint 所列的模組與情境問題後重新選測'], batchMappings: [] };
@@ -364,11 +387,7 @@ function feedbackPlan(repo, opts, index, result, currentSources) {
   const scenarioById = new Map();
   const entries = new Set(opts['impact-scenario']);
   const requestedIds = new Set([...entries].map(entry => entry.slice(entry.lastIndexOf('=') + 1)));
-  const prefixes = new Set([...requestedIds].map(id => id.split('-')[0]));
-  const directories = new Set(result.paths.filter(p => /\.feature$/i.test(p)).map(p => path.posix.dirname(p)));
-  const candidates = prefixes.size || directories.size ? index.modules : [];
   for (const mod of candidates) {
-    if (!prefixes.has(mod.prefix) && (!directories.size || !directories.has(path.posix.join('.bdd/modules', mod.name)))) continue;
     for (const f of mod.features()) {
       if (!entries.size && !changed.has(f.feature)) continue;
       const scenarios = reviewableScenarios(f);
@@ -478,17 +497,22 @@ function selectPlan(v, { repo, head, pinnedBase, issueScope, risk, staticPassed,
   const compareFeatures = issueScope === 'batch' && !batchPaths && ((!v.full && risk !== 'HIGH') || checks);
   const currentSources = compareFeatures ? new Map(paths.filter(p => /\.feature$/i.test(p)).map(p => [p, null])) : undefined;
   const index = moduleIndex(repo, { hashFeatures: true, retainedSources: currentSources });
-  const problems = lint(index);
+  const batchOnly = issueScope === 'batch' && !v.full && risk !== 'HIGH';
+  const candidates = (batchOnly || checks) && feedbackModules(index.modules, paths, v['impact-scenario']);
+  // Every module is linted. A feedback batch needs cached rows and digests
+  // only from modules that can supply changed Features or requested IDs.
+  const problems = lint(index, { retainFeatures: batchOnly ? mod => candidates.has(mod) : true });
   const docsOnly = paths.every(isDocumentation);
   const fast = risk === 'LOW' && staticPassed && docsOnly && !checks;
-  const feedback = issueScope === 'batch' && !v.full && risk !== 'HIGH' && !(fast && !problems.length && paths.length);
+  const feedback = batchOnly && !(fast && !problems.length && paths.length);
   const reviewMappings = !problems.length && issueScope !== 'batch' && v['impact-scenario']?.length;
-  const impact = feedback ? { unmatched: findUnmatched(index.modules, paths) } : findImpact(index.modules, paths, { brief: !reviewMappings });
+  const coverageOnly = feedback || (!reviewMappings && (v.full || risk === 'HIGH' || problems.length || (fast && issueScope !== 'issue')));
+  const impact = coverageOnly ? { modules: [], unmatched: findUnmatched(index.modules, paths) } : findImpact(index.modules, paths, { brief: !reviewMappings });
   const result = { head, base, ...(snapshot && { baseHead: snapshot.baseHead }), paths, risk: v['review-risk'] ?? risk, reviewReason: v['review-reason'],
     staticPassed, unmatched: impact.unmatched, lint: problems, ...(issueScope && { issue: v.issue, issueScope }),
     ...(batchPaths && { batchPaths, allChangedPaths: allPaths }), ...(checks && { engineeringChecks: checks }) };
   if (feedback) {
-    return feedbackPlan(repo, v, index, result, currentSources);
+    return feedbackPlan(repo, v, candidates, result, currentSources);
   }
   const affected = new Set(impact.modules.map(m => m.name));
   const scope = reviewMappings ? scenarioImpact(v['impact-scenario'], impact.modules, index, paths) : [];
@@ -563,7 +587,7 @@ function selectPlan(v, { repo, head, pinnedBase, issueScope, risk, staticPassed,
   }
   if (checks) {
     // FULL adds regression scenarios and still needs coverage of the actual engineering batch.
-    const batch = feedbackPlan(repo, v, index, result, currentSources);
+    const batch = feedbackPlan(repo, v, candidates, result, currentSources);
     return { ...result, level, reason, selected, bddStatus: batch.bddStatus,
       blockers: batch.blockers, batchMappings: batch.batchMappings };
   }

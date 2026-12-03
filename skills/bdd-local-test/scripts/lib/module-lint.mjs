@@ -23,7 +23,8 @@ export function visitLintProblems({ modules, orphans }, add, { retainFeatures = 
   for (const m of modules) {
     const seen = new Map();
     const removedIds = new Set(m.removed.map(id => id.toUpperCase()));
-    for (const file of retainFeatures ? m.features() : m.iterateFeatures()) {
+    const retain = typeof retainFeatures === 'function' ? retainFeatures(m) : retainFeatures;
+    for (const file of retain ? m.features() : m.iterateFeatures(false)) {
       const feature = file.feature;
       for (const { line, title, ids, tags, methods } of reviewableScenarios(file)) {
         const report = (rule, message) => add(rule, m.name, feature, line, message);

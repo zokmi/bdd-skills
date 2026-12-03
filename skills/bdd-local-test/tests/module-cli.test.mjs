@@ -107,6 +107,12 @@ test('feedback selection reads old Feature blobs in one process and preserves ma
   write('舊模式.feature', content('06', '查詢'));
   write('stable.feature', content('07', '既有回歸'));
   write('deleted.feature', content('08', '舊流程'));
+  write('mode.feature', content('09', 'unchanged'));
+  write('shared.feature', content('10', 'unchanged') + '\nBackground: shared setup\n');
+  const outside = path.join(repo, '.bdd/modules/billing');
+  fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(outside, 'MODULE.md'), '---\nprefix: BI\npaths:\n  - billing/**\n---\n');
+  fs.writeFileSync(path.join(outside, 'billing.feature'), '@BI-01 @#99 @API\nScenario: bill the customer\n');
   git('add', '.');
   const oldPath = dir + '/舊模式.feature';
   const oid = git('rev-parse', ':' + oldPath);
@@ -154,11 +160,27 @@ test('feedback selection reads old Feature blobs in one process and preserves ma
   });
   const options = { repo, base: 'HEAD', issue: '42', 'review-reason': 'reviewed changed specifications',
     'impact-complete': true, 'static-passed': true };
+  const hash = Object.getPrototypeOf(createHash('sha256'));
+  const update = hash.update;
+  let billingHashes = 0;
+  t.mock.method(hash, 'update', function (data, ...rest) {
+    if (Buffer.isBuffer(data) && data.includes('bill the customer')) billingHashes++;
+    return update.call(this, data, ...rest);
+  });
   assert.deepEqual(buildQualityPlan(options), plan);
-  assert.deepEqual(reads.sort(), ['a.feature', 'b.feature', 'c.feature', 'new.feature', 'stable.feature', '舊模式.feature'].sort());
+  assert.deepEqual(reads.sort(), ['a.feature', 'b.feature', 'billing.feature', 'c.feature', 'mode.feature', 'new.feature',
+    'shared.feature', 'stable.feature', '舊模式.feature'].sort());
+  assert.equal(billingHashes, 0);
+  assert.ok(buildQualityPlan({ ...options, full: true }).selected.some(f => f.module === 'billing' && f.sha256));
+  assert.equal(billingHashes, 1);
   const mapped = buildQualityPlan({ ...options, 'impact-scenario': [dir + '/deleted.feature=OR-07'] });
   assert.deepEqual(mapped.selected.flatMap(f => f.scenarios.flatMap(s => s.ids)).sort(), ['OR-01', 'OR-05', 'OR-07']);
   assert.ok(!mapped.blockers[0].includes(dir + '/deleted.feature'));
+  git('update-index', '--chmod=+x', '--', dir + '/mode.feature', dir + '/shared.feature');
+  const modeOnly = buildQualityPlan(options);
+  assert.ok(modeOnly.paths.includes(dir + '/mode.feature'));
+  assert.ok(!modeOnly.blockers[0].includes(dir + '/mode.feature'));
+  assert.ok(modeOnly.blockers[0].includes(dir + '/shared.feature'));
 });
 
 test('record reuses stable working Feature IDs across roles and re-reads a replaced file', async t => {
@@ -497,24 +519,23 @@ test('reviewed batch paths separate two uncommitted feedback fixes at the same H
     '--issue', '1', '--static-passed', '--impact-complete'];
   const reviewed = ['--batch-path', current, '--batch-path', feature];
   const run = (...extra) => spawnSync(process.execPath, [cli, 'quality-plan', ...args, ...extra], { cwd: repo, encoding: 'utf8' });
-  const json = (...extra) => {
-    const p = run(...extra);
-    assert.equal(p.status, 0, p.stderr);
-    return JSON.parse(p.stdout);
-  };
   const sourceMapping = ['--impact-scenario', current + '=OR-02'];
-  const mapped = json(...reviewed, ...sourceMapping, '--impact-scenario', feature + '=OR-02');
+  const cliPlan = run(...reviewed, ...sourceMapping, '--impact-scenario', feature + '=OR-02');
+  assert.equal(cliPlan.status, 0, cliPlan.stderr);
+  const mapped = JSON.parse(cliPlan.stdout);
   assert.equal(mapped.head, head);
   assert.equal(mapped.bddStatus, 'PENDING');
   assert.deepEqual([...mapped.paths].sort(), [feature, current].sort());
   assert.deepEqual([...mapped.batchPaths].sort(), [feature, current].sort());
   assert.deepEqual([...mapped.allChangedPaths].sort(), [feature, prior, current].sort());
   assert.deepEqual(mapped.selected.flatMap(f => f.scenarios.flatMap(s => s.ids)), ['OR-02']);
-  const unresolved = json(...reviewed, ...sourceMapping);
+  const options = { repo, base: head, issue: '1', 'review-reason': 'Compared this request to the saved prior patch',
+    'static-passed': true, 'impact-complete': true, 'batch-path': [current, feature] };
+  const unresolved = buildQualityPlan({ ...options, 'impact-scenario': [current + '=OR-02'] });
   assert.equal(unresolved.bddStatus, 'BLOCKED');
   assert.ok(unresolved.blockers.some(s => s.includes(feature)));
   assert.ok(unresolved.selected.flatMap(f => f.scenarios.flatMap(s => s.ids)).every(id => id === 'OR-02'));
-  const full = json(...reviewed, '--full');
+  const full = buildQualityPlan({ ...options, full: true });
   assert.deepEqual(full.selected.flatMap(f => f.scenarios.flatMap(s => s.ids)), ['OR-01', 'OR-02', 'OR-03']);
   const wholeIssue = run(...reviewed, '--issue-scope', 'issue');
   assert.notEqual(wholeIssue.status, 0);
