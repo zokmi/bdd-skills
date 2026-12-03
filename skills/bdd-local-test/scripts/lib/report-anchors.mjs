@@ -2,6 +2,16 @@ import path from 'node:path';
 
 const htmlTag = /<(\/?)([A-Za-z][\w:-]*)(?=\s|\/?>)(?:[^>"']|"[^"]*"|'[^']*')*>/g;
 const thematicBreak = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|(?:-[ \t]*){3,})$/;
+const namedEntities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+
+function decodeEntities(value) {
+  if (!value.includes('&')) return value;
+  return value.replace(/&(amp|lt|gt|quot|apos|#\d+|#[xX][\da-fA-F]+);/g, (_, entity) => {
+    if (entity[0] !== '#') return namedEntities[entity];
+    const code = entity[1].toLowerCase() === 'x' ? Number.parseInt(entity.slice(2), 16) : Number(entity.slice(1));
+    return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : '\ufffd';
+  });
+}
 
 function escapedAt(text, index) {
   let start = index;
@@ -10,7 +20,7 @@ function escapedAt(text, index) {
 }
 
 // Only a run of exactly the same length can close a code span. Unpaired runs remain literal.
-function withoutCodeSpans(line) {
+function withoutCodeSpans(line, preserveOffsets = false) {
   if (!line.includes('`')) return line;
   const runs = [...line.matchAll(/`+/g)];
   const nextByLength = new Map(), next = [];
@@ -22,9 +32,11 @@ function withoutCodeSpans(line) {
   let start = 0, result = '';
   for (let i = 0; i < runs.length; i++) {
     if (next[i] === undefined || escapedAt(line, runs[i].index)) continue;
-    result += line.slice(start, runs[i].index) + ' ';
+    const open = runs[i].index;
+    result += line.slice(start, open);
     i = next[i];
     start = runs[i].index + runs[i][0].length;
+    result += preserveOffsets ? ' '.repeat(start - open) : ' ';
   }
   return start ? result + line.slice(start) : line;
 }
@@ -88,13 +100,26 @@ function scanReport(markdown, visitRow) {
       line = line.slice(end + 3);
       inComment = false;
     }
-    line = line.replace(/<!--[\s\S]*?-->/g, '');
-    const start = line.indexOf('<!--');
-    if (start !== -1) { inComment = true; line = line.slice(0, start); }
     if (/^(?: {4}|\t)/.test(line)) {
       if (visitRow && line.trim()) queueRow({ code: true, line });
       previous = '';
       continue;
+    }
+    if (line.includes('<!--')) {
+      const markup = withoutCodeSpans(line, true);
+      let visible = '', from = 0;
+      for (let start = markup.indexOf('<!--'); start !== -1; start = markup.indexOf('<!--', from)) {
+        if (escapedAt(line, start)) {
+          visible += line.slice(from, start + 4);
+          from = start + 4;
+          continue;
+        }
+        visible += line.slice(from, start);
+        const end = line.indexOf('-->', start + 4);
+        inComment = end === -1;
+        from = inComment ? line.length : end + 3;
+      }
+      line = visible + line.slice(from);
     }
 
     const html = withoutCodeSpans(line);
@@ -115,8 +140,9 @@ function scanReport(markdown, visitRow) {
           if (seen.has(key)) continue;
           seen.add(key);
           if (key === 'id' || (key === 'name' && element === 'a')) {
-            anchors?.add(value);
-            row?.ids.push(value);
+            const id = decodeEntities(value);
+            anchors?.add(id);
+            row?.ids.push(id);
           }
           if (row && ((element === 'img' && key === 'src') || (element === 'a' && key === 'href'))) {
             (row.links ??= []).push({ value, image: element === 'img' });
@@ -163,9 +189,42 @@ function attachmentCollector() {
   const attachments = new Set();
   const definitions = new Map(), references = new Map();
   const labelKey = label => label.trim().replace(/\s+/g, ' ').toLowerCase();
-  const destination = /\(\s*(?:<([^>]+)>|((?:\\[()]|[^\s()]|\([^()]*\))+))(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\)/y;
+  const opening = /\(\s*/y;
+  const closing = /(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\)/y;
+  const delimiter = /[()\\\s]/g;
   const reference = /\[((?:\\.|[^\]\\])*)\]/y;
+  function inlineDestination(markup, offset) {
+    opening.lastIndex = offset;
+    if (!opening.test(markup)) return null;
+    const start = opening.lastIndex;
+    let end = start, value;
+    if (markup[start] === '<') {
+      end = markup.indexOf('>', start + 1);
+      if (end === -1) return null;
+      value = markup.slice(start + 1, end);
+      end++;
+    } else {
+      let depth = 0;
+      delimiter.lastIndex = start;
+      let token;
+      while ((token = delimiter.exec(markup))) {
+        end = token.index;
+        if (token[0] === '\\') {
+          if (/[()\\]/.test(markup[end + 1] ?? '')) delimiter.lastIndex++;
+        } else if (token[0] === '(') depth++;
+        else if (token[0] === ')') {
+          if (!depth) break;
+          depth--;
+        } else break;
+      }
+      if (!token || depth) return null;
+      value = markup.slice(start, end);
+    }
+    closing.lastIndex = end;
+    return closing.test(markup) ? { value: value.replace(/\\([()])/g, '$1'), end: closing.lastIndex } : null;
+  }
   function add(destination, image) {
+    destination = decodeEntities(destination);
     if (image && /^data:image\//i.test(destination)) {
       throw new Error('報告內嵌圖片須另存為 evidence/ 附件，供封存核對遮罩');
     }
@@ -192,12 +251,12 @@ function attachmentCollector() {
       if (markup[i] === '[') { openings.push(i); continue; }
       if (markup[i] !== ']' || !openings.length) continue;
       const start = openings.pop();
-      const image = markup[start - 1] === '!';
-      destination.lastIndex = reference.lastIndex = i + 1;
-      const direct = destination.exec(markup);
+      const image = markup[start - 1] === '!' && !escapedAt(markup, start - 1);
+      reference.lastIndex = i + 1;
+      const direct = markup[i + 1] === '(' && inlineDestination(markup, i + 1);
       if (direct) {
-        add((direct[1] ?? direct[2]).replace(/\\([()])/g, '$1'), image);
-        i = destination.lastIndex - 1;
+        add(direct.value, image);
+        i = direct.end - 1;
       } else {
         const ref = reference.exec(markup);
         const key = labelKey(ref?.[1] || markup.slice(start + 1, i));

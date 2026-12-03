@@ -876,6 +876,38 @@ test('HTML report evidence reads actual element attributes and leaves code sampl
   assert.deepEqual([...reportEvidence(adjacent).attachments], ['evidence/actual.png']);
 });
 
+test('comment examples and indented code preserve following report evidence', async () => {
+  const { markdownAnchors, reportEvidence } = await import('../scripts/lib/report-anchors.mjs');
+  const report = [
+    'Explain `<!--` and \\<!-- literally. <!-- real comment',
+    '## Hidden', '--> visible again', '## First', 'Observed.',
+    '    <!-- code example', '    [sample](evidence/fake.csv)',
+    '## Second', 'Observed [receipt](evidence/actual.csv).',
+  ].join('\n');
+  assert.deepEqual([...markdownAnchors(report)], ['first', 'second']);
+  const { populated, attachments } = reportEvidence(report);
+  assert.deepEqual([...populated], ['first', 'second']);
+  assert.deepEqual([...attachments], ['evidence/actual.csv']);
+  const inline = 'Example `<!--`\n## Observed\nProof.';
+  const escaped = 'Example \\<!--\n## Observed\nProof.';
+  for (const example of [inline, escaped]) assert.deepEqual([...markdownAnchors(example)], ['observed']);
+});
+
+test('report attachments preserve balanced destinations and decoded attribute names', async () => {
+  const { markdownAnchors, reportEvidence } = await import('../scripts/lib/report-anchors.mjs');
+  const report = [
+    '<a id="observation&amp;receipt"></a>', '## Result', 'Observed.',
+    '[nested](evidence/trace(a(b)).csv "Title") [adjacent](next.txt)',
+    '[escaped](evidence/list\\(1\\).tsv) [malformed](bad((a).csv)',
+    '<img src="evidence/size&#x2d;a&amp;b.png">', '[ref]: evidence/a&#38;b.txt', '[ref]',
+    '\\![ordinary link](opaque) ![actual image](extensionless)',
+  ].join('\n');
+  assert.ok(markdownAnchors(report).has('observation&receipt'));
+  assert.deepEqual([...reportEvidence(report).attachments], [
+    'evidence/trace(a(b)).csv', 'next.txt', 'evidence/list(1).tsv', 'evidence/size-a&b.png', 'extensionless', 'evidence/a&b.txt',
+  ]);
+});
+
 test('literal backtick examples and thematic breaks leave later evidence sections visible', async () => {
   const { markdownAnchors, reportEvidence } = await import('../scripts/lib/report-anchors.mjs');
   const report = ['---', '===', '', '***', '---', '',
