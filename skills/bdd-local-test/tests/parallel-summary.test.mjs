@@ -115,6 +115,22 @@ test('parallel summary checks masking hashes and verification rounds, deduplicat
   assert.equal(malformed.counts.passed, 0);
   assert.ok(malformed.issues.some(issue => issue.includes('Invalid JSON in ' + roundFile)));
   fs.writeFileSync(roundFile, original);
+  const pending = { feature: scenario.feature, id: scenario.id, reason: 'Retry' };
+  for (const [change, reason] of [
+    [{ rerunScenarios: [pending] }, /Pending rerun/],
+    [{ resourceStates: [...r.resourceStates, { id: 'other-group', released: true }] }, /Unexpected resource state/],
+  ]) {
+    json(resultPath, { ...r, ...change });
+    const reads = t.mock.method(fs, 'openSync');
+    let rejected;
+    try {
+      rejected = summarize([assignment], path.join(temp, 'invalid-state'));
+      assert.equal(reads.mock.calls.some(call => call.arguments[0] === ledger || call.arguments[0] === path.join(group, image)), false);
+    } finally { reads.mock.restore(); }
+    assert.match(rejected.issues.join('\n'), reason);
+    assert.equal(rejected.counts.passed, 0);
+  }
+  json(resultPath, r);
   const unused = Array.from({ length: 256 }, (_, i) => 'UNREQUESTED-' + i);
   const [recorded] = round.scenarios;
   json(roundFile, { rounds: [{ ...round, scenarios: [
@@ -534,6 +550,23 @@ test('approved assignments account for the entire plan even when the caller omit
   assert.equal(complete.eligibleForReview, true);
   assert.equal(complete.counts.passed, 2);
   assert.equal(complete.approvedPlan.sha256, createHash('sha256').update(fs.readFileSync(planFile)).digest('hex'));
+  const read = fs.readFileSync;
+  const switchPlan = t.mock.method(fs, 'readFileSync', function (file, ...args) {
+    const bytes = read.call(this, file, ...args);
+    if (file === path.join(temp, 'B', 'REPORT.md')) fs.appendFileSync(planFile, '\n');
+    return bytes;
+  });
+  try {
+    const destination = path.join(temp, 'changed-plan');
+    const out = runParallelCommand(t, parallelSummary, ['--plan', planFile, '--output-dir', destination,
+      ...files.flatMap(file => ['--assignment', file])]);
+    assert.equal(out.status, 2);
+    assert.match(out.stderr, /changed before publication/);
+    assert.equal(fs.existsSync(destination), false);
+  } finally {
+    switchPlan.mock.restore();
+    write(planFile, plan);
+  }
   for (const [mode, options] of [['implicit', []], ['explicit', ['--plan', planFile]]]) {
     const incomplete = summary(mode, 1, [files[0]], ...options);
     assert.equal(incomplete.eligibleForReview, false);
@@ -809,6 +842,17 @@ test('Markdown evidence fragments must identify a report heading or explicit anc
   for (const fragment of ['missing', 'sample', 'example', 'hidden', 'ss-13-2']) {
     assert.throws(() => check('REPORT.md#' + fragment, true), /REPORT\.md#/);
   }
+});
+
+test('passing evidence has bytes and Markdown anchors require valid UTF-8', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-evidence-bytes-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(root, 'empty.log'), '');
+  fs.writeFileSync(path.join(root, 'REPORT.md'), Buffer.concat([Buffer.from('# Hit\nObservation '), Buffer.from([0xff])]));
+  const check = evidenceChecker(root);
+  assert.throws(() => check('empty.log', true), /Empty passing evidence/);
+  check('empty.log', false);
+  assert.throws(() => check('REPORT.md#hit', true), /Invalid UTF-8 Markdown/);
 });
 
 test('HTML report evidence reads actual element attributes and leaves code samples out', async () => {
