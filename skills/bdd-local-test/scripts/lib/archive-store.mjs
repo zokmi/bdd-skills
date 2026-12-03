@@ -138,20 +138,26 @@ export async function writeVerifiedArchive(temporary, plan, manifest) {
   if (data.length > manifestLimit) throw new Error('封存 manifest 超出 8 MiB 上限');
   const { openZip, writeZip } = await import('./zip-io.mjs');
   const metadata = { name: prefix + 'bdd-manifest.json', data, size: data.length };
-  const records = [...plan.stored.map(entry => ({ ...entry, name: prefix + entry.name,
-    compress: !/\.(png|jpe?g|webp|gif|zip|gz|7z|br|bz2|xz|zst|woff2|mp4|webm|pdf)$/i.test(entry.name) })), metadata];
-  const expected = new Map(records.map(record => [record.name, record]));
-  await writeZip(temporary, records);
+  const expected = new Map();
+  for (const entry of plan.stored) {
+    const name = prefix + entry.name;
+    if (name === metadata.name || expected.has(name)) throw new Error(`封存內容不符：${name}`);
+    expected.set(name, { ...entry, name,
+      compress: !/\.(png|jpe?g|webp|gif|zip|gz|7z|br|bz2|xz|zst|woff2|mp4|webm|pdf)$/i.test(entry.name) });
+  }
+  expected.set(metadata.name, metadata);
+  await writeZip(temporary, expected.values());
   try {
     const before = await lstat(temporary, { bigint: true });
     const zip = await openZip(temporary, { readTimestamps: false });
     try {
-      for (const entry of zip.entries) {
+      async function verify(entry) {
         const record = expected.get(entry.name);
         if (!record || entry.isDirectory || record.size !== entry.size) {
           throw new Error(`封存內容不符：${entry.name}`);
         }
-        const input = await entry.open();
+        expected.delete(entry.name); // Reserve this name before starting its asynchronous read.
+        const input = await entry.chunks();
         if (record === metadata) {
           let offset = 0;
           for await (const chunk of input) {
@@ -160,7 +166,10 @@ export async function writeVerifiedArchive(temporary, plan, manifest) {
           }
           if (offset !== data.length) throw new Error(`封存內容不符：${entry.name}`);
         } else if (await hashStream(input) !== record.sha256) throw new Error(`封存內容不符：${entry.name}`);
-        expected.delete(entry.name);
+      }
+      for (let start = 0; start < zip.entries.length; start += 4) {
+        const batch = await Promise.allSettled(zip.entries.slice(start, start + 4).map(verify));
+        for (const result of batch) if (result.status === 'rejected') throw result.reason;
       }
       if (expected.size) throw new Error(`封存缺少檔案：${expected.keys().next().value}`);
     } finally { await zip.close(); }

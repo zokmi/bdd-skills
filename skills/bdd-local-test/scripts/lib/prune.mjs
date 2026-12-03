@@ -131,7 +131,7 @@ async function missingSourceCount(topic, files, known) {
       const zip = await openZip(full, { readTimestamps: false });
       try {
         const inventory = await planArchiveInventory(zip.entries, path.parse(full).root, { evidenceZip: true });
-        for (const item of inventory.files.values()) await check(await item.entry.open());
+        for (const item of inventory.files.values()) await check(await item.entry.chunks());
       } finally { await zip.close(); }
     } else await check(fs.createReadStream(full, sequentialReadOptions(version.size)));
     if (!sameVersion(version, stat(full))) throw new Error('證據已變動：' + full);
@@ -152,7 +152,18 @@ async function archiveCoverage(state, worktrees) {
   const zip = await openZip(file, { readTimestamps: false });
   const hashes = new Set();
   try {
-    const { files, manifest, verifiedFiles } = await planArchiveInventory(zip.entries, path.parse(file).root);
+    // An imported manifest cannot attest to original bytes without a verified recompression event.
+    const verifiedOriginals = state.legacy ? new Set(state.verifiedOriginalSha256) : null;
+    function addOriginal(name, record) {
+      if (record.lossless !== true || record.encoder !== 'pillow' || !/^evidence\/.*\.webp$/is.test(name)) return;
+      if (typeof record.originalName !== 'string' || !/\.(png|jpe?g|bmp)$/i.test(record.originalName)) return;
+      if (record.originalName.replace(/\.[^.]+$/, '.webp') !== name || !/^[0-9a-f]{64}$/i.test(record.originalSha256)) return;
+      const original = record.originalSha256.toUpperCase();
+      if (!verifiedOriginals || verifiedOriginals.has(original)) hashes.add(original);
+    }
+    const { files, manifest, verifiedFiles } = await planArchiveInventory(zip.entries, path.parse(file).root, {
+      onFileRecord: verifiedOriginals?.size === 0 ? undefined : addOriginal,
+    });
     const importedFolder = state.legacy && state.recompressed && manifest?.legacy === true;
     if (!manifest?.files || (!importedFolder && !samePath(manifest.topic, state.topic))) {
       throw new Error('封存 manifest 主題或檔案清單不符');
@@ -163,23 +174,14 @@ async function archiveCoverage(state, worktrees) {
     for (const item of files.values()) {
       if (!item.expectedHash && !item.verifyAlias) {
         // Even an unattested legacy payload must pass the stream's size and CRC checks.
-        if (item.entry) for await (const _ of await item.entry.open()) { /* consume */ }
+        if (item.entry) for await (const _ of await item.entry.chunks()) { /* consume */ }
         continue;
       }
-      const hash = item.entry ? await hashStream(await item.entry.open()) : item.original.hash;
+      const hash = item.entry ? await hashStream(await item.entry.chunks()) : item.original.hash;
       item.hash = hash;
       if (!item.expectedHash) continue;
       if (hash !== item.expectedHash) throw new Error('封存內容與 manifest 的 SHA-256 不符');
       hashes.add(hash);
-    }
-    // A legacy import's own metadata cannot attest to bytes that were never in the ZIP.
-    const verifiedOriginals = new Set(state.verifiedOriginalSha256 ?? []);
-    for (const [name, record] of Object.entries(manifest.files)) {
-      if (record.lossless !== true || record.encoder !== 'pillow' || !/^evidence\/.*\.webp$/is.test(name)) continue;
-      if (typeof record.originalName !== 'string' || !/\.(png|jpe?g|bmp)$/i.test(record.originalName)) continue;
-      if (record.originalName.replace(/\.[^.]+$/, '.webp') !== name || !/^[0-9a-f]{64}$/i.test(record.originalSha256)) continue;
-      const original = record.originalSha256.toUpperCase();
-      if (!state.legacy || verifiedOriginals.has(original)) hashes.add(original);
     }
   } finally { await zip.close(); }
   if (!sameVersion(version, stat(file))) throw new Error('封存檔已變動');

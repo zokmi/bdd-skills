@@ -73,6 +73,51 @@ test('verified ZIPs store already-compressed browser assets and still deflate te
   assert.equal(methods.get('sample/assets/site.css'), 8);
 });
 
+test('direct stored-buffer writes stop at the shared budget and preserve ZIP contents', async t => {
+  const { zip } = await fixture(t);
+  const data = Buffer.alloc(64 * 1024, 42);
+  const entries = Array.from({ length: 18 }, (_, i) => ({ name: i + '.bin', data, compress: false }));
+  const direct = t.mock.method(ZipWriter.prototype, 'addBuffer');
+  const lazy = t.mock.method(ZipWriter.prototype, 'addReadStreamLazy');
+  await writeZip(zip, entries);
+  assert.equal(direct.mock.callCount(), 16);
+  assert.deepEqual(lazy.mock.calls.map(call => call.arguments[0]), ['16.bin', '17.bin']);
+  const reader = await openZip(zip);
+  try {
+    for (const entry of reader.entries) assert.deepEqual(await buffer(await entry.open()), data);
+  } finally { await reader.close(); }
+});
+
+test('ZIP verification drains four ordered reads before removing a failed archive', async t => {
+  const { dir, zip } = await fixture(t);
+  const seed = path.join(dir, 'empty.zip');
+  await writeZip(seed, []);
+  const raw = await openReader(seed);
+  const reader = Object.getPrototypeOf(raw);
+  for await (const _ of raw.eachEntry()) { /* close the empty input */ }
+  let reads = 0, finished = 0, release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const timeout = setTimeout(release, 5000);
+  t.after(() => clearTimeout(timeout));
+  const open = reader.openReadStreamPromise;
+  t.mock.method(reader, 'openReadStreamPromise', async function(entry) {
+    if (++reads === 4) release();
+    await gate;
+    try {
+      if (entry.fileName.endsWith('0') || entry.fileName.endsWith('1')) throw new Error(entry.fileName + ' failed');
+      return await open.call(this, entry);
+    } finally { finished++; }
+  });
+  const entries = Array.from({ length: 6 }, (_, i) => {
+    const data = Buffer.from([i]);
+    return { name: String(i), data, size: 1, sha256: hashBytes(data) };
+  });
+  const plan = deduplicate(entries);
+  await assert.rejects(writeVerifiedArchive(zip, plan, { topic: 'topic' }), /topic\/0 failed/);
+  assert.deepEqual({ reads, finished }, { reads: 4, finished: 4 });
+  await assert.rejects(fs.stat(zip), { code: 'ENOENT' });
+});
+
 test('only output verification skips decoding entry modification times', async t => {
   const { dir, zip } = await fixture(t);
   const seed = path.join(dir, 'timestamp.zip');
@@ -99,6 +144,8 @@ test('archive limits precede serialization and the ZIP must contain the exact ma
   const invalid = { toJSON() { assert.fail('serialized an oversized plan'); } };
   await assert.rejects(writeVerifiedArchive(zip, { files: {}, stored: Array(entryLimit) }, invalid), /項目數上限/);
   await assert.rejects(writeVerifiedArchive(zip, { files: { report: { size: byteLimit + 1 } }, stored: [] }, invalid), /位元組上限/);
+  await assert.rejects(writeVerifiedArchive(zip, { files: {}, stored: [{ name: 'bdd-manifest.json' }] },
+    { topic: 'report' }), /封存內容不符.*bdd-manifest/);
   const manifest = { topic: 'report', note: 'x'.repeat(128 * 1024) };
   const add = ZipWriter.prototype.addReadStreamLazy;
   t.mock.method(ZipWriter.prototype, 'addReadStreamLazy', function(name, options, getInput) {
@@ -138,6 +185,7 @@ test('detects a corrupted payload even when the ZIP still declares its original 
       assert.deepEqual(reader.entries.map(entry => entry.name), ['report.md', deflated]);
       for (const entry of reader.entries) {
         await assert.rejects(async () => buffer(await entry.open()), /CRC32/, entry.name);
+        await assert.rejects(async () => { for await (const _ of await entry.chunks()) { /* verify */ } }, /CRC32/, entry.name);
       }
     } finally { await reader.close(); }
   }

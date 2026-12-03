@@ -8,6 +8,17 @@ import { entryLimit, sequentialReadOptions } from './archive-limits.mjs';
 
 const crc32 = zlib.crc32 ?? fallbackCrc32;
 
+async function* checkedChunks(input, entry) {
+  let crc = 0, bytes = 0;
+  for await (const chunk of input) {
+    bytes += chunk.length;
+    if (bytes > entry.uncompressedSize) throw new Error('ZIP entry exceeds its declared size: ' + entry.fileName);
+    crc = crc32(chunk, crc);
+    yield chunk;
+  }
+  if (bytes !== entry.uncompressedSize || crc !== entry.crc32) throw new Error('ZIP CRC32 or size mismatch: ' + entry.fileName);
+}
+
 export async function openZip(file, { maxEntries = entryLimit, readTimestamps = true } = {}) {
   const zip = await openReader(file, { autoClose: false, validateEntrySizes: true });
   const entries = [];
@@ -25,24 +36,13 @@ export async function openZip(file, { maxEntries = entryLimit, readTimestamps = 
       const size = entry.uncompressedSize;
       const name = entry.fileName;
       const mode = entry.externalFileAttributes >>> 16;
+      const chunks = async () => checkedChunks(await zip.openReadStreamPromise(entry), entry);
       entries.push({
         name, size, crc32: entry.crc32, mtime: readTimestamps ? entry.getLastModDate() : undefined,
         isDirectory: name.endsWith('/') || (mode & 0xf000) === 0x4000 || Boolean(entry.externalFileAttributes & 0x10),
         isSymlink: (mode & 0xf000) === 0xa000 || Boolean(entry.externalFileAttributes & 0x400),
-        async open() {
-          const input = await zip.openReadStreamPromise(entry);
-          async function* checked() {
-            let crc = 0, bytes = 0;
-            for await (const chunk of input) {
-              bytes += chunk.length;
-              if (bytes > size) throw new Error('ZIP entry exceeds its declared size: ' + name);
-              crc = crc32(chunk, crc);
-              yield chunk;
-            }
-            if (bytes !== size || crc !== entry.crc32) throw new Error('ZIP CRC32 or size mismatch: ' + name);
-          }
-          return Readable.from(checked(), { objectMode: false });
-        },
+        chunks,
+        async open() { return Readable.from(await chunks(), { objectMode: false }); },
       });
     }
     return { entries, close };
@@ -60,7 +60,15 @@ export async function writeZip(target, entries) {
   writer.on('error', error => writer.outputStream.destroy(error));
   const finished = pipeline(writer.outputStream, out);
   try {
+    let bufferBudget = 1024 * 1024;
     for (const entry of entries) {
+      // Bound direct writes across the archive since addBuffer does not wait for output backpressure.
+      if (entry.compress === false && Buffer.isBuffer(entry.data) &&
+          entry.data.length <= 64 * 1024 && entry.data.length <= bufferBudget) {
+        writer.addBuffer(entry.data, entry.name, { compress: false, mtime: entry.mtime });
+        bufferBudget -= entry.data.length;
+        continue;
+      }
       const stat = entry.data === undefined ? fs.statSync(entry.path) : undefined;
       if (stat && !stat.isFile()) throw new Error('Expected a regular file: ' + entry.path);
       const options = {
