@@ -2,6 +2,7 @@ import path from 'node:path';
 import { readFileSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { pipeline } from 'node:stream/promises';
+import { createInterface } from 'node:readline';
 import { commit, fullCommitId, readStatus, repoRoot } from './git-changes.mjs';
 
 function command(root, args) {
@@ -137,8 +138,12 @@ async function patchIds(root, shas) {
       });
     });
   }
-  const chunks = [];
-  ids.stdout.on('data', chunk => chunks.push(chunk));
+  const map = new Map();
+  const lines = createInterface({ input: ids.stdout, crlfDelay: Infinity });
+  lines.on('line', line => {
+    const separator = line.indexOf(' ');
+    if (separator > 0) map.set(line.slice(separator + 1), line.slice(0, separator));
+  });
   const children = [completed(show), completed(ids)];
   try {
     await Promise.all([...children, pipeline(show.stdout, ids.stdin), pipeline([shas.join('\n') + '\n'], show.stdin)]);
@@ -148,11 +153,8 @@ async function patchIds(root, shas) {
     // Both processes must release the repository before the caller handles the failure.
     await Promise.allSettled(children);
     throw error;
-  }
-  const map = new Map();
-  for (const line of Buffer.concat(chunks).toString('utf8').trim().split(/\r?\n/)) {
-    const [patchId, sha] = line.split(' ');
-    if (sha) map.set(sha, patchId);
+  } finally {
+    lines.close();
   }
   return map;
 }
@@ -231,13 +233,17 @@ export function treeEntriesAt(root, head, paths, { includeSizes = false } = {}) 
   for (const batch of pathspecBatches(paths)) {
     const sizedBatch = includeSizes === true || (includeSizes && batch.some(name => includeSizes.has(name)));
     const args = ['ls-tree', sizedBatch ? '-lz' : '-z', head, '--', ...batch];
-    for (const row of git(root, args).split('\0').filter(Boolean)) {
-      const tab = row.indexOf('\t');
-      const [mode, type, oid, size] = row.slice(0, tab).split(/\s+/);
-      const name = row.slice(tab + 1);
-      modes[name] = mode;
-      blobs[name] = oid;
-      if (sizedBatch && type === 'blob') sizes[name] = Number(size);
+    const output = git(root, args);
+    for (let start = 0, end; start < output.length; start = end + 1) {
+      end = output.indexOf('\0', start);
+      const tab = output.indexOf('\t', start);
+      const type = output.indexOf(' ', start) + 1;
+      const oid = output.indexOf(' ', type) + 1;
+      const size = sizedBatch ? output.indexOf(' ', oid) : tab;
+      const name = output.slice(tab + 1, end);
+      modes[name] = output.slice(start, type - 1);
+      blobs[name] = output.slice(oid, size);
+      if (sizedBatch && output.startsWith('blob ', type)) sizes[name] = Number(output.slice(size, tab));
     }
   }
   return includeSizes ? { blobs, modes, sizes } : { blobs, modes };
@@ -246,11 +252,15 @@ export function treeEntriesAt(root, head, paths, { includeSizes = false } = {}) 
 export function dirtyPaths(root, paths) {
   const dirty = new Set();
   for (const batch of pathspecBatches(paths)) {
-    const records = git(root, ['status', '--porcelain=v1', '-z', '--', ...batch]).split('\0').filter(Boolean);
-    for (let i = 0; i < records.length; i++) {
-      const line = records[i];
-      const dest = line.slice(3);
-      dirty.add(/[RC]/.test(line.slice(0, 2)) ? records[++i] + ' -> ' + dest : dest);
+    const output = git(root, ['status', '--porcelain=v1', '-z', '--', ...batch]);
+    for (let start = 0, end; start < output.length; start = end + 1) {
+      end = output.indexOf('\0', start);
+      const dest = output.slice(start + 3, end);
+      if ('RC'.includes(output[start]) || 'RC'.includes(output[start + 1])) {
+        const source = end + 1;
+        end = output.indexOf('\0', source);
+        dirty.add(output.slice(source, end) + ' -> ' + dest);
+      } else dirty.add(dest);
     }
   }
   return [...dirty];
@@ -267,13 +277,20 @@ export function isAncestor(root, source, head) {
   }
 }
 
-export function reachableCommits(root, head, commits, recordedHead = head) {
+export function reachableCommits(root, head, commits, recordedHead = head, baseRange = false) {
   const reachable = new Set([head]);
   const requested = [...new Set([...commits.map(entry => entry.sha), recordedHead])].filter(sha => sha !== head);
   if (!requested.length) return reachable;
   if (!requested.every(sha => typeof sha === 'string' && fullCommitId.test(sha))) throw new Error('紀錄的 commit SHA 無效');
   if (requested.length === 1) {
     if (isAncestor(root, requested[0], head)) reachable.add(requested[0]);
+    return reachable;
+  }
+  // Native base ranges normally remain reachable as a unit. Peel every object
+  // inside the walk so a missing object or a blob cannot produce a false hit.
+  if (baseRange && git(root, ['rev-list', '--max-count=1', '--stdin'], [0, 128],
+      ['^' + head, ...requested.map(sha => sha + '^{commit}')].join('\n') + '\n') === '') {
+    for (const sha of requested) reachable.add(sha);
     return reachable;
   }
   const objects = git(root, ['cat-file', '--batch-check=%(objectname) %(objecttype)'], [0],

@@ -258,7 +258,7 @@ async function check(last, depth, brief) {
   const sameUrl = normalizedUrl(repo.url) === normalizedUrl(last.repo.url);
   const sameRepo = sameUrl && (repo.url || last.repo.name === repo.name);
   if (!sameRepo) reasons.push('repo 不同：紀錄於 ' + last.repo.name + '（' + last.repo.url + '），目前為 ' + repo.name + '（' + repo.url + '）');
-  const reachable = reachableCommits(root, head, last.commits, last.head);
+  const reachable = reachableCommits(root, head, last.commits, last.head, sameRepo && last.fileScope === 'base');
   // A successful brief check returns a count. Build rows only if a rerun later needs them.
   const countOnly = brief && last.commits.every(entry => reachable.has(entry.sha));
   let mapping = countOnly ? null : await mapCommits(root, head, last, depth, reachable);

@@ -93,28 +93,29 @@ test('empty-range records do not validate diverged histories, including reposito
   assert.equal(run(1, '--check').verdict, 'rerun');
 });
 
-test('mode-only changes invalidate both new and historical verification rounds', t => {
+test('mode-only changes invalidate both new and historical verification rounds', async t => {
   const { repo, git, base, output, run, args } = fixture(t);
+  const verify = localVerification(t, repo, output);
   git('config', 'core.filemode', 'false');
   fs.writeFileSync(path.join(repo, 'run.sh'), 'exit 0\n');
   git('add', '--chmod=+x', '--', 'run.sh');
   git('commit', '-qm', 'add executable');
   const round = run(0, '--record', '--base', base);
   git('commit', '--allow-empty', '-qm', 'unchanged script');
-  assert.equal(run(0, '--check').verdict, 'still-valid');
+  assert.equal((await verify(0, '--check')).verdict, 'still-valid');
   git('update-index', '--chmod=-x', '--', 'run.sh');
   git('commit', '-qm', 'remove execute permission');
   const [nonExecutable, scriptBlob] = git('rev-parse', 'HEAD', 'HEAD:run.sh').split(/\r?\n/);
   assert.equal(round.files['run.sh'], scriptBlob);
-  assert.deepEqual(run(1, '--check').changedFiles, ['run.sh']);
+  assert.deepEqual((await verify(1, '--check')).changedFiles, ['run.sh']);
   assert.equal(round.fileModes['run.sh'], '100755');
   delete round.fileModes;
   fs.writeFileSync(path.join(output, 'verification.json'), JSON.stringify({ rounds: [round] }));
-  assert.deepEqual(run(1, '--check').changedFiles, ['run.sh']);
+  assert.deepEqual((await verify(1, '--check')).changedFiles, ['run.sh']);
   git('switch', '--detach', base);
   git('restore', '--source', nonExecutable, '--staged', '--worktree', '--', 'run.sh');
   git('commit', '-qm', 'add script on a divergent branch');
-  assert.deepEqual(run(1, '--check').changedFiles, ['run.sh']);
+  assert.deepEqual((await verify(1, '--check')).changedFiles, ['run.sh']);
   fs.writeFileSync(path.join(repo, 'run.sh'), 'exit 1\n');
   git('commit', '-qam', 'change script contents');
   const trace = path.join(output, 'changed-blob.ndjson');
@@ -167,6 +168,21 @@ test('checks reachable commits in a batch and preserves order and duplicate expl
   assert.equal(legacy.status, 0, legacy.stderr || legacy.stdout);
   assert.deepEqual(JSON.parse(legacy.stdout), JSON.parse(checked.stdout));
   assert.equal(startsIn(legacyTrace).filter(argv => argv.includes('--name-only')).length, 1);
+  const currentHead = git('rev-parse', 'HEAD');
+  const rangeTrace = path.join(output, 'reachable-range.ndjson');
+  const previous = process.env.GIT_TRACE2_EVENT;
+  try {
+    process.env.GIT_TRACE2_EVENT = rangeTrace;
+    assert.deepEqual(reachableCommits(repo, currentHead, round.commits, round.head, true),
+      new Set([currentHead, ...commits, round.head]));
+  } finally {
+    if (previous === undefined) delete process.env.GIT_TRACE2_EVENT;
+    else process.env.GIT_TRACE2_EVENT = previous;
+  }
+  assert.equal(startsIn(rangeTrace).length, 1);
+  assert.ok(startsIn(rangeTrace)[0].includes('rev-list'));
+  const blob = git('rev-parse', 'HEAD:readme');
+  assert.deepEqual(reachableCommits(repo, currentHead, [{ sha: base }, { sha: blob }], base, true), new Set([currentHead, base]));
 });
 
 test('checks one distinct recorded commit in a single ancestry query and distinguishes missing objects', t => {
