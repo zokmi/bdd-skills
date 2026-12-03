@@ -99,12 +99,24 @@ test('archive batches conversions, reuses validated images by content and format
     many.push(textEntry('REPORT.md', markdown), textEntry('coordination/attempt-1/result.json',
       JSON.stringify({ contractVersion: 1, scenarios: [{ evidence: refs }] })));
     const normalize = t.mock.method(path.posix, 'normalize');
+    const resultText = JSON.stringify({ contractVersion: 1, scenarios: [], engineeringChecks: [
+      { id: 'thumbnail', evidence: ['evidence/view-1.png#inspection', 'REPORT.md#thumbnail'] },
+    ] });
+    many.push(textEntry('result.json', resultText), textEntry('checks.markdown', '[image](evidence/view-0.png)'),
+      textEntry('fixtures/result.json', resultText));
     const { rewrittenLinks } = await optimizeImages(many, ledger, 'auto', dir, []);
-    assert.deepEqual(many.at(-2).data.toString(), markdown.replace(/evidence\/view-\d+\.png/g, s => s.replace('.png', '.webp')));
-    assert.deepEqual(JSON.parse(many.at(-1).data).scenarios[0].evidence,
+    const contents = new Map(many.filter(e => e.data).map(e => [e.name, e.data.toString()]));
+    assert.deepEqual(contents.get('REPORT.md'), markdown.replace(/evidence\/view-\d+\.png/g, s => s.replace('.png', '.webp')));
+    assert.deepEqual(JSON.parse(contents.get('coordination/attempt-1/result.json')).scenarios[0].evidence,
       ['evidence/view-0.webp#sample', 'evidence/view-2.webp', 'evidence/view-3.webp', 'evidence/view-4.webp', 'report.md']);
+    assert.deepEqual(JSON.parse(contents.get('result.json')).engineeringChecks[0].evidence,
+      ['evidence/view-1.webp#inspection', 'REPORT.md#thumbnail']);
+    assert.equal(contents.get('checks.markdown'), '[image](evidence/view-0.webp)');
+    assert.equal(contents.get('fixtures/result.json'), resultText);
     assert.equal(rewrittenLinks['REPORT.md'], 13);
     assert.equal(rewrittenLinks['coordination/attempt-1/result.json'], 4);
+    assert.equal(rewrittenLinks['result.json'], 1);
+    assert.equal(rewrittenLinks['checks.markdown'], 1);
     assert.ok(!normalize.mock.calls.some(({ arguments: [ref] }) => ref === 'evidence/view-0.png'));
     normalize.mock.restore();
     const invalidSource = path.join(dir, 'bad.png');
@@ -123,6 +135,22 @@ test('archive batches conversions, reuses validated images by content and format
     syncBuiltinESMExports();
     if (previous === undefined) delete process.env.BDD_WEBP_ENCODER;
     else process.env.BDD_WEBP_ENCODER = previous;
+  }
+});
+
+test('occupied WebP files and directories keep originals without starting an automatic encoder', async t => {
+  const spawn = t.mock.method(childProcess, 'spawn', () => assert.fail('No image can be converted'));
+  syncBuiltinESMExports();
+  try {
+    const entries = ['evidence/a.png', 'evidence/b.jpg', 'evidence/A.WebP', 'evidence/B.webp/sub.webp/notes.md']
+      .map(name => ({ name, sha256: name, size: 1 }));
+    const { webp } = await optimizeImages(entries, {}, 'auto', () => assert.fail('No staging needed'), []);
+    assert.equal(webp.encoder, null);
+    assert.deepEqual(webp.skipped, entries.slice(0, 2).map(({ name: file }) => ({ file, reason: 'name-conflict' })));
+    assert.equal(deduplicate(entries).stored.length, 4);
+  } finally {
+    spawn.mock.restore();
+    syncBuiltinESMExports();
   }
 });
 

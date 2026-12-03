@@ -114,10 +114,10 @@ function rewriteResult(text, convertedPaths) {
   try { result = JSON.parse(text); } catch { return null; }
   if (result?.contractVersion !== 1 || !Array.isArray(result.scenarios)) return null;
   let count = 0;
-  for (const scenario of result.scenarios) {
-    if (!Array.isArray(scenario?.evidence)) continue;
-    for (let i = 0; i < scenario.evidence.length; i++) {
-      const ref = scenario.evidence[i];
+  for (const row of result.scenarios.concat(Array.isArray(result.engineeringChecks) ? result.engineeringChecks : [])) {
+    if (!Array.isArray(row?.evidence)) continue;
+    for (let i = 0; i < row.evidence.length; i++) {
+      const ref = row.evidence[i];
       if (typeof ref !== 'string') continue;
       const fragment = ref.indexOf('#');
       const name = fragment < 0 ? ref : ref.slice(0, fragment);
@@ -127,7 +127,7 @@ function rewriteResult(text, convertedPaths) {
       }
       if (!to) continue;
       count++;
-      scenario.evidence[i] = to + ref.slice(name.length);
+      row.evidence[i] = to + ref.slice(name.length);
     }
   }
   return count ? { text: JSON.stringify(result, null, 2) + '\n', count } : null;
@@ -155,8 +155,8 @@ async function rewriteReferences(entries, ledger, converted, rewrittenLinks) {
     if (ledgerChanged && entry.name.toLowerCase() === 'masking.json') {
       entries[i] = replaceData(entry, JSON.stringify(ledger, null, 2) + '\n');
     } else {
-      const result = /^coordination\/attempt-[1-9]\d*\/result\.json$/i.test(entry.name);
-      if (!result && !entry.name.toLowerCase().endsWith('.md')) continue;
+      const result = /^(?:coordination\/attempt-[1-9]\d*\/)?result\.json$/i.test(entry.name);
+      if (!result && !/\.(?:md|markdown)$/i.test(entry.name)) continue;
       const bytes = entry.data ?? await readFile(entry.path);
       if (hashBytes(bytes) !== entry.sha256) throw new Error(`封存時來源已變動：${entry.name}`);
       const text = decodeArchiveText(bytes);
@@ -172,7 +172,20 @@ async function rewriteReferences(entries, ledger, converted, rewrittenLinks) {
 export async function optimizeImages(entries, ledger, setting, staging, warnings, { privateInputs = false } = {}) {
   const webp = { encoder: null, converted: 0, skipped: [], savedBytes: 0 };
   const rewrittenLinks = Object.create(null);
-  if (setting === 'off' || (setting !== 'required' && !entries.some(e => isWebpCandidate(e.name)))) {
+  if (setting === 'off') {
+    return { webp, rewrittenLinks, verifiedOriginalSha256: [] };
+  }
+  const candidates = [], names = new Set();
+  for (const [i, { name }] of entries.entries()) {
+    if (isWebpCandidate(name)) candidates.push(i);
+    // A destination may already be a directory containing other evidence.
+    if (!/\.webp(?:\/|$)/i.test(name)) continue;
+    for (const match of name.matchAll(/\.webp(?=\/|$)/gi)) {
+      names.add(name.slice(0, match.index + match[0].length).toLowerCase());
+    }
+  }
+  if (setting !== 'required' && candidates.every(i => names.has(webpDestination(entries[i].name).toLowerCase()))) {
+    webp.skipped = candidates.map(i => ({ file: entries[i].name, reason: 'name-conflict' }));
     return { webp, rewrittenLinks, verifiedOriginalSha256: [] };
   }
   const batch = await findPillowBatch();
@@ -184,13 +197,9 @@ export async function optimizeImages(entries, ledger, setting, staging, warnings
   webp.encoder = 'pillow';
   const converted = [];
   try {
-    const names = new Set();
-    for (const { name } of entries) {
-      if (/\.webp$/i.test(name)) names.add(name.toLowerCase());
-    }
     const cache = new Map();
-    for (const [i, entry] of entries.entries()) {
-      if (!isWebpCandidate(entry.name)) continue;
+    for (const i of candidates) {
+      const entry = entries[i];
       const name = webpDestination(entry.name);
       if (names.has(name.toLowerCase())) {
         webp.skipped.push({ file: entry.name, reason: 'name-conflict' });
