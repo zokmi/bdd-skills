@@ -9,16 +9,22 @@ import { verificationCommand } from '../scripts/lib/verification.mjs';
 
 export const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
 
-export function localVerification(t, repo, output) {
+export function localVerification(t, repo, output, trace) {
   return async (code, ...options) => {
     const cwd = process.cwd();
+    const previousTrace = process.env.GIT_TRACE2_EVENT;
     const log = t.mock.method(console, 'log', () => {});
     try {
       process.chdir(repo);
+      if (trace) process.env.GIT_TRACE2_EVENT = trace;
       assert.equal(await verificationCommand(['--dir', output, ...options]), code);
       assert.equal(log.mock.callCount(), 1);
       return JSON.parse(log.mock.calls[0].arguments[0]);
     } finally {
+      if (trace) {
+        if (previousTrace === undefined) delete process.env.GIT_TRACE2_EVENT;
+        else process.env.GIT_TRACE2_EVENT = previousTrace;
+      }
       process.chdir(cwd);
       log.mock.restore();
     }

@@ -194,8 +194,9 @@ test('mode-only changes invalidate both new and historical verification rounds',
   assert.equal(trees.length, 1);
 });
 
-test('checks reachable commits in a batch and preserves order and duplicate explicit selections', t => {
-  const { repo, git, base, output, run, args } = fixture(t);
+test('checks reachable commits in a batch and preserves order and duplicate explicit selections', async t => {
+  const { repo, git, base, output, args } = fixture(t);
+  const verify = localVerification(t, repo, output);
   importHistory(repo, base, 4);
   git('switch', '-q', 'tested');
   // The tested checkout can include a commit omitted from the explicit selection.
@@ -211,15 +212,12 @@ test('checks reachable commits in a batch and preserves order and duplicate expl
   const startsIn = file => fs.readFileSync(file, 'utf8').trim().split(/\r?\n/).map(JSON.parse)
     .filter(row => row.event === 'start').map(row => row.argv);
   assert.ok(!startsIn(recordTrace).some(argv => argv.includes('--patch') || argv.includes('patch-id')));
-  assert.equal(run(0, '--check').verdict, 'current');
+  assert.equal((await verify(0, '--check')).verdict, 'current');
   git('commit', '--allow-empty', '-qm', 'unrelated later commit');
   const trace = path.join(output, 'check-trace.ndjson');
-  const checked = spawnSync(process.execPath, args('--check'), {
-    cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: trace },
-  });
-  assert.equal(checked.status, 0, checked.stderr + checked.stdout);
-  assert.equal(JSON.parse(checked.stdout).verdict, 'still-valid');
-  assert.deepEqual(JSON.parse(checked.stdout).commits.map(c => [c.source, c.status]), commits.map(sha => [sha, 'same']));
+  const checked = await localVerification(t, repo, output, trace)(0, '--check');
+  assert.equal(checked.verdict, 'still-valid');
+  assert.deepEqual(checked.commits.map(c => [c.source, c.status]), commits.map(sha => [sha, 'same']));
   const starts = startsIn(trace);
   const historyCalls = starts.filter(argv => ['cat-file', 'merge-base', 'rev-list'].some(cmd => argv.includes(cmd)));
   assert.ok(historyCalls.length <= 2, JSON.stringify(historyCalls));
@@ -228,11 +226,8 @@ test('checks reachable commits in a batch and preserves order and duplicate expl
   delete round.fileScope;
   fs.writeFileSync(path.join(output, 'verification.json'), JSON.stringify({ rounds: [round] }));
   const legacyTrace = path.join(output, 'legacy-range.ndjson');
-  const legacy = spawnSync(process.execPath, args('--check'), {
-    cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: legacyTrace },
-  });
-  assert.equal(legacy.status, 0, legacy.stderr || legacy.stdout);
-  assert.deepEqual(JSON.parse(legacy.stdout), JSON.parse(checked.stdout));
+  const legacy = await localVerification(t, repo, output, legacyTrace)(0, '--check');
+  assert.deepEqual(legacy, checked);
   assert.equal(startsIn(legacyTrace).filter(argv => argv.includes('--name-only')).length, 1);
   const currentHead = git('rev-parse', 'HEAD');
   const rangeTrace = path.join(output, 'reachable-range.ndjson');
@@ -251,16 +246,14 @@ test('checks reachable commits in a batch and preserves order and duplicate expl
   assert.deepEqual(reachableCommits(repo, currentHead, [{ sha: base }, { sha: blob }], base, true), new Set([currentHead, base]));
 });
 
-test('checks one distinct recorded commit in a single ancestry query and distinguishes missing objects', t => {
-  const { repo, output, git, base, run, args } = fixture(t);
-  run(0, '--record', '--commits', base + ',' + base);
+test('checks one distinct recorded commit in a single ancestry query and distinguishes missing objects', async t => {
+  const { repo, output, git, base } = fixture(t);
+  const verify = localVerification(t, repo, output);
+  await verify(0, '--record', '--commits', base + ',' + base);
   git('commit', '--allow-empty', '-qm', 'later');
   const trace = path.join(output, 'ancestor.ndjson');
-  const checked = spawnSync(process.execPath, args('--check'), {
-    cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: trace },
-  });
-  assert.equal(checked.status, 0, checked.stderr + checked.stdout);
-  const result = JSON.parse(checked.stdout);
+  const result = await localVerification(t, repo, output, trace)(0, '--check');
+
   assert.equal(result.verdict, 'still-valid');
   assert.deepEqual(result.commits.map(c => [c.source, c.status]), [[base, 'same'], [base, 'same']]);
   const commands = fs.readFileSync(trace, 'utf8').trim().split(/\r?\n/).map(row => JSON.parse(row))
@@ -272,15 +265,16 @@ test('checks one distinct recorded commit in a single ancestry query and disting
   assert.throws(() => isAncestor(repo, base, missing));
 });
 
-test('unreachable commits without patch IDs use subjects and only mixed patches need history diffs', t => {
-  const { repo, output, git, base, run, args } = fixture(t);
+test('unreachable commits without patch IDs use subjects and only mixed patches need history diffs', async t => {
+  const { repo, output, git, base } = fixture(t);
+  const verify = localVerification(t, repo, output);
   checkoutGraph(repo, base, [
     ['marker', ['base'], {}, 'release marker'],
     ['removed', ['marker'], {}, 'removed marker'],
     ['tested', ['removed'], { change: 'tested\n' }, 'tested change'],
   ]);
   const [marker, missing, change] = git('rev-parse', 'HEAD~2', 'HEAD~1', 'HEAD').split(/\r?\n/);
-  const round = run(0, '--record', '--commits', [base, marker, missing, change].join(','));
+  const round = await verify(0, '--record', '--commits', [base, marker, missing, change].join(','));
   const [ancestor, empty, removed, patch] = round.commits;
   assert.ok(ancestor.patchId && patch.patchId);
   assert.equal(empty.patchId, '');
@@ -290,21 +284,18 @@ test('unreachable commits without patch IDs use subjects and only mixed patches 
   git('commit', '-qm', 'release marker');
   const replacement = git('rev-parse', 'HEAD');
 
-  function check(name, commits, expected, pipelines) {
+  async function check(name, commits, expected, pipelines) {
     fs.writeFileSync(path.join(output, 'verification.json'), JSON.stringify({ rounds: [{ ...round, commits }] }));
     const trace = path.join(output, name + '.ndjson');
-    const checked = spawnSync(process.execPath, args('--check'), {
-      cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: trace },
-    });
-    assert.equal(checked.status, 1, checked.stderr + checked.stdout);
-    assert.deepEqual(JSON.parse(checked.stdout).commits.map(c => [c.source, c.status, c.target]), expected);
+    const result = await localVerification(t, repo, output, trace)(1, '--check');
+    assert.deepEqual(result.commits.map(c => [c.source, c.status, c.target]), expected);
     const commands = fs.readFileSync(trace, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line))
       .filter(event => event.event === 'start').map(event => event.argv);
     assert.equal(commands.filter(argv => argv.includes('show') && argv.includes('--patch')).length, pipelines);
     assert.equal(commands.filter(argv => argv.includes('patch-id')).length, pipelines);
   }
-  check('subjects', [ancestor, empty, removed], [[base, 'same', base], [marker, 'subject', replacement], [missing, 'missing', null]], 0);
-  check('mixed', [empty, patch], [[marker, 'subject', replacement], [change, 'patch', replacement]], 1);
+  await check('subjects', [ancestor, empty, removed], [[base, 'same', base], [marker, 'subject', replacement], [missing, 'missing', null]], 0);
+  await check('mixed', [empty, patch], [[marker, 'subject', replacement], [change, 'patch', replacement]], 1);
 });
 
 function importHistory(repo, base, length, { editReadme = false } = {}) {
@@ -318,11 +309,12 @@ function importHistory(repo, base, length, { editReadme = false } = {}) {
   execFileSync('git', ['fast-import', '--quiet'], { cwd: repo, input: history.join('') + 'done\n' });
 }
 
-test('large verification histories adapt their batch and fall back beyond its bound', t => {
-  const { repo, output, git, base, run, args } = fixture(t);
+test('large verification histories adapt their batch and fall back beyond its bound', async t => {
+  const { repo, output, git, base } = fixture(t);
+  const verify = localVerification(t, repo, output);
   importHistory(repo, base, 259);
   const chain = git('rev-list', '--reverse', base + '..tested').split(/\r?\n/);
-  const round = run(0, '--record', '--commits', base);
+  const round = await verify(0, '--record', '--commits', base);
   // Current HEAD is the common ancestor, so all selected commits are outside it.
   for (const [length, fallbackCount] of [[48, 0], [259, 2]]) {
     const commits = chain.slice(0, length).map((sha, i) => ({ sha, subject: 'tested ' + (i + 1), patchId: '' }));
@@ -330,11 +322,8 @@ test('large verification histories adapt their batch and fall back beyond its bo
       rounds: [{ ...round, head: commits.at(-1).sha, commits }],
     }));
     const trace = path.join(output, 'batch-' + length + '.ndjson');
-    const checked = spawnSync(process.execPath, args('--check'), {
-      cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: trace },
-    });
-    assert.equal(checked.status, 1, checked.stdout + checked.stderr);
-    const result = JSON.parse(checked.stdout);
+    const result = await localVerification(t, repo, output, trace)(1, '--check');
+
     assert.deepEqual(result.commits.map(c => [c.source, c.status]), commits.map(c => [c.sha, 'missing']));
     const calls = fs.readFileSync(trace, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line))
       .filter(event => event.event === 'start').map(event => event.argv);
@@ -362,13 +351,14 @@ test('multiple annotated tags at the tested HEAD are reachable without walking h
   assert.ok(!commands.some(e => e.event === 'start' && e.argv.includes('rev-list')));
 });
 
-test('mixed and truncated histories classify original SHAs, tag objects and missing objects independently', t => {
-  const { repo, output, git, base, run, args } = fixture(t);
+test('mixed and truncated histories classify original SHAs, tag objects and missing objects independently', async t => {
+  const { repo, output, git, base } = fixture(t);
+  const verify = localVerification(t, repo, output);
   importHistory(repo, base, 48, { editReadme: true });
   git('switch', '-q', 'tested');
   const chain = git('rev-list', '--reverse', base + '..HEAD').split(/\r?\n/);
   const selected = [1, 8, 11, 46, 47, 48].map(n => chain[n - 1]);
-  const round = run(0, '--record', '--commits', selected.join(','));
+  const round = await verify(0, '--record', '--commits', selected.join(','));
   git('tag', '-a', '--no-sign', 'inside', selected[1], '-m', 'ancestor');
   git('tag', '-a', '--no-sign', 'outside', selected[5], '-m', 'divergent');
   const [inside, outside, readme] = git('rev-parse', 'inside', 'outside', 'HEAD:readme').split(/\r?\n/);
@@ -378,15 +368,12 @@ test('mixed and truncated histories classify original SHAs, tag objects and miss
     { sha: readme, subject: 'not a commit', patchId: '' });
   fs.writeFileSync(path.join(output, 'verification.json'), JSON.stringify({ rounds: [round] }));
 
-  function checkFork(branch, from, expected, fallbackShas) {
+  async function checkFork(branch, from, expected, fallbackShas) {
     git('switch', '-qc', branch, from);
     git('commit', '--allow-empty', '-qm', branch);
     const trace = path.join(output, branch + '.ndjson');
-    const checked = spawnSync(process.execPath, args('--check'), {
-      cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: trace },
-    });
-    assert.equal(checked.status, 1, checked.stdout + checked.stderr);
-    const result = JSON.parse(checked.stdout);
+    const result = await localVerification(t, repo, output, trace)(1, '--check');
+
     assert.equal(result.verdict, 'rerun');
     assert.ok(result.reasons.includes('目前 HEAD 並非由受測版本前進'));
     assert.deepEqual(result.commits.map(c => c.source), round.commits.map(c => c.sha));
@@ -397,9 +384,9 @@ test('mixed and truncated histories classify original SHAs, tag objects and miss
     assert.equal(calls.filter(argv => argv.includes('rev-list')).length, 1);
     assert.deepEqual(calls.filter(argv => argv.includes('--is-ancestor')).map(argv => argv.at(-2)).sort(), fallbackShas.sort());
   }
-  checkFork('one-diverged', chain[46], ['same', 'same', 'same', 'same', 'same', 'missing', 'same', 'missing', 'missing', 'missing', 'missing'], []);
+  await checkFork('one-diverged', chain[46], ['same', 'same', 'same', 'same', 'same', 'missing', 'same', 'missing', 'missing', 'missing', 'missing'], []);
   // Outside this older fork, commit 11 lies beyond the bounded page and is still missing.
-  checkFork('deep-fork', chain[7], ['same', 'same', 'missing', 'missing', 'missing', 'missing', 'same', 'missing', 'missing', 'missing', 'missing'],
+  await checkFork('deep-fork', chain[7], ['same', 'same', 'missing', 'missing', 'missing', 'missing', 'same', 'missing', 'missing', 'missing', 'missing'],
     [selected[0], selected[1], selected[2]]);
 });
 
