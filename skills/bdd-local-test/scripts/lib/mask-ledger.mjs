@@ -95,7 +95,12 @@ export async function updateMaskLedger(dir, edit, hasChanges = () => true) {
     const ledger = existing ?? parseMaskLedger('{}');
     const result = await edit(ledger);
     if (existing && !hasChanges(result)) return result;
-    ledger.files = Object.fromEntries(Object.entries(ledger.files).sort(([a], [b]) => a.localeCompare(b)));
+    const names = Object.keys(ledger.files);
+    if (names.some((name, i) => i > 0 && names[i - 1].localeCompare(name) > 0)) {
+      const ordered = Object.create(null);
+      for (const name of names.sort((a, b) => a.localeCompare(b))) ordered[name] = ledger.files[name];
+      ledger.files = ordered;
+    }
     fs.writeFileSync(fd, JSON.stringify(ledger, null, 2) + '\n');
     fs.fsyncSync(fd);
     fs.closeSync(fd);

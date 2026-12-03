@@ -274,18 +274,40 @@ test('rectangle masking clips to image bounds and refuses to certify invisible o
   assert.deepEqual([...pixels.subarray(offset + stride, offset + stride + 3)], [0, 255, 0]);
   const previous = fs.readFileSync(ledger);
   assert.equal(JSON.parse(previous).files['evidence/截圖.bmp'].sha256, sha256File(file));
-  assert.deepEqual((await run('--apply')).skippedAlreadyMasked, ['evidence/截圖.bmp']);
-  assert.deepEqual(await run('--apply', '--brief'), { dir, applied: [], skippedAlreadyMaskedCount: 1 });
+  let result;
+  t.mock.method(console, 'log', value => { result = JSON.parse(value); });
+  async function apply(...args) {
+    assert.equal(await maskCommand(['--dir', dir, '--apply', ...args]), 0);
+    return result;
+  }
+  assert.deepEqual((await apply()).skippedAlreadyMasked, ['evidence/截圖.bmp']);
+  assert.deepEqual(await apply('--brief'), { dir, applied: [], skippedAlreadyMaskedCount: 1 });
   saveRule({ rect: [9, 9, 10, 10] });
-  const apply = () => maskCommand(['--dir', dir, '--apply', '--force']);
-  await assert.rejects(apply(), /covers no pixels/);
+  await assert.rejects(apply('--force'), /covers no pixels/);
   saveRule({ color: 'Transparent' });
-  await assert.rejects(apply(), /opaque/);
+  await assert.rejects(apply('--force'), /opaque/);
   assert.deepEqual(fs.readFileSync(file), pixels);
   assert.deepEqual(fs.readFileSync(ledger), previous);
   saveRule({});
-  assert.deepEqual(await run('--apply', '--force', '--note', 'refresh', '--brief'),
+  assert.deepEqual(await apply('--force', '--note', 'refresh', '--brief'),
     { dir, applied: ['evidence/截圖.bmp'], skippedAlreadyMaskedCount: 0 });
   assert.equal(JSON.parse(fs.readFileSync(ledger)).files['evidence/截圖.bmp'].note, 'refresh');
   assert.deepEqual(fs.readdirSync(dir).sort(), ['evidence', 'masking.json']);
+  fs.writeFileSync(path.join(images, 'other.bmp'), bmp());
+  const rules = Array.from({ length: 24 }, (_, n) => ({ ...rule, name: 'rule-' + n }));
+  fs.writeFileSync(config, JSON.stringify({ mask: { rects: [...rules, { ...rule, glob: '*.png' }] } }));
+  const write = fs.writeFileSync;
+  let request;
+  t.mock.method(fs, 'writeFileSync', (name, data, ...options) => {
+    if (typeof name === 'string' && path.basename(name) === 'jobs.json') request = JSON.parse(data);
+    return write(name, data, ...options);
+  });
+  const glob = t.mock.method(RegExp.prototype, 'test');
+  await apply('--force');
+  const tests = glob.mock.calls.filter(call => call.this.source === '^[\\s\\S]*\\.bmp$');
+  glob.mock.restore();
+  assert.equal(tests.length, 2);
+  assert.equal(request.rules.length, rules.length);
+  assert.deepEqual(request.jobs.map(job => job.rules), Array(2).fill(rules.map((_, i) => i)));
+  assert.deepEqual(JSON.parse(fs.readFileSync(ledger)).files['evidence/other.bmp'].rules, rules.map(r => r.name));
 });

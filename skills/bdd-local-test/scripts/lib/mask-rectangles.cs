@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -19,7 +18,13 @@ internal static class MaskRectangles
     {
         public string input { get; set; }
         public string output { get; set; }
+        public int[] rules { get; set; }
+    }
+
+    public sealed class Batch
+    {
         public Rule[] rules { get; set; }
+        public Job[] jobs { get; set; }
     }
 
     private static ImageFormat Format(string file)
@@ -34,7 +39,7 @@ internal static class MaskRectangles
         }
     }
 
-    private static void Render(Job job)
+    private static void Render(Job job, Rule[] rules)
     {
         ImageFormat format = Format(job.input);
         using (var original = Image.FromFile(job.input))
@@ -44,8 +49,9 @@ internal static class MaskRectangles
             {
                 graphics.CompositingMode = CompositingMode.SourceCopy;
                 graphics.DrawImageUnscaled(original, 0, 0);
-                foreach (Rule rule in job.rules)
+                foreach (int index in job.rules)
                 {
+                    Rule rule = rules[index];
                     int x = Math.Max(0, rule.rect[0]), y = Math.Max(0, rule.rect[1]);
                     int right = Math.Min(canvas.Width, rule.rect[2]), bottom = Math.Min(canvas.Height, rule.rect[3]);
                     if (right <= x || bottom <= y) throw new InvalidDataException("Mask rectangle covers no pixels: " + job.input);
@@ -66,7 +72,8 @@ internal static class MaskRectangles
         {
             Console.OutputEncoding = new UTF8Encoding(false);
             var serializer = new JavaScriptSerializer { MaxJsonLength = Int32.MaxValue };
-            foreach (Job job in serializer.Deserialize<List<Job>>(File.ReadAllText(args[0], Encoding.UTF8))) Render(job);
+            Batch batch = serializer.Deserialize<Batch>(File.ReadAllText(args[0], Encoding.UTF8));
+            foreach (Job job in batch.jobs) Render(job, batch.rules);
             return 0;
         }
         catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }

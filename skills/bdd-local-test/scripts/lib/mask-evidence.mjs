@@ -21,12 +21,13 @@ function listImages(dir) {
     if (!stat) return;
     if (stat.isSymbolicLink()) throw new Error('Linked evidence not accepted: ' + relative);
     if (!stat.isDirectory()) return;
-    const children = fs.readdirSync(entry, { withFileTypes: true });
+    const children = fs.readdirSync(entry, { withFileTypes: true }).filter(child =>
+      child.isDirectory() || child.isSymbolicLink() || (child.isFile() && isEvidenceImage(child.name)));
     children.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
     for (const child of children) {
       const name = relative + '/' + child.name;
       if (child.isDirectory() || child.isSymbolicLink()) visit(name);
-      else if (child.isFile() && isEvidenceImage(name)) files.push(name);
+      else files.push(name);
     }
   }
   const folder = evidenceFolder(dir);
@@ -69,12 +70,18 @@ function recordedAt(now) {
 function rulesFor(dir) {
   const rects = readBddOutputConfig(dir)?.mask?.rects;
   if (!rects || (Array.isArray(rects) && !rects.length)) throw new Error('.bdd/config.json 沒有 mask.rects 規則可套用');
+  const patterns = new Map();
   return [rects].flat().map(rule => {
     if (typeof rule?.glob !== 'string' || !rule.glob || !Array.isArray(rule.rect) || rule.rect.length !== 4 ||
         !rule.rect.every(n => Number.isInteger(n) && n >= -2147483648 && n <= 2147483647)) {
       throw new Error('mask.rects 規則需要 glob 與四個整數座標');
     }
-    return { name: rule.name ?? rule.glob, glob: wildcard(rule.glob, true), rect: rule.rect, color: rule.color || '#FFFFFF' };
+    let pattern = patterns.get(rule.glob);
+    if (!pattern) {
+      pattern = { glob: wildcard(rule.glob, true) };
+      patterns.set(rule.glob, pattern);
+    }
+    return { name: rule.name ?? rule.glob, pattern, rect: rule.rect, color: rule.color || '#FFFFFF' };
   });
 }
 
@@ -84,7 +91,14 @@ async function apply(dir, images, ledger, opts, at) {
   const skippedAlreadyMasked = opts.brief ? undefined : [];
   let skippedAlreadyMaskedCount = 0;
   for (const relative of images) {
-    const matched = rules.filter(rule => matches(rule.glob, relative));
+    const basename = path.posix.basename(relative);
+    const matched = rules.filter(({ pattern }) => {
+      if (pattern.file !== relative) {
+        pattern.file = relative;
+        pattern.matched = pattern.glob.test(basename) || pattern.glob.test(relative);
+      }
+      return pattern.matched;
+    });
     if (!matched.length) continue;
     const input = evidenceFile(dir, relative);
     const original = sha256File(input);
@@ -102,12 +116,21 @@ async function apply(dir, images, ledger, opts, at) {
     const exe = await renderer;
     const stage = fs.mkdtempSync(path.join(dir, '.bdd-mask-stage-'));
     try {
+      const usedRules = [];
+      function ruleIndex(rule) {
+        if (rule.index === undefined) {
+          rule.index = usedRules.length;
+          usedRules.push({ rect: rule.rect, color: rule.color });
+        }
+        return rule.index;
+      }
       const requests = jobs.map((job, i) => ({
         input: job.input, output: path.join(stage, String(i)),
-        rules: job.matched.map(({ rect, color }) => ({ rect, color })),
+        rules: job.matched.map(ruleIndex),
       }));
       const requestFile = path.join(stage, 'jobs.json');
-      fs.writeFileSync(requestFile, JSON.stringify(requests), { flag: 'wx', mode: 0o600 });
+      const batch = { rules: usedRules, jobs: requests };
+      fs.writeFileSync(requestFile, JSON.stringify(batch), { flag: 'wx', mode: 0o600 });
       await run(exe, [requestFile], { cwd: path.dirname(exe), windowsHide: true });
       // Validate the entire batch before replacing any evidence. Hash the staged
       // output, so a later edit of the published image always invalidates its record.
