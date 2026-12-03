@@ -577,7 +577,15 @@ test('archive honors root precedence, rejects every worktree and preserves exist
     assert.equal(fs.existsSync(destination), false);
   }
   const dest = path.join(f.root, 'existing.zip');
+  const archiveAt = destination => archiveLocation({ options: { 'archive-root': f.root, destination }, worktrees });
+  for (const name of ['', 'index.jsonl/save.zip', 'index.jsonl.lock/save.zip']) {
+    await assert.rejects(archiveAt(path.join(f.root, name)), /索引/);
+  }
+  assert.equal(fs.existsSync(f.root), false);
   await mkdir(f.root, { recursive: true });
+  const alias = path.join(f.base, 'alias');
+  await fs.promises.symlink(f.root, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(archiveAt(path.join(alias, 'index.jsonl', 'save.zip')), /索引/);
   await writeFile(dest, 'preserve');
   await assert.rejects(f.command('--destination', dest), /已存在/);
   assert.equal(await readFile(dest, 'utf8'), 'preserve');
@@ -593,7 +601,13 @@ test('archive validates masking, encoder settings and explicit exceptions before
   await writeFile(imagePath, 'changed');
   const args = ['--dir', f.dir, '--archive-root', f.root];
   await assert.rejects(archiveCommand(args), /遮罩/);
+  const legacy = path.join(f.dir, 'evidence.zip');
+  await writeFile(legacy, 'invalid ZIP to catch premature source reads');
   await assert.rejects(archiveCommand([...args, '--allow-unmasked-reason', ' ']), /理由/);
+  await writeFile(settings, JSON.stringify({ webp: 'wrong' }));
+  await assert.rejects(archiveCommand(args), /webp/);
+  await rm(legacy);
+  await rm(settings);
   assert.deepEqual(await readdir(f.base), ['repo']);
   const unmasked = await f.command('--allow-unmasked-reason', 'local review');
   const restored = await expandArchive({ archive: unmasked.archive, to: path.join(f.base, 'restored') });
@@ -607,8 +621,6 @@ test('archive validates masking, encoder settings and explicit exceptions before
   assert.equal(off.exceedsAttachmentLimit, true);
   assert.match(off.warnings.join('\n'), /未登記遮罩/);
   assert.doesNotMatch(off.warnings.join('\n'), /webpUnavailable/);
-  await writeFile(settings, JSON.stringify({ webp: 'wrong' }));
-  await assert.rejects(archiveCommand(args), /webp/);
 });
 
 test('archive snapshots checked versioned features once and supports historical issue-local features', async t => {
@@ -622,11 +634,12 @@ test('archive snapshots checked versioned features once and supports historical 
     await save([{ ...scenario, blob }]);
     await assert.rejects(archive(), error);
   }
-  await save([scenario, { ...scenario, role: 'regression' }]);
+  await save([scenario, { ...scenario, role: 'regression' }, { ...scenario, role: 'regression' }]);
   const saved = await f.command();
   const r = await expandArchive({ archive: saved.archive, to: path.join(f.base, 'snapshots') });
   assert.deepEqual(await readdir(path.join(r.folder, 'features/reports')), ['01.feature']);
   assert.equal(r.manifest.files['features/reports/01.feature'].role, 'regression');
+  assert.deepEqual(r.manifest.files['features/reports/01.feature'].roles, ['changed', 'regression']);
   const spawn = t.mock.method(childProcess, 'spawn');
   syncBuiltinESMExports();
   try {
@@ -635,6 +648,15 @@ test('archive snapshots checked versioned features once and supports historical 
   } finally { spawn.mock.restore(); syncBuiltinESMExports(); }
   await save([]);
   await assert.rejects(archive(), /情境/);
+  const engineeringRound = ids => writeFile(record, JSON.stringify({ rounds: [{ head: f.head, engineeringChecks: ids }] }));
+  await engineeringRound([' ']);
+  await assert.rejects(archive(), /工程檢查/);
+  await engineeringRound(['BUILD-1']);
+  const engineering = await f.command('--destination', path.join(f.root, 'build.zip'));
+  const built = await expandArchive({ archive: engineering.archive, to: path.join(f.base, 'build') });
+  assert.deepEqual(built.manifest.features, []);
+  assert.equal(await readFile(path.join(built.folder, 'evidence', '輪次.txt'), 'utf8'), 'same evidence');
+  await save([]);
   await writeFile(path.join(f.dir, 'scenario.feature'), 'Feature: historical');
   const old = await f.command('--destination', path.join(f.root, 'historical.zip'));
   const restored = await expandArchive({ archive: old.archive, to: path.join(f.base, 'old') });
@@ -733,6 +755,16 @@ test('archive falls back for an unknown batch command and rejects truncated blob
         if (line.startsWith('contents ')) { process.stdout.write(${header} + 'x'); process.exitCode = 1; }
       });`;
     await assert.rejects(addSnapshots([], f.repo, f.head, scenarios, f.base, { privateStaging: true }), /Git blob 資料提前結束/);
+    assert.deepEqual(modes, [['--batch-command', '--buffer']]);
+    modes.length = 0;
+    const largeHeader = JSON.stringify(scenarios[0].blob + ' blob 2147483649\n');
+    script = `const input = require('node:readline').createInterface({ input: process.stdin });
+      input.on('line', line => {
+        if (line.startsWith('info ')) process.stdout.write(${largeHeader});
+        if (line.startsWith('contents ')) process.stdout.end();
+      });`;
+    const repeated = [scenarios[0], { ...scenarios[0], path: 'copies/copy.feature' }];
+    await assert.rejects(addSnapshots([], f.repo, f.head, repeated, f.base), /位元組上限/);
     assert.deepEqual(modes, [['--batch-command', '--buffer']]);
     modes.length = 0;
     script = 'process.stderr.write("error: unknown option \'other\'\\n"); process.exitCode = 129';

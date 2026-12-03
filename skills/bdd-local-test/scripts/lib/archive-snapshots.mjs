@@ -13,8 +13,10 @@ const newline = Buffer.from('\n');
 // Verify every path at the recorded revision before requesting any blob contents.
 function checkedBlobs(paths, commit, output) {
   const blobs = new Map();
+  const names = new Set();
   let offset = 0;
-  for (const [scenarioPath, blob] of paths) {
+  let logicalBytes = 0;
+  for (const [scenarioPath, { blob, name }] of paths) {
     const end = output.indexOf('\n', offset);
     if (end < 0) throw new Error(`無法核對受測 commit ${commit} 的情境版本`);
     const match = /^([0-9a-f]{40}|[0-9a-f]{64}) blob (\d+)$/.exec(output.slice(offset, end));
@@ -22,7 +24,11 @@ function checkedBlobs(paths, commit, output) {
       throw new Error(`情境檔在受測 commit ${commit} 的版本與紀錄不符：${scenarioPath}`);
     }
     const size = Number(match[2]);
-    if (!Number.isSafeInteger(size) || size > byteLimit) throw new Error('封存超出還原位元組上限：' + byteLimit);
+    if (!names.has(name)) {
+      names.add(name);
+      logicalBytes += size;
+    }
+    if (!Number.isSafeInteger(size) || size > byteLimit || logicalBytes > byteLimit) throw new Error('封存超出還原位元組上限：' + byteLimit);
     blobs.set(blob, size);
     offset = end + 1;
   }
@@ -161,11 +167,12 @@ export async function stageSnapshots(repo, commit, snapshots, staging, { private
   // The path components have already been validated. Keep revisions on one protocol line too.
   if (/[\r\n\0]/.test(commit)) throw new Error('受測 commit 含無效字元');
   const paths = new Map();
-  for (const { scenarioPath, blob } of snapshots) {
-    if (paths.has(scenarioPath) && paths.get(scenarioPath) !== blob) {
+  for (const snapshot of snapshots) {
+    const { scenarioPath, blob } = snapshot;
+    if (paths.has(scenarioPath) && paths.get(scenarioPath).blob !== blob) {
       throw new Error(`情境檔在受測 commit ${commit} 的版本與紀錄不符：${scenarioPath}`);
     }
-    paths.set(scenarioPath, blob);
+    paths.set(scenarioPath, snapshot);
   }
   if (!paths.size) return new Map();
   const specs = Array.from(paths.keys(), name => commit + ':' + name);

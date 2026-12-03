@@ -636,6 +636,10 @@ test('failed imports never move the source, overwrite existing archives, or publ
     '--issue', '42', '--topic', '42-test', '--move']);
   await assert.rejects(archiveIndexCommand(['--import', '--archive', source, '--archive-root', root,
     '--issue', '..', '--topic', 't', '--move']), /不安全/);
+  for (const issue of ['index.jsonl', 'index.jsonl.lock']) {
+    await assert.rejects(archiveIndexCommand(['--import', '--archive', source, '--archive-root', root,
+      '--issue', issue, '--topic', 't', '--move']), /索引/);
+  }
   await mkdir(root);
   const outside = path.join(dir, 'separate');
   await mkdir(outside);

@@ -59,7 +59,7 @@ export async function outsideWorktrees(target, worktrees, warnings, probes) {
       throw new Error(`封存位置不可在受測 repo 的 worktree 內（${tree}）：${target}`);
     }
   }
-  if (!warnings) return;
+  if (!warnings) return physical;
   const probe = (await lstat(ancestor)).isDirectory() ? ancestor : path.dirname(ancestor);
   // A junction can give the same Git working directory spelling a different physical location.
   const physicalProbe = probe === ancestor ? resolved : await realpath(probe);
@@ -70,12 +70,24 @@ export async function outsideWorktrees(target, worktrees, warnings, probes) {
     const warning = `封存位置位於另一個 git 工作區 ${other.stdout.trim()}，且未被忽略`;
     if (!warnings.includes(warning)) warnings.push(warning);
   }
+  return physical;
+}
+
+export function checkReservedArchiveTarget(base, file) {
+  const relative = path.relative(base, file);
+  const first = relative.split(path.sep, 1)[0];
+  const name = process.platform === 'win32' ? first.toLowerCase() : first;
+  if (!relative || name === 'index.jsonl' || name === 'index.jsonl.lock') {
+    throw new Error('封存目的地不可與索引檔、鎖或封存根目錄衝突');
+  }
 }
 
 export async function checkArchiveLocations(root, target, worktrees, warnings) {
+  checkReservedArchiveTarget(root, target);
   const probes = new Map();
-  await outsideWorktrees(root, worktrees, warnings, probes);
-  await outsideWorktrees(target, worktrees, warnings, probes);
+  const physicalRoot = await outsideWorktrees(root, worktrees, warnings, probes);
+  const physicalTarget = await outsideWorktrees(target, worktrees, warnings, probes);
+  if (root !== physicalRoot || target !== physicalTarget) checkReservedArchiveTarget(physicalRoot, physicalTarget);
 }
 
 export function resolveArchiveRoot({ archiveRoot, outputDir, worktrees, settings }) {
@@ -101,7 +113,6 @@ export async function archiveLocation({ options, settings, worktrees, topic, com
   const target = options.destination ? path.resolve(options.destination) :
     path.join(root, safePathComponent(issue || '_unnumbered'), topic + '-' + safePathComponent(commit.slice(0, 7)) + '-' + stamp + '.zip');
   const index = path.join(root, 'index.jsonl');
-  if ([index, index + '.lock'].some(file => path.relative(file, target) === '')) throw new Error('封存目的地不可與索引檔相同');
   await checkArchiveLocations(root, target, worktrees, warnings);
   if (await statIfPresent(target)) throw new Error(`封存檔已存在，請使用新檔名：${target}`);
   return { root, rootSource, target, index };
