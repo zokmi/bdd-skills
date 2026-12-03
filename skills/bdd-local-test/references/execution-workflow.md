@@ -2,39 +2,32 @@
 
 ### 先決定驗證階段，再派工
 
-依下表確認本輪範圍。每次派工明列「開發回饋／最終完整驗證」及情境清單。
+有 BDD 驗收任務才依[品質閘門](quality-gate.md)選測。先定本批回饋或整單驗收，再依風險選 TARGETED／FULL。派工明列開發回饋或最終完整驗證及情境清單；最終完整驗證須在該版本跑完核准範圍。
 
-有 BDD 驗收任務時，依 [品質閘門](quality-gate.md) 決定每輪範圍。最終完整驗證指在該次受測版本跑完核准的範圍。先區分「本次回饋批次」與「整單驗收」，再依風險決定 TARGETED 或 FULL。單純合併 develop 時直接進入[合併檢核](develop-merge.md)。
+| 交付狀態 | 在哪個版本做什麼 |
+|---|---|
+| 選擇合併 develop | 依[合併檢核](develop-merge.md)核對交付差異，從最新目標分支建立候選。既有 feature BDD 結果隨原報告保存，缺報告也可整合。候選完成後執行全單元測試或編譯，任一成功才依原授權推送同一 HEAD、核對遠端 SHA。 |
+| 尚未選擇 | 先做開發回饋驗證。若授權更新 issue，階段回寫及獨立審核 PASS 後再跑所需回歸；不適用記 N/A 與原因。回歸通過、依[收尾模式](closeout-mode.md)處理服務後，詢問交付方式。 |
+| 明確實測、只交報告 | 在功能工作區跑完指定範圍，交付審核通過的結果報告。 |
+| 正式 feature 分支 | 在功能工作區完成指定範圍的驗證，通過[同版驗證閘門](closeout-mode.md)才轉換分支。 |
 
-| 目前狀態 | 本輪驗證範圍與下一步 |
-|----------|----------------------|
-| 已選合併回 develop，尚未整合 | 核對交付差異，從最新目標分支建立整合候選。已有的 feature BDD 結果隨原報告保存，沒有報告也直接準備整合。 |
-| 交付方式未定 | 回答前只做開發回饋範圍的驗證。已授權更新 issue 時，階段回寫與 Issue 回覆內容審核 PASS 後再跑所需回歸。回寫不適用時記 N/A 與原因。回歸通過後依[收尾模式](closeout-mode.md)處理服務並詢問交付方式。 |
-| 本輪明確要求實測、只交報告 | 在功能工作區完成指定範圍的完整驗證，交付審核通過的結果報告。 |
-| 已選正式 feature 分支 | 在功能工作區完成指定範圍的完整驗證，通過[同版驗證閘門](closeout-mode.md)後才轉換分支。 |
-| develop 候選整合已完成 | 在該候選執行全單元測試或編譯，任一項成功後依原授權推送同一 HEAD，並核對遠端 SHA。 |
-
-只整理既有報告時沿用原輪次、受測版本與證據。詢問分支選擇後改為只留報告時，記錄「暫停交付」並保留成果。
-
-只因選擇合併、同步 develop 或解衝突，不派 BDD 實測。使用者另行指定 BDD 驗收時，依指定版本、時機及範圍執行，`rerun`／`no-record` 只用於該項工作。
+純合併、同步 develop 或解衝突免派 BDD。另有驗收要求時依指定版本、時機及範圍實測，`rerun`／`no-record` 適用於該驗收。整理既有報告沿用原輪、版本與證據；詢問分支後改為只留報告，記「暫停交付」並保留成果。
 
 ### 實測範圍審核
 
-送審時依[實測範圍審核指引](execution-scope-review.md)提供清單與版本，由獨立審核者確認本輪覆蓋範圍。
+提交清單與版本，由獨立審核者依[實測範圍審核指引](execution-scope-review.md)確認本輪覆蓋。
 
 ### Issue 優先驗證與回寫
 
-依[實測順序及階段回寫條件](execution-order.md)安排核心異動、必要前置及其餘核准測案。已授權回寫時，按階段核對同版證據及獨立審核結果。
+核心異動與必要前置先行，其餘核准項依[實測順序及階段回寫條件](execution-order.md)執行。授權回寫時逐階段核對同版證據與獨立審核結果。
 
 ### 每輪實測的執行模式判定
 
-每輪需要實測時，先依[執行模式判定](execution-mode.md)核對分組、資源、報告與依賴，再派工。
+依[執行模式](execution-mode.md)核對分組、資源、報告與依賴。各階段按需選讀，腳本參數、輸出與錯誤處理以該階段指引為準。
 
-1. **確定範圍、版本與情境**：讀 [範圍、版本比對與情境撰寫](workflow-and-scenarios.md)。寫 `.feature` 前讀 [情境寫法](feature-guide.md)；使用模組時讀 [模組情境集](modules.md)。情境寫完後讀 [情境審核](scenario-review.md)。使用者只要情境時，在審核與未執行報告完成後停止。
-2. **本機實測與修正**：需要執行時讀 [本機執行與複測](local-execution.md)及[寫入本輪驗證紀錄](verification-record.md)；worktree 依[隔離 IP 與服務啟動契約](worktree-loopback.md)準備，操作或必要前置涉及 UI 時加讀[Playwright 工作階段](worktree-playwright.md)。逐情境保留證據，每輪先記錄結果與版本；失敗後依[修正與複測](fix-and-retest.md)處理。
-3. **報告**：需要報告時讀[報告欄位與證據](reporting.md)。新報告使用[完整範本](../assets/REPORT-template.md)；更新既有報告時只查所需章節的格式。最終實測後送[結果報告審核](result-report-review.md)。只要測試報告時，完成審核即可交付。另需封存時再讀[封存指引](archive.md)。
-4. **整合與收尾**：已授權回寫時，該階段 Issue 回覆內容審核 PASS 後才依[服務停止條件](service-stop.md)處理服務與測試瀏覽器。回寫不適用者沿用本機停止條件。交付方式未定的開發任務在所需回歸與服務處理完成後詢問分支選擇，已指定模式者直接依該模式收尾。回覆前核對程序與埠。需處理截圖時讀[遮罩指引](screenshot-masking.md)，封存或清理舊資料時讀[封存指引](archive.md)。
+1. **範圍與情境**　依[範圍及版本比對](workflow-and-scenarios.md)確認任務。寫 `.feature` 看[情境寫法](feature-guide.md)，維護模組看[模組情境集](modules.md)。完成[情境審核](scenario-review.md)後，若只要情境，交付未執行報告即結束。
+2. **執行與複測**　依[本機實測](local-execution.md)逐情境留證、[記錄本輪結果與版本](verification-record.md)。worktree 先確認[隔離 IP 與服務](worktree-loopback.md)；操作或前置涉及 UI 再讀[Playwright 工作階段](worktree-playwright.md)。失敗依[修正與複測](fix-and-retest.md)處理。
+3. **報告**　依[報告欄位與證據](reporting.md)撰寫，新報告用[完整範本](../assets/REPORT-template.md)，既有報告只查更新章節。最終實測後送[結果報告審核](result-report-review.md)，只要報告時通過即可交付。
+4. **收尾**　授權回寫者在該階段 Issue 回覆內容審核 PASS 後依[停止條件](service-stop.md)處理服務與測試瀏覽器；回寫不適用者依本機條件。依已選模式收尾，回覆前核對程序及埠。處理截圖讀[遮罩指引](screenshot-masking.md)，封存或清理舊資料讀[封存指引](archive.md)。
 
-建立 `.bdd` 輸出前，依範圍指引呼叫內部 CLI 的 `gitignore` 子命令，自動驗證並補齊目標 repo 的忽略規則；切換 repo/worktree 或整合後重新檢查。衝突依[忽略規則檢查](gitignore-preflight.md)處理，已追蹤產物依[遷移流程](tracked-output-migration.md)處理。
-
-各階段只讀當前需要的參考文件，不把整套參考文件一次載入。腳本的參數、輸出與錯誤處理以對應階段文件為準。
+建立 `.bdd` 輸出前用 `gitignore` 核對並補齊規則。切換 repo／worktree 或整合後重查。衝突依[忽略規則檢查](gitignore-preflight.md)，已追蹤產物依[遷移流程](tracked-output-migration.md)。
