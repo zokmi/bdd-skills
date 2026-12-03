@@ -338,20 +338,20 @@ test('batch quality-plan shares one status for staged and untracked paths and in
     assert.deepEqual(pathQueries, commands);
   };
   write('untracked', 'new\n');
-  plan('HEAD^', ['reverted', 'untracked'], ['rev-parse', 'rev-parse', 'diff', 'status']);
+  plan('HEAD^', ['reverted', 'untracked'], ['rev-parse', 'diff', 'status']);
   write('reverted', 'prior\n');
   write('staged-only', 'staged\n');
   git('add', '--', 'reverted', 'staged-only');
   write('staged-only', 'initial\n');
   const all = ['reverted', 'staged-only', 'untracked'];
   plan('HEAD', all, ['rev-parse', 'status']);
-  plan('HEAD^', ['staged-only', 'untracked'], ['rev-parse', 'rev-parse', 'diff', 'status', 'diff']);
+  plan('HEAD^', ['staged-only', 'untracked'], ['rev-parse', 'diff', 'status', 'diff']);
 
   write('intent', 'temporary\n');
   git('add', '-N', 'intent');
   fs.unlinkSync(path.join(repo, 'intent'));
   plan('HEAD', all, ['rev-parse', 'status', 'diff', 'diff', 'ls-files']);
-  plan('HEAD^', ['staged-only', 'untracked'], ['rev-parse', 'rev-parse', 'diff', 'status', 'diff', 'diff', 'ls-files']);
+  plan('HEAD^', ['staged-only', 'untracked'], ['rev-parse', 'diff', 'status', 'diff', 'diff', 'ls-files']);
 });
 
 test('batch output reuses a clean revision for path selection and rechecks it before publishing', t => {

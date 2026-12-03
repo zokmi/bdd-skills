@@ -231,9 +231,10 @@ test('multi-template batch publishes complete assignments with bounded revision 
   const paths = plan.groups.map(g => path.join(destination, 'groups', g.groupId, 'coordination', 'attempt-1', 'assignment.json'));
   assert.deepEqual(assignments, paths);
   for (const [index, file] of assignments.entries()) {
-    const old = f.run('--template', path.join(f.dir, files[index]));
-    assert.equal(old.status, 0, old.stderr);
-    assert.deepEqual(JSON.parse(fs.readFileSync(file)), JSON.parse(old.stdout));
+    const before = output.length;
+    assert.equal(parallelPlan(['--plan', f.file, '--template', path.join(f.dir, files[index])]), 0);
+    assert.equal(output.length, before + 1);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file)), JSON.parse(output.at(-1)));
   }
   const preflightTrace = path.join(f.dir, 'preflight-trace');
   const preflight = spawnSync(process.execPath, [cli, 'parallel-plan', '--plan', f.file, ...paths.flatMap(file => ['--assignment', file])],

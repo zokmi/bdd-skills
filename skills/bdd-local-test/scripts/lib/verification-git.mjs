@@ -18,21 +18,23 @@ export function git(root, args, allowed = [0], input) {
 }
 
 export function probeCheckoutMetadata(repo, treeCommit, baseRef) {
-  const pinnedBase = fullCommitId.test(baseRef ?? '');
+  // Peel one ordinary base ref with HEAD; keep revision-set expressions on the individual reader.
+  const includeBase = baseRef && baseRef !== 'HEAD' && !baseRef.includes('..') &&
+    /^[\p{L}\p{M}\p{N}_/][\p{L}\p{M}\p{N}_./-]*(?:[~^]\d*)*$/u.test(baseRef);
   const args = ['rev-parse', '--revs-only', '--show-toplevel', 'HEAD^{commit}',
-    ...(treeCommit ? [treeCommit + '^{tree}'] : []), ...(pinnedBase ? [baseRef + '^{commit}'] : []),
+    ...(treeCommit ? [treeCommit + '^{tree}'] : []), ...(includeBase ? [baseRef + '^{commit}'] : []),
     '--symbolic-full-name', 'HEAD', '--'];
   const probe = spawnSync('git', command(repo, args), { encoding: 'utf8', windowsHide: true });
   if (probe.status === 0) {
     const fields = probe.stdout.trimEnd().split(/\r?\n/);
     const ref = fields.pop();
-    const base = pinnedBase ? fields.pop() : null;
+    const base = includeBase ? fields.pop() : null;
     const [root, head, tree] = fields;
     if (fields.length === (treeCommit ? 3 : 2) && path.isAbsolute(root) && fullCommitId.test(head) &&
-        (!treeCommit || fullCommitId.test(tree)) && (!pinnedBase || fullCommitId.test(base ?? '')) &&
+        (!treeCommit || fullCommitId.test(tree)) && (!includeBase || fullCommitId.test(base ?? '')) &&
         (ref === 'HEAD' || ref.startsWith('refs/heads/'))) {
       return { root: path.resolve(root), head, branch: ref === 'HEAD' ? '' : ref.slice('refs/heads/'.length).trim(),
-        ...(treeCommit === head && { tree }), ...(pinnedBase && { base }) };
+        ...(treeCommit === head && { tree }), ...(includeBase && { base }) };
     }
   }
   return null;

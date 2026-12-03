@@ -133,7 +133,7 @@ export function checkScenarioIds(available, selected, feature) {
   if (missing.length) throw new Error('情境檔 ' + feature + ' 找不到指定編號：' + missing.join('、'));
 }
 
-function moduleIndex(root, { hashFeatures = false, moduleName, retainedSources } = {}) {
+function moduleIndex(root, { hashFeatures = false, moduleName, retainedSources, manifestsOnly = false } = {}) {
   const base = path.join(root, '.bdd', 'modules');
   const modules = [];
   const orphans = [];
@@ -146,7 +146,8 @@ function moduleIndex(root, { hashFeatures = false, moduleName, retainedSources }
       return;
     }
     // Only directories, manifests and Feature files participate in the index.
-    const relevant = entries.filter(entry => entry.isDirectory() || /^module\.md$|\.feature$/i.test(entry.name));
+    const wanted = manifestsOnly ? /^module\.md$/i : /^module\.md$|\.feature$/i;
+    const relevant = entries.filter(entry => entry.isDirectory() || wanted.test(entry.name));
     relevant.sort(compareEntries);
     const files = relevant.filter(e => e.isFile() || (e.isSymbolicLink() &&
       fs.statSync(path.join(dir, e.name), { throwIfNoEntry: false })?.isFile()));
@@ -280,7 +281,7 @@ function findImpact(modules, paths) {
 
 export function repositoryImpact(repo, paths, { brief = false } = {}) {
   const files = impactPaths(paths);
-  const modules = files.length ? moduleIndex(repo).modules : [];
+  const modules = files.length ? moduleIndex(repo, { manifestsOnly: true }).modules : [];
   return matchImpact(modules, files, brief);
 }
 

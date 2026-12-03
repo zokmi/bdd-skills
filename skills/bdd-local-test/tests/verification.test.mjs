@@ -12,6 +12,7 @@ import { changedPaths, readStatus } from '../scripts/lib/git-changes.mjs';
 import { qualityPlan } from '../scripts/lib/quality-plan.mjs';
 import { commitInfo, mapCommits } from '../scripts/lib/verification-git.mjs';
 import { briefCheck, readVerificationRound, verificationCommand } from '../scripts/lib/verification.mjs';
+import { probeCheckoutMetadata } from '../scripts/lib/verification-git.mjs';
 import { captureWorktreeSnapshot } from '../scripts/lib/worktree-snapshot.mjs';
 import { cli, fixture } from './verification-fixture.mjs';
 
@@ -558,9 +559,10 @@ test('records scoped scenario IDs and tracks dirty, new and changed features fro
   const record = () => run(0, '--record', '--base', base, '--changed-scenarios', first,
     '--regression-scenarios', second + '::OR-05', '--passed', '3');
   const initial = record();
+  const [firstBlob, secondBlob] = git('rev-parse', 'HEAD:' + first, 'HEAD:' + second).split(/\r?\n/);
   assert.deepEqual(initial.scenarios, [
-    { path: first, role: 'changed', ids: ['OR-01', 'OR-02'], blob: git('rev-parse', 'HEAD:' + first) },
-    { path: second, role: 'regression', ids: ['OR-05'], blob: git('rev-parse', 'HEAD:' + second) },
+    { path: first, role: 'changed', ids: ['OR-01', 'OR-02'], blob: firstBlob },
+    { path: second, role: 'regression', ids: ['OR-05'], blob: secondBlob },
   ]);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(output, 'verification.json'))).rounds[0].scenarios, initial.scenarios);
   git('commit', '--allow-empty', '-qm', 'unrelated change');
@@ -728,6 +730,7 @@ test('quality-plan reads ordinary staged, working and untracked paths in one sta
   assert.equal(starts.filter(args => args.includes('--porcelain=v2')).length, 1);
   assert.equal(starts.filter(args => args.includes('rev-parse')).length, 1);
   assert.ok(starts.some(args => args.includes('HEAD^{commit}') && args.includes(base + '^{commit}')));
+  assert.equal(probeCheckoutMetadata(repo, undefined, 'HEAD^').base, base);
   assert.deepEqual(starts.filter(args => args.includes('diff') || args.includes('ls-files')).map(args => args.at(-2)),
     [base + '...' + head]);
 });
