@@ -7,12 +7,36 @@ import os from 'node:os';
 import { execFileSync, spawnSync } from 'node:child_process';
 import crypto, { createHash } from 'node:crypto';
 import { syncBuiltinESMExports } from 'node:module';
+import { runCli } from '../scripts/bdd.mjs';
 import { findImpact, findUnmatched, moduleIndex, nextId, parseFeature, readDeclaredScenarioIds } from '../scripts/lib/module-index.mjs';
 import { modulesCommand } from '../scripts/lib/module-query.mjs';
 import { lint } from '../scripts/lib/module-lint.mjs';
 import { buildQualityPlan, qualityPlan } from '../scripts/lib/quality-plan.mjs';
 import { readGitBlobs } from '../scripts/lib/git-blobs.mjs';
 import { verificationCommand } from '../scripts/lib/verification.mjs';
+
+// Use the real dispatcher for argument parsing, diagnostics and status. The
+// subprocess cases below cover the executable entry point and inherited cwd.
+async function invokeCli(t, args, trace) {
+  const previousExit = process.exitCode;
+  const previousTrace = process.env.GIT_TRACE2_EVENT;
+  const log = t.mock.method(console, 'log', () => {});
+  const error = t.mock.method(console, 'error', () => {});
+  const lines = mock => mock.calls.map(call => call.arguments[0] + '\n').join('');
+  try {
+    if (trace) process.env.GIT_TRACE2_EVENT = trace;
+    await runCli(args);
+    return { status: process.exitCode, stdout: lines(log.mock), stderr: lines(error.mock) };
+  } finally {
+    process.exitCode = previousExit;
+    if (trace) {
+      if (previousTrace === undefined) delete process.env.GIT_TRACE2_EVENT;
+      else process.env.GIT_TRACE2_EVENT = previousTrace;
+    }
+    error.mock.restore();
+    log.mock.restore();
+  }
+}
 
 let moduleSeed;
 after(() => {
@@ -242,7 +266,7 @@ test('record reuses stable working Feature IDs across roles and re-reads a repla
   ]);
 });
 
-test('successive feedback commits select their own cases and reviewed dependencies', t => {
+test('successive feedback commits select their own cases and reviewed dependencies', async t => {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-feedback-plan-'));
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
@@ -258,7 +282,6 @@ test('successive feedback commits select their own cases and reviewed dependenci
   };
   const planArgs = (base, ...args) => ['--base', base, '--review-reason', 'Reviewed the feedback and its callers',
     '--impact-complete', '--static-passed', '--issue', '42', ...args];
-  const cliPlan = (...args) => run('quality-plan', ...planArgs(...args));
   const printed = t.mock.method(console, 'log', () => {});
   function plan(...args) {
     printed.mock.resetCalls();
@@ -291,7 +314,7 @@ test('successive feedback commits select their own cases and reviewed dependenci
 
   write(refund, '// first feedback: refund receipt\n');
   const beforeSecondBatch = commit('correct the refund receipt');
-  const first = cliPlan(initial, '--impact-scenario', refund + '=PY-01');
+  const first = plan(initial, '--impact-scenario', refund + '=PY-01');
   assert.equal(first.bddStatus, 'PENDING');
   assert.deepEqual(ids(first), ['PY-01']);
   const priorOutput = '.bdd/42-feedback/first';
@@ -314,8 +337,8 @@ test('successive feedback commits select their own cases and reviewed dependenci
   assert.deepEqual([second.base, second.head], [beforeSecondBatch, secondHead]);
   assert.deepEqual(ids(second), ['IN-01', 'PY-02', 'PY-04']);
   assert.equal(fs.readFileSync(priorFile, 'utf8'), priorEvidence);
-  const stale = spawnSync(process.execPath, [cli, 'quality-plan', '--base', beforeSecondBatch,
-    '--issue', '42', '--review-reason', 'reviewed feedback', '--impact-scenario', refund + '=PY-01'], { cwd: repo, encoding: 'utf8' });
+  const stale = await invokeCli(t, ['quality-plan', '--repo', repo, '--base', beforeSecondBatch,
+    '--issue', '42', '--review-reason', 'reviewed feedback', '--impact-scenario', refund + '=PY-01']);
   assert.notEqual(stale.status, 0);
   assert.match(stale.stderr, /src\/payments\/refund\.js=PY-01/);
   const missing = plan(beforeSecondBatch);
@@ -344,7 +367,7 @@ test('successive feedback commits select their own cases and reviewed dependenci
 
   const selectionPath = path.join(repo, priorOutput, 'second-selection.json');
   const selectionArgs = ['--run-id', '42-R2', '--output', selectionPath];
-  const reference = cliPlan(secondHead, ...selectionArgs);
+  const reference = plan(secondHead, ...selectionArgs);
   const selectionBytes = fs.readFileSync(reference.path);
   const saved = JSON.parse(selectionBytes);
   assert.equal(reference.sha256, createHash('sha256').update(selectionBytes).digest('hex'));
@@ -428,7 +451,7 @@ test('batch quality-plan shares one status for staged and untracked paths and in
   plan('HEAD^', ['staged-only', 'untracked'], ['rev-parse', 'diff', 'status', 'diff', 'diff', 'ls-files']);
 });
 
-test('batch output reuses a clean revision for path selection and rechecks it before publishing', t => {
+test('batch output reuses a clean revision for path selection and rechecks it before publishing', async t => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-batch-output-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const repo = path.join(tmp, 'repo');
@@ -447,18 +470,15 @@ test('batch output reuses a clean revision for path selection and rechecks it be
   fs.writeFileSync(checks, JSON.stringify([{ id: 'build', path: 'build.js', action: 'Build', expected: 'Pass', evidence: 'build.log' }]));
   const args = (output, base) => ['--repo', repo, '--base', base, '--issue', '42', '--run-id', '42-R2',
     '--review-reason', 'build feedback', '--engineering-checks', checks, '--impact-complete', '--static-passed', '--output', output];
-  const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
-  const run = (name, base) => {
+  const run = async (name, base) => {
     const output = path.join(tmp, name + '.json');
     const trace = path.join(tmp, name + '.ndjson');
-    const result = spawnSync(process.execPath, [cli, 'quality-plan', ...args(output, base)], {
-      encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: trace },
-    });
+    const result = await invokeCli(t, ['quality-plan', ...args(output, base)], trace);
     const starts = fs.readFileSync(trace, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line)).filter(e => e.event === 'start');
     const diffRanges = starts.filter(e => e.argv.includes('diff')).map(e => e.argv.slice(e.argv.indexOf('-z') + 1));
     return { result, output, statuses: starts.filter(e => e.argv.includes('status')).length, diffRanges };
   };
-  const clean = run('clean', 'HEAD^');
+  const clean = await run('clean', 'HEAD^');
   assert.equal(clean.result.status, 0, clean.result.stderr);
   const saved = JSON.parse(fs.readFileSync(clean.output));
   assert.deepEqual(saved.paths, ['build.js']);
@@ -466,7 +486,7 @@ test('batch output reuses a clean revision for path selection and rechecks it be
   assert.equal(clean.statuses, 2);
   assert.deepEqual(clean.diffRanges, [[parent, head, '--']]);
 
-  const empty = run('same-head', 'HEAD');
+  const empty = await run('same-head', 'HEAD');
   assert.match(empty.result.stderr, /must reference a changed non-Feature path/);
   assert.equal(fs.existsSync(empty.output), false);
   assert.equal(empty.statuses, 1);
@@ -483,7 +503,7 @@ test('batch output reuses a clean revision for path selection and rechecks it be
   assert.throws(() => qualityPlan(args(late, 'HEAD^')), /建立選測檔期間候選版本已變更/);
   assert.equal(fs.existsSync(late), false);
 
-  const dirty = run('dirty', 'HEAD');
+  const dirty = await run('dirty', 'HEAD');
   assert.equal(dirty.result.status, 0, dirty.result.stderr);
   const working = JSON.parse(fs.readFileSync(dirty.output));
   assert.deepEqual(working.paths, ['build.js']);
@@ -491,7 +511,7 @@ test('batch output reuses a clean revision for path selection and rechecks it be
   assert.equal(dirty.statuses, 5);
 });
 
-test('reviewed batch paths separate two uncommitted feedback fixes at the same HEAD', t => {
+test('reviewed batch paths separate two uncommitted feedback fixes at the same HEAD', async t => {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-working-feedback-'));
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
   const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
@@ -542,7 +562,7 @@ test('reviewed batch paths separate two uncommitted feedback fixes at the same H
   assert.ok(unresolved.selected.flatMap(f => f.scenarios.flatMap(s => s.ids)).every(id => id === 'OR-02'));
   const full = buildQualityPlan({ ...options, full: true });
   assert.deepEqual(full.selected.flatMap(f => f.scenarios.flatMap(s => s.ids)), ['OR-01', 'OR-02', 'OR-03']);
-  const wholeIssue = run(...reviewed, '--issue-scope', 'issue');
+  const wholeIssue = await invokeCli(t, ['quality-plan', '--repo', repo, ...args, ...reviewed, '--issue-scope', 'issue']);
   assert.notEqual(wholeIssue.status, 0);
   assert.match(wholeIssue.stderr, /--batch-path/);
   for (const name of [untouched, 'missing.js']) {
@@ -1306,12 +1326,16 @@ test('large impact queries retain glob semantics and skip unrelated directories'
   }
 });
 
-test('module impact and quality plans include both rename endpoints and staged-only content', t => {
+test('module impact and quality plans include both rename endpoints and staged-only content', async t => {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-module-move-'));
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
   const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
-  const run = (...args) => JSON.parse(execFileSync(process.execPath, [cli, ...args, '--repo', repo], { encoding: 'utf8' }));
+  async function query(...args) {
+    const result = await invokeCli(t, [...args, '--repo', repo]);
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  }
   initModuleRepo(repo);
   for (const [name, prefix] of [['orders', 'OR'], ['news', 'NW']]) {
     const mod = path.join(repo, '.bdd/modules/api', name);
@@ -1334,45 +1358,48 @@ test('module impact and quality plans include both rename endpoints and staged-o
   fs.writeFileSync(path.join(repo, stagedPath), 'original settings');
   const paths = [newPath, oldPath, stagedPath];
   const trace = path.join(repo, '.git', 'module-impact.trace');
-  function impact(ref, expectedGitCommands) {
+  async function impact(ref, expectedGitCommands, cliSmoke = false) {
     fs.writeFileSync(trace, '');
-    const output = execFileSync(process.execPath, [cli, 'modules', '--base', ref], {
-      cwd: path.join(repo, 'src'), encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: trace },
-    });
+    const args = ['modules', '--base', ref];
+    const subdir = path.join(repo, 'src');
+    const result = cliSmoke
+      ? spawnSync(process.execPath, [cli, ...args], { cwd: subdir, encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: trace } })
+      : await invokeCli(t, [...args, '--repo', subdir], trace);
+    assert.equal(result.status, 0, result.stderr);
     const starts = fs.readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
       .filter(event => event.event === 'start');
     const commands = starts.flatMap(({ argv }) => argv.filter(arg => ['rev-parse', 'diff', 'status', 'ls-files'].includes(arg)));
     assert.deepEqual(commands, expectedGitCommands);
-    return JSON.parse(output);
+    return JSON.parse(result.stdout);
   }
-  const current = impact('HEAD', ['rev-parse', 'status']);
+  const current = await impact('HEAD', ['rev-parse', 'status'], true);
   assert.deepEqual(current.modules, [{ name: 'api/orders', files: [stagedPath] }]);
-  assert.deepEqual(impact(git('rev-parse', 'HEAD'), ['rev-parse', 'status']), current);
-  const modules = impact(base, ['rev-parse', 'diff', 'status']);
+  assert.deepEqual(await impact(git('rev-parse', 'HEAD'), ['rev-parse', 'status']), current);
+  const modules = await impact(base, ['rev-parse', 'diff', 'status']);
   assert.deepEqual(modules.modules, [{ name: 'api/news', files: [newPath] }, { name: 'api/orders', files: [oldPath, stagedPath] }]);
-  const byPath = run('modules', '--path', 'SRC/ORDERS/nested/entry.js', '--path', newPath,
+  const byPath = await query('modules', '--path', 'SRC/ORDERS/nested/entry.js', '--path', newPath,
     '--path', '.bdd/42-run/REPORT.md', '--path', 'src/news/deep/entry.js', '--path', 'other.txt');
   assert.deepEqual(byPath.modules.map(m => m.name), ['api/news', 'api/orders']);
   assert.deepEqual(byPath.unmatched, ['other.txt', 'src/news/deep/entry.js']);
-  const plan = run('quality-plan', '--base', base, '--review-risk', 'MEDIUM', '--review-reason', 'reviewed callers', '--impact-complete', '--static-passed');
+  const plan = await query('quality-plan', '--base', base, '--review-risk', 'MEDIUM', '--review-reason', 'reviewed callers', '--impact-complete', '--static-passed');
   assert.deepEqual(plan.paths, paths);
   assert.deepEqual(plan.selected.map(row => row.module), modules.modules.map(row => row.name));
   const intent = 'src/news/pending.js';
   fs.writeFileSync(path.join(repo, intent), 'draft');
   git('add', '-N', '--', intent);
   fs.unlinkSync(path.join(repo, intent));
-  assert.deepEqual(impact('HEAD', ['rev-parse', 'status', 'diff', 'diff', 'ls-files']), current);
+  assert.deepEqual(await impact('HEAD', ['rev-parse', 'status', 'diff', 'diff', 'ls-files']), current);
 
-  function assertRangeError(ref) {
-    const failed = spawnSync(process.execPath, [cli, 'modules', '--base', ref], { cwd: repo, encoding: 'utf8' });
+  async function assertRangeError(ref) {
+    const failed = await invokeCli(t, ['modules', '--repo', repo, '--base', ref]);
     assert.equal(failed.status, 2);
     assert.equal(failed.stdout, '');
     assert.ok(JSON.parse(failed.stderr).error.includes(ref + '...HEAD'));
   }
   const unrelated = git('-c', 'commit.gpgsign=false', 'commit-tree', 'HEAD^{tree}', '-m', 'unrelated root');
-  assertRangeError(unrelated);
+  await assertRangeError(unrelated);
   git('symbolic-ref', 'HEAD', 'refs/heads/unborn');
-  assertRangeError(base);
+  await assertRangeError(base);
 });
 
 test('module impact skips the index when the resolved paths contain only BDD artifacts', t => {
@@ -1564,7 +1591,7 @@ test('next-id reads only the requested module and preserves removed and reserved
   }
 });
 
-test('native module queries and quality plans share the same scenario index', t => {
+test('native module queries and quality plans share the same scenario index', async t => {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-module-cli-'));
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', ['-C', repo, ...args]);
@@ -1581,15 +1608,14 @@ test('native module queries and quality plans share the same scenario index', t 
   ].join('\r\n'));
   git('add', '.');
   git('-c', 'user.name=fixture', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'baseline');
-  function runCli(code, command, ...args) {
-    const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
-    const result = spawnSync(process.execPath, [cli, command, '--repo', repo, ...args], { encoding: 'utf8' });
+  async function checkStatus(code, command, ...args) {
+    const result = await invokeCli(t, [command, '--repo', repo, ...args]);
     assert.equal(result.status, code, result.stderr);
     return result.stdout && JSON.parse(result.stdout);
   }
   const readme = path.join(repo, 'README.md');
   fs.writeFileSync(readme, 'documentation only');
-  const fastCli = runCli(0, 'quality-plan', '--base', 'HEAD', '--review-risk', 'LOW', '--review-reason', 'docs only', '--static-passed');
+  const fastCli = await checkStatus(0, 'quality-plan', '--base', 'HEAD', '--review-risk', 'LOW', '--review-reason', 'docs only', '--static-passed');
   assert.deepEqual([fastCli.level, fastCli.bddStatus, fastCli.selected], ['FAST', 'SKIPPED', []]);
   const hash = t.mock.method(crypto, 'createHash');
   syncBuiltinESMExports();
@@ -1614,9 +1640,9 @@ test('native module queries and quality plans share the same scenario index', t 
     assert.equal(command(['--repo', repo, ...args]), 0);
     return JSON.parse(output.mock.calls[0].arguments[0]);
   }
-  assert.deepEqual(runCli(0, 'modules', '--lint').problems, []);
-  runCli(2, 'modules');
-  runCli(2, 'modules', '--next-id', '--module', 'missing');
+  assert.deepEqual((await checkStatus(0, 'modules', '--lint')).problems, []);
+  await checkStatus(2, 'modules');
+  await checkStatus(2, 'modules', '--next-id', '--module', 'missing');
   assert.equal(query(modulesCommand, '--next-id', '--module', 'api/shared/orders').next, 'OR-10');
   const brief = query(modulesCommand, '--path', 'src/訂單1.js', '--path', 'new file', '--brief');
   assert.deepEqual(brief.modules, [{ name: 'api/shared/orders', fileCount: 1 }]);
@@ -1648,10 +1674,10 @@ test('native module queries and quality plans share the same scenario index', t 
   assert.equal(sharedPlan.level, 'TARGETED');
   assert.deepEqual(sharedPlan.selected[0].scenarios.flatMap(s => s.ids), ['OR-01', 'OR-02']);
   fs.appendFileSync(feature, '\n@OR-09 @#8 @API\n場景：已移除');
-  assert.deepEqual(runCli(1, 'modules', '--lint').problems.map(p => p.rule), ['reused-id']);
+  assert.deepEqual((await checkStatus(1, 'modules', '--lint')).problems.map(p => p.rule), ['reused-id']);
   assert.equal(plan().bddStatus, 'BLOCKED');
-  runCli(2, 'modules', '--lint', '--next-id');
-  runCli(1, 'quality-plan', '--base', 'HEAD');
+  await checkStatus(2, 'modules', '--lint', '--next-id');
+  await checkStatus(1, 'quality-plan', '--base', 'HEAD');
   const emptyModule = path.join(repo, '.bdd/modules/empty');
   fs.mkdirSync(emptyModule);
   fs.writeFileSync(path.join(emptyModule, 'MODULE.md'), '---\nprefix: MT\npaths:\n  - other/**\n---\n');
