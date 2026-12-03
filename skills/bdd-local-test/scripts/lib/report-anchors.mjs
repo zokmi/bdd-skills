@@ -10,9 +10,15 @@ function headingSlug(title) {
 
 function* reportLines(text) {
   let start = text.charCodeAt(0) === 0xfeff ? 1 : 0;
-  for (const separator of text.matchAll(/\r\n?|\n/g)) {
-    yield text.slice(start, separator.index);
-    start = separator.index + separator[0].length;
+  if (text.includes('\r')) {
+    for (const separator of text.matchAll(/\r\n?|\n/g)) {
+      yield text.slice(start, separator.index);
+      start = separator.index + separator[0].length;
+    }
+  } else {
+    for (let end; (end = text.indexOf('\n', start)) !== -1; start = end + 1) {
+      yield text.slice(start, end);
+    }
   }
   yield text.slice(start);
 }
@@ -115,14 +121,7 @@ function attachmentCollector() {
     const evidenceFile = /\.(?:png|jpe?g|gif|bmp|webp|svg|avif|pdf|zip|har|log|txt|csv|tsv|json|xml|xlsx?|mp4|webm)$/i.test(name);
     if (name && (image || evidenceFile || /^(?:\.\/)*evidence\//i.test(name))) attachments.add(path.posix.normalize(name));
   }
-  function scan(markup) {
-    if (!markup.includes('[') && !markup.includes('<')) return true;
-    const def = /^ {0,3}\[([^\]]+)\]:\s*(?:<([^>]+)>|(\S+))/.exec(markup);
-    if (def) {
-      const key = labelKey(def[1]);
-      if (!definitions.has(key)) definitions.set(key, def[2] ?? def[3]);
-      return false;
-    }
+  function markdownLinks(markup) {
     // Link text can itself contain bracketed button names or an image.
     const openings = [];
     for (let i = 0; i < markup.length; i++) {
@@ -143,6 +142,18 @@ function attachmentCollector() {
         if (ref) i = reference.lastIndex - 1;
       }
     }
+  }
+  function scan(markup) {
+    if (markup.includes('[')) {
+      const def = /^ {0,3}\[([^\]]+)\]:\s*(?:<([^>]+)>|(\S+))/.exec(markup);
+      if (def) {
+        const key = labelKey(def[1]);
+        if (!definitions.has(key)) definitions.set(key, def[2] ?? def[3]);
+        return false;
+      }
+      markdownLinks(markup);
+    }
+    if (!markup.includes('<')) return true;
     for (const m of markup.matchAll(/<(a|img)\b[^>]*?\s(href|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)) {
       const image = m[1].toLowerCase() === 'img';
       if (m[2].toLowerCase() === (image ? 'src' : 'href')) add(m[3] ?? m[4] ?? m[5], image);

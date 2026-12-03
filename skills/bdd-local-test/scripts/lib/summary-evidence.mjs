@@ -168,10 +168,15 @@ export function groupEvidenceChecker(root, rows) {
     checked.add(file);
   }
   function recheck() {
+    if (!shared.size) return;
+    const files = new Map();
     for (const [name, file] of shared) {
-      if (file && (artifact(root, name) !== file || sha256File(file) !== sections.get(file).sha256)) {
-        throw new Error('Evidence changed during summary: ' + name);
-      }
+      if (!file) continue;
+      if (artifact(root, name) !== file) throw new Error('Evidence changed during summary: ' + name);
+      if (!files.has(file)) files.set(file, name);
+    }
+    for (const [file, name] of files) {
+      if (sha256File(file) !== sections.get(file).sha256) throw new Error('Evidence changed during summary: ' + name);
     }
   }
   return { check, recheck };
@@ -196,14 +201,22 @@ export function wildcard(pattern, ignoreCase = process.platform === 'win32') {
 }
 
 export function checkModifiedPaths(paths, editable) {
-  const patterns = editable.map(pattern => wildcard(pattern));
-  // Exact spellings dominate large per-file grants. Keep wildcard and platform case rules as the fallback.
-  const literals = paths.length > 1 && editable.length >= 16
-    ? new Set(editable.filter(pattern => !/[\x60*?\[]/.test(pattern))) : null;
+  const literals = editable.length >= 16 ? new Set() : null;
+  const patterns = [];
+  for (const pattern of editable) {
+    if (literals && !/[\x60*?\[]/.test(pattern)) literals.add(pattern);
+    else patterns.push(wildcard(pattern));
+  }
+  let casePatterns;
   for (const file of paths) {
     if (path.win32.isAbsolute(file) || file.includes(':') || /(^|[\\/])\.\.([\\/]|$)/.test(file)) {
       throw new Error('Unsafe modified path: ' + file);
     }
-    if (!literals?.has(file) && !patterns.some(re => re.test(file))) throw new Error('Unauthorized modification: ' + file);
+    if (literals?.has(file) || patterns.some(re => re.test(file))) continue;
+    if (literals && process.platform === 'win32') {
+      casePatterns ??= Array.from(literals, pattern => wildcard(pattern));
+      if (casePatterns.some(re => re.test(file))) continue;
+    }
+    throw new Error('Unauthorized modification: ' + file);
   }
 }

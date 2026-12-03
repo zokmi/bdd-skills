@@ -81,6 +81,9 @@ test('engineering-only feedback can be reviewed and assigned with its changed pa
   writeJson(file, plan);
   assert.notEqual(run('--report').status, 0);
   const validate = value => validateEngineeringChecks(value, selected.paths);
+  const extraPaths = [checks[0].path];
+  Object.defineProperty(extraPaths, 1, { get() { throw new Error('Read unrelated changed path'); } });
+  assert.deepEqual(validateEngineeringChecks(checks, extraPaths), checks);
   assert.throws(() => validate([]), /fewer than 1 item/);
   assert.throws(() => validate([checks[0], checks[0]]), /duplicate engineering check ID: build-matrix/);
   assert.throws(() => validate([{ ...checks[0], action: ' ' }]), /\/0\/action must match pattern/);

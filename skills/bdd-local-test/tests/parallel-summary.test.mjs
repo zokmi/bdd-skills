@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { briefSummary, parallelSummary, summarize } from '../scripts/lib/parallel-summary.mjs';
-import { checkModifiedPaths, checkSeparateDirectories, evidenceChecker } from '../scripts/lib/summary-evidence.mjs';
+import { checkModifiedPaths, checkSeparateDirectories, evidenceChecker, groupEvidenceChecker } from '../scripts/lib/summary-evidence.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
 
@@ -717,7 +717,7 @@ test('summary batches historical Features across groups and isolates a missing p
   assert.equal(evidenceReads, 0, 'a missing historical ID must stop the group before evidence contents are read');
 });
 
-test('editable paths retain PowerShell string wildcard and literal rules', () => {
+test('editable paths retain PowerShell string wildcard and literal rules', t => {
   checkModifiedPaths(['src/a/b.js', 'file3.txt', 'f*.js'], ['src/*.js', 'file[0-9].txt', 'f\x60*.js']);
   assert.throws(() => checkModifiedPaths(['filex.txt'], ['file[0-9].txt']), /Unauthorized/);
   assert.throws(() => checkModifiedPaths(['src/../outside'], ['*']), /Unsafe/);
@@ -726,6 +726,30 @@ test('editable paths retain PowerShell string wildcard and literal rules', () =>
   checkModifiedPaths(['src/item-62', 'src/example.js', 'case1.txt'], grants);
   assert.throws(() => checkModifiedPaths(['src/item-62', 'case[1].txt'], grants), /Unauthorized/);
   assert.throws(() => checkModifiedPaths(['src/item-62', '../outside'], [...grants, '../outside']), /Unsafe/);
+  const regexp = t.mock.method(globalThis, 'RegExp', RegExp);
+  checkModifiedPaths(['src/item-62', 'src/example.js'], grants);
+  assert.equal(regexp.mock.callCount(), 2, 'only the wildcard grants need a regex');
+  regexp.mock.restore();
+  if (process.platform === 'win32') checkModifiedPaths(['SRC/ITEM-62'], grants);
+  assert.throws(() => checkModifiedPaths(['src/item-62'], [...grants, '[z-a]']), SyntaxError);
+});
+
+test('shared report spellings each resolve but rehash the same file once', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-report-alias-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, 'REPORT.md');
+  fs.writeFileSync(file, '## Hit\nProof.');
+  const references = ['REPORT.md#hit', './REPORT.md#hit'];
+  const rows = Array.from({ length: 32 }, () => ({ evidence: references }));
+  const { check, recheck } = groupEvidenceChecker(root, rows);
+  for (const row of rows) for (const ref of row.evidence) check(ref, true);
+  const open = t.mock.method(fs, 'openSync');
+  const stat = t.mock.method(fs, 'lstatSync');
+  recheck();
+  assert.equal(open.mock.calls.filter(call => call.arguments[0] === file).length, 1);
+  assert.equal(stat.mock.calls.filter(call => call.arguments[0] === file).length, 2);
+  fs.writeFileSync(file, '## Hit\nChanged.');
+  assert.throws(recheck, /Evidence changed/);
 });
 
 test('numbered heading collisions keep their GitHub-style suffixes independent of HTML anchors', async () => {
@@ -758,10 +782,11 @@ test('Markdown evidence fragments must identify a report heading or explicit anc
 test('report-only evidence requires section contents and collects referenced local attachments', async t => {
   const { reportEvidence } = await import('../scripts/lib/report-anchors.mjs');
   const plainLine = 'Actual response contained three rows.';
+  const markdownOnly = '[API response](trace.json)';
   const matchAll = String.prototype.matchAll;
   let attachmentScans = 0;
   t.mock.method(String.prototype, 'matchAll', function(pattern) {
-    if (String(this) === plainLine && pattern.source.startsWith('<(a|img)')) attachmentScans++;
+    if ((String(this) === plainLine || String(this) === markdownOnly) && pattern.source.startsWith('<(a|img)')) attachmentScans++;
     return matchAll.call(this, pattern);
   });
   const { populated, attachments } = reportEvidence([
@@ -772,11 +797,14 @@ test('report-only evidence requires section contents and collects referenced loc
     '[trace](evidence/%E6%B8%AC%E8%A9%A6.json#section)', '![view][screen]', '<img src="output.png">',
     '[screen]: <./evidence/Result page.png> "result"', '[unused]: evidence/unused.png',
     '[online](https://example.org/evidence/external.json)', '<!-- ![x](comment.png) -->',
-    '[API response](trace.json)', '![截圖 [詳情]](evidence/details.png)',
+    markdownOnly, '![截圖 [詳情]](evidence/details.png)',
     '## Plain', plainLine, '## Last', '| --- | :---: |', '<填寫該情境的實際操作與觀察結果。>',
   ].join('\n'));
   assert.deepEqual([...populated].sort(), ['run', 'ss-1', 'response', 'scenario-2', 'observed-count', 'plain'].sort());
   assert.deepEqual([...attachments].sort(), ['evidence/測試.json', 'evidence/Result page.png', 'evidence/details.png', 'output.png', 'trace.json'].sort());
   assert.equal(attachmentScans, 0);
+  for (const separator of ['\n', '\r', '\r\n']) {
+    assert.deepEqual([...reportEvidence('\uFEFF## Proof' + separator + 'Observed.').populated], ['proof']);
+  }
   assert.throws(() => reportEvidence('## IC-01\n![screen](data:image/png;base64,AA==)'), /遮罩/);
 });
