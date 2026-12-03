@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import childProcess, { execFile, execFileSync } from 'node:child_process';
+import crypto, { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import { syncBuiltinESMExports } from 'node:module';
@@ -124,17 +124,86 @@ test('prune keeps evidence without opening an archive whose index lacks a valid 
   assert.deepEqual(fs.readFileSync(path.join(f.evidence, 'a.txt')), payload);
 });
 
+test('partial manifests verify an alias target and CRC-check unattested payloads', async t => {
+  const f = await fixture(t);
+  const unlisted = Buffer.from('unlisted payload with an independent CRC');
+  const manifest = { topic, aliases: { 'copy.txt': 'raw.txt' }, files: { 'copy.txt': { sha256: sha(payload) } } };
+  await writeZip(f.zip, [
+    { name: topic + '/raw.txt', data: payload },
+    { name: topic + '/extra.bin', data: unlisted, compress: false },
+    { name: topic + '/bdd-manifest.json', data: Buffer.from(JSON.stringify(manifest)) },
+  ]);
+  function indexArchive(bytes) {
+    const created = { archive: f.zip, event: 'created', repo: f.repo, topic, sha256: sha(bytes) };
+    fs.writeFileSync(f.index, JSON.stringify(created) + '\n');
+  }
+  const bytes = fs.readFileSync(f.zip);
+  indexArchive(bytes);
+  const digest = t.mock.method(crypto, 'createHash');
+  syncBuiltinESMExports();
+  try {
+    assert.equal((await f.pruneInProcess('--allow-local-only')).items[0].action, 'prune');
+    assert.equal(digest.mock.callCount(), 3, 'archive, alias target and loose evidence');
+    const offset = bytes.indexOf(unlisted);
+    assert.notEqual(offset, -1);
+    bytes[offset] ^= 1;
+    fs.writeFileSync(f.zip, bytes);
+    indexArchive(bytes);
+    assert.equal((await f.pruneInProcess('--apply', '--allow-local-only')).items[0].action, 'keep');
+    assert.deepEqual(fs.readFileSync(path.join(f.evidence, 'a.txt')), payload);
+  } finally { digest.mock.restore(); syncBuiltinESMExports(); }
+});
+
+test('a failed streamed preflight falls back to Git before declaring a root untracked', async t => {
+  const f = await fixture(t);
+  await f.publish();
+  execFileSync('git', ['-C', f.repo, '--literal-pathspecs', 'add', '-f', '--', path.relative(f.repo, f.evidence)]);
+  const native = childProcess.spawn;
+  const broken = t.mock.method(childProcess, 'spawn', (_command, _args, options) =>
+    native(process.execPath, ['-e', 'process.exitCode = 1'], options));
+  syncBuiltinESMExports();
+  try {
+    const [item] = (await f.pruneInProcess('--apply')).items;
+    assert.equal(item.action, 'keep');
+    assert.match(item.reason, /git 追蹤/);
+    assert.deepEqual(fs.readFileSync(path.join(f.evidence, 'a.txt')), payload);
+  } finally { broken.mock.restore(); syncBuiltinESMExports(); }
+});
+
+test('a prune application builds each literal pathspec once and compares identical physical paths directly', async t => {
+  const f = await fixture(t);
+  await f.publish();
+  const relative = t.mock.method(path, 'relative');
+  const [item] = (await f.pruneInProcess('--apply')).items;
+  assert.equal(item.action, 'pruned');
+  const calls = relative.mock.calls.map(call => call.arguments);
+  assert.equal(calls.filter(([from, to]) => from === f.repo && to === f.evidence).length, 1);
+  const loose = path.join(f.evidence, 'a.txt');
+  assert.ok(!calls.some(([from, to]) => from === loose && to === loose));
+});
+
 test('a prune snapshot checks each evidence root type at the point of traversal', async t => {
   const f = await fixture(t);
+  const other = path.join(f.output, 'coordination', 'attempt-1');
+  fs.mkdirSync(other, { recursive: true });
+  const files = Array.from({ length: 32 }, (_, i) => path.join(other, i + '.json'));
+  for (const file of files) fs.writeFileSync(file, '{}');
   const stat = fs.lstatSync;
-  let probes = 0, report;
+  let probes = 0, collateral = 0, report;
   t.mock.method(fs, 'lstatSync', (file, ...options) => {
     if (file === f.evidence) probes++;
+    if (files.includes(file)) collateral++;
     return stat(file, ...options);
   });
   t.mock.method(console, 'log', text => { report = JSON.parse(text); });
   await pruneCommand(f.args);
   assert.equal(probes, 1);
+  assert.equal(collateral, 0);
+  const junction = path.join(other, 'link');
+  fs.symlinkSync(f.root, junction, process.platform === 'win32' ? 'junction' : 'dir');
+  await pruneCommand(f.args);
+  assert.match(report.items[0].reason, /符號連結或 junction/);
+  fs.unlinkSync(junction);
   fs.renameSync(f.evidence, f.evidence + '-saved');
   fs.writeFileSync(f.evidence, 'not a directory');
   await pruneCommand(f.args);
@@ -426,7 +495,7 @@ for (const change of ['replacement', 'replacement without file identity', 'in-pl
   });
 }
 
-test('an oversized tracked-evidence listing retries bounded halves before individual topics', async t => {
+test('an oversized tracked-evidence listing streams all topics in one Git process', async t => {
   const f = await batchFixture(t, 6);
   const blob = execFileSync('git', ['-C', f.repo, 'hash-object', '-w', '--stdin'], { input: '', encoding: 'utf8' }).trim();
   const rows = [];
@@ -443,7 +512,7 @@ test('an oversized tracked-evidence listing retries bounded halves before indivi
   assert.equal(items.length, 6);
   assert.ok(items.every(item => item.action === 'keep' && item.reason.includes('被 git 追蹤')));
   const commands = fs.readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-  assert.equal(commands.filter(row => row.event === 'start' && row.argv.includes('ls-files')).length, 3);
+  assert.equal(commands.filter(row => row.event === 'start' && row.argv.includes('ls-files')).length, 1);
 });
 
 test('prune batches the literal Git preflight and reports tracked evidence per topic', async t => {

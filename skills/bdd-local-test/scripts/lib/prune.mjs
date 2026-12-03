@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { createHash } from 'node:crypto';
@@ -10,7 +11,7 @@ import { planArchiveInventory } from './extract.mjs';
 import { pathspecBatches } from './verification-git.mjs';
 import { openZip } from './zip-io.mjs';
 
-const samePath = (a, b) => path.relative(a, b) === '';
+const samePath = (a, b) => a === b || path.relative(a, b) === '';
 const stat = file => fs.lstatSync(file, { throwIfNoEntry: false, bigint: true });
 const sameIdentity = (a, b) => b && a.dev === b.dev && a.ino === b.ino && a.mode === b.mode;
 const sameVersion = (a, b) => sameIdentity(a, b) && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
@@ -31,11 +32,13 @@ function evidenceRoots(topic, entries = fs.readdirSync(topic)) {
 
 function snapshot(topic, roots) {
   const files = new Map(), dirs = new Map();
-  const entries = fs.readdirSync(topic);
-  const currentRoots = evidenceRoots(topic, entries);
+  const entries = fs.readdirSync(topic, { withFileTypes: true });
+  const currentRoots = evidenceRoots(topic, entries.map(entry => entry.name));
   if (currentRoots.length !== roots.length || !roots.every(name => currentRoots.includes(name))) throw new Error('證據入口已變動');
   let bytes = 0;
-  function walk(relative, evidence, topLevel = false) {
+  function walk(relative, evidence, topLevel = false, type) {
+    // Only evidence files need a version snapshot. A directory entry already identifies an unrelated regular file.
+    if (!evidence && type?.isFile()) return;
     const full = path.join(topic, relative);
     const current = stat(full);
     if (topLevel && evidence && !(relative.toLowerCase() === 'evidence' ? current?.isDirectory() : current?.isFile())) {
@@ -44,14 +47,18 @@ function snapshot(topic, roots) {
     if (!current || current.isSymbolicLink()) throw new Error('含符號連結或 junction，或證據已變動：' + full);
     if (current.isDirectory()) {
       if (evidence) dirs.set(relative, current);
-      for (const child of fs.readdirSync(full)) walk(path.join(relative, child), evidence);
+      if (evidence) {
+        for (const child of fs.readdirSync(full)) walk(path.join(relative, child), true);
+      } else {
+        for (const child of fs.readdirSync(full, { withFileTypes: true })) walk(path.join(relative, child.name), false, false, child);
+      }
     } else if (evidence) {
       if (!current.isFile()) throw new Error('證據不是一般檔案：' + full);
       files.set(relative, current);
       bytes += Number(current.size);
     }
   }
-  for (const name of entries) walk(name, roots.includes(name), true);
+  for (const entry of entries) walk(entry.name, roots.includes(entry.name), true, entry);
   return { files, dirs, bytes };
 }
 
@@ -63,42 +70,43 @@ function trackedFiles(repo, names) {
   return git(repo, ['--literal-pathspecs', 'ls-files', '-z', '--', ...names]);
 }
 
-function* trackedBatches(repo, batches, canSplit = true) {
-  for (const batch of batches) {
-    const result = trackedFiles(repo, batch);
-    if (result.error?.code === 'ENOBUFS' && canSplit && batch.length > 2) {
-      // One bounded retry per half avoids a process per topic without growing the output buffer.
-      const middle = Math.ceil(batch.length / 2);
-      yield* trackedBatches(repo, [batch.slice(0, middle), batch.slice(middle)], false);
-    } else if (result.status === 0 && !result.error) yield [batch, result.stdout];
-  }
-}
-
-function trackedPreflight(repo, topics) {
+async function trackedPreflight(repo, topics) {
   const firstTracked = new Map();
-  const names = topics.flatMap(({ item, roots }) => evidencePaths(repo, item.path, roots));
-  for (const [batch, output] of trackedBatches(repo, pathspecBatches(names))) {
+  for (const batch of pathspecBatches(topics.flatMap(topic => topic.names))) {
     const found = new Map(batch.map(name => [name, '']));
-    let previousPrefix;
-    for (let start = 0, end; start < output.length; start = end + 1) {
-      end = output.indexOf('\0', start);
-      if (end < 0) end = output.length;
-      // Only the first tracked file under each literal evidence root is reported.
-      if (start === end || (previousPrefix && output.startsWith(previousPrefix, start))) continue;
-      const file = output.slice(start, end);
-      // Each literal root is .bdd/<topic>/evidence or .bdd/<topic>/evidence.zip.
-      const root = file.split('/', 3).join('/');
-      if (!found.has(root)) { found.clear(); break; } // Let Git resolve unexpected path spellings per topic.
-      if (!found.get(root)) found.set(root, file);
-      previousPrefix = root + '/';
-    }
-    for (const [root, file] of found) firstTracked.set(root, file);
+    const child = spawn('git', ['-C', repo, '--literal-pathspecs', 'ls-files', '-z', '--', ...batch],
+      { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    const closed = new Promise(resolve => {
+      child.once('error', () => resolve(false));
+      child.once('close', code => resolve(code === 0));
+    });
+    let tail = '', previousPrefix;
+    try {
+      for await (const chunk of child.stdout.setEncoding('utf8')) {
+        const output = tail + chunk;
+        let start = 0, end;
+        while ((end = output.indexOf('\0', start)) >= 0) {
+          if (end > start && !(previousPrefix && output.startsWith(previousPrefix, start))) {
+            const file = output.slice(start, end);
+            // Each literal root is .bdd/<topic>/evidence or .bdd/<topic>/evidence.zip.
+            const root = file.split('/', 3).join('/');
+            if (!found.has(root)) { found.clear(); break; }
+            if (!found.get(root)) found.set(root, file);
+            previousPrefix = root + '/';
+          }
+          start = end + 1;
+        }
+        tail = output.slice(start);
+        if (!found.size || tail.length > 1024 * 1024) { found.clear(); child.kill(); break; }
+      }
+    } catch { found.clear(); child.kill(); }
+    // Partial, oversized or unexpected output is never used as proof that a root is untracked.
+    if (await closed && !tail) for (const [root, file] of found) firstTracked.set(root, file);
   }
   return firstTracked;
 }
 
-function checkTracked(repo, topic, roots, preflight) {
-  const names = evidencePaths(repo, topic, roots);
+function checkTracked(repo, names, preflight) {
   let first;
   if (preflight && names.every(name => preflight.has(name))) {
     first = names.map(name => preflight.get(name)).filter(Boolean).sort()[0];
@@ -144,12 +152,20 @@ async function archiveCoverage(state, worktrees) {
   const zip = await openZip(file, { readTimestamps: false });
   const hashes = new Set();
   try {
-    const { files, manifest } = await planArchiveInventory(zip.entries, path.parse(file).root);
+    const { files, manifest, verifiedFiles } = await planArchiveInventory(zip.entries, path.parse(file).root);
     const importedFolder = state.legacy && state.recompressed && manifest?.legacy === true;
     if (!manifest?.files || (!importedFolder && !samePath(manifest.topic, state.topic))) {
       throw new Error('封存 manifest 主題或檔案清單不符');
     }
+    if (verifiedFiles < files.size) {
+      for (const item of files.values()) if (item.expectedHash && item.original) item.original.verifyAlias = true;
+    }
     for (const item of files.values()) {
+      if (!item.expectedHash && !item.verifyAlias) {
+        // Even an unattested legacy payload must pass the stream's size and CRC checks.
+        if (item.entry) for await (const _ of await item.entry.open()) { /* consume */ }
+        continue;
+      }
       const hash = item.entry ? await hashStream(await item.entry.open()) : item.original.hash;
       item.hash = hash;
       if (!item.expectedHash) continue;
@@ -185,9 +201,9 @@ function checkSnapshot(before, current, roots, moved = false) {
   }
 }
 
-function applyPrune(repo, topic, roots, before) {
+function applyPrune(repo, topic, roots, names, before) {
   checkPhysical(topic, stat(topic));
-  checkTracked(repo, topic, roots);
+  checkTracked(repo, names);
   const latest = evidenceRoots(topic);
   if (latest.length !== roots.length || latest.some(name => !roots.includes(name))) throw new Error('證據入口已變動');
   const stage = fs.mkdtempSync(path.join(topic, '.bdd-prune-'));
@@ -204,7 +220,7 @@ function applyPrune(repo, topic, roots, before) {
     }
     const current = snapshot(stage, roots);
     checkSnapshot(before, current, roots, true);
-    checkTracked(repo, topic, roots);
+    checkTracked(repo, names);
     // Only remove the exact verified files. A concurrently added file makes rmdir fail and is retained.
     for (const [name, version] of current.files) {
       const full = path.join(stage, name);
@@ -285,12 +301,12 @@ function sameProof(previous, current) {
   return previous.verifiedOriginalSha256.every(hash => verified.has(hash));
 }
 
-async function assess(item, roots, context, preflight) {
+async function assess({ item, roots, names }, context, preflight) {
   const { repo, worktrees, candidates, accepted } = context;
   checkPhysical(item.path, stat(item.path));
   const before = snapshot(item.path, roots);
   item.bytes = before.bytes;
-  checkTracked(repo, item.path, roots, preflight);
+  checkTracked(repo, names, preflight);
   const matches = candidates(item.topic);
   if (!matches.length) throw new Error('沒有符合 ' + accepted.join('／') + ' 清理條件的同 repo 同主題封存');
   const covered = [];
@@ -309,12 +325,12 @@ async function assess(item, roots, context, preflight) {
   if (missing) throw new Error('有 ' + missing + ' 個證據檔的內容不在已核對的封存裡');
   item.action = 'prune';
   item.reason = accepted.length > 1 ? '證據內容全部收在本機封存庫的封存中' : '證據內容全部收在已上傳並確認的封存中';
-  return { item, roots, before, covered };
+  return { item, roots, names, before, covered };
 }
 
 const maxBatchTopics = 4;
 
-function applyVerifiedTopic({ item, roots, before, covered }, latest, repo) {
+function applyVerifiedTopic({ item, roots, names, before, covered }, latest, repo) {
   let byArchive;
   for (const [i, { state, version }] of covered.entries()) {
     let current = latest[i];
@@ -328,7 +344,7 @@ function applyVerifiedTopic({ item, roots, before, covered }, latest, repo) {
         !sameVersion(version, stat(state.archive))) throw new Error('封存檔或索引狀態已變動，請重試');
     checkPhysical(state.archive);
   }
-  applyPrune(repo, item.path, roots, before);
+  applyPrune(repo, item.path, roots, names, before);
   item.action = 'pruned';
 }
 
@@ -434,7 +450,7 @@ export async function pruneCommand(args) {
         checkPhysical(topic, dir);
         const roots = evidenceRoots(topic);
         if (!roots.length) continue;
-        topics.push({ item, roots });
+        topics.push({ item, roots, names: evidencePaths(repo, topic, roots) });
       } catch (error) {
         keepItem(item, error);
       }
@@ -444,13 +460,13 @@ export async function pruneCommand(args) {
     const initial = await readCandidates(index, worktrees[0], accepted, topics, version, topicName);
     const indexCache = initial.sha256 && indexUnchanged(index, version) ? initial : null;
     const context = { repo, worktrees, candidates: initial.candidates, index, accepted, topics, indexCache };
-    const preflight = trackedPreflight(repo, topics);
-    for (const { item, roots } of topics) {
+    const preflight = await trackedPreflight(repo, topics);
+    for (const topic of topics) {
       try {
-        const plan = await assess(item, roots, context, preflight);
+        const plan = await assess(topic, context, preflight);
         if (applied) pending.push(plan);
       } catch (error) {
-        keepItem(item, error);
+        keepItem(topic.item, error);
       }
       if (pending.length === maxBatchTopics) await applyBatch(pending, context);
     }
