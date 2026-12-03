@@ -332,9 +332,10 @@ test('snapshot checks a sequence of sibling file parents once per independent st
   const dir = path.join(repo, 'edits');
   fs.mkdirSync(dir);
   for (let i = 0; i < 12; i++) fs.writeFileSync(path.join(dir, String(i)), String(i));
+  const expectedParent = fs.realpathSync.native(dir);
   const canonical = t.mock.method(fs.realpathSync, 'native');
   const snapshot = captureWorktreeSnapshot(repo, base, path.join(output, 'verification.json'));
-  assert.equal(canonical.mock.calls.filter(({ arguments: [file] }) => file === dir).length, 2);
+  assert.equal(canonical.mock.calls.filter(({ arguments: [file] }) => file === expectedParent).length, 2);
   assert.equal(git('ls-tree', '-r', '--name-only', snapshot.tree, '--', 'edits').split('\n').length, 12);
 });
 

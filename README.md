@@ -39,5 +39,6 @@ codex plugin add bdd-skills@zokmi-bdd-skills
 ## Skills
 
 - [`bdd-local-test`](skills/bdd-local-test/SKILL.md) — Write acceptance scenarios, coordinate local verification and retests, and produce an evidence-backed report.
+- [`bdd-ui-design-spec`](skills/bdd-ui-design-spec/SKILL.md) — Turn a supplied design into a UI specification. Once the UI is implemented, compare the rendered screens and interactions with that specification and report discrepancies.
 - [`bdd-scenario-audit`](skills/bdd-scenario-audit/SKILL.md) — Audit scenario documents against requirements. Identify which scenarios cover each business rule and UI interaction, and report gaps with their locations and suggested fixes.
 - [`bdd-issue-reply-audit`](skills/bdd-issue-reply-audit/SKILL.md) — Verify the published issue reply and its attachments against the changes and BDD results before stopping services or asking how to handle the branch.

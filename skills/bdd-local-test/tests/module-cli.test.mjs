@@ -712,7 +712,7 @@ test('impact folds repeated relative components before matching and excluding BD
 });
 
 test('next-id resolves exact case and reports ambiguous module folders and duplicate manifests', t => {
-  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-module-case-'));
+  const repo = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-module-case-')));
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
   initModuleRepo(repo);
   const root = path.join(repo, '.bdd/modules');
