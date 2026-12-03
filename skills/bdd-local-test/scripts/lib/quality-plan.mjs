@@ -200,8 +200,11 @@ function mappingOwner(scopes, entries) {
     s.features.some(f => f.scenarios.some(row => row.ids.includes(id)) || f.unindexedScenarios?.some(row => row.ids.includes(id))));
 
   const byPath = new Map();
+  const requestedIds = new Set();
   for (const entry of entries) {
-    const file = entry.slice(0, entry.lastIndexOf('=')).replaceAll('\\', '/');
+    const separator = entry.lastIndexOf('=');
+    const file = entry.slice(0, separator).replaceAll('\\', '/');
+    requestedIds.add(entry.slice(separator + 1));
     if (!byPath.has(file)) byPath.set(file, []);
   }
   for (const scope of scopes) {
@@ -216,7 +219,9 @@ function mappingOwner(scopes, entries) {
     while (!scope.ids.has(id)) {
       const row = scope.rows.next();
       if (row.done) return false;
-      for (const scenarioId of row.value.ids) scope.ids.add(scenarioId);
+      for (const scenarioId of row.value.ids) {
+        if (requestedIds.has(scenarioId)) scope.ids.add(scenarioId);
+      }
     }
     return true;
   });

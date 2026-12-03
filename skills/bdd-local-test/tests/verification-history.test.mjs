@@ -21,9 +21,9 @@ test('repository identity follows Git remote selection and fetch URL semantics',
   fs.writeFileSync(path.join(legacy, 'origin'), 'URL: legacy:origin\n');
   check('alpha');
 
-  git('config', 'remote.origin.url', 'fixture:fetch');
-  git('config', '--add', 'remote.origin.url', 'fixture:alternate');
-  git('config', 'remote.origin.pushurl', 'fixture:push');
+  fs.appendFileSync(path.join(repo, '.git', 'config'), [
+    '[remote "origin"]', '\turl = fixture:fetch', '\turl = fixture:alternate', '\tpushurl = fixture:push', '',
+  ].join('\n'));
   check('origin');
   git('config', 'url.https://example.invalid/.insteadOf', 'fixture:');
   check('origin');

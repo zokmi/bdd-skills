@@ -51,5 +51,11 @@ test('parse errors identify the file without echoing malformed document contents
   const file = fixture(t);
   writeFileSync(file, '{"privateField":"privateExampleValue"');
   assert.throws(() => readContract(file, 'result'), { message: 'Invalid JSON in ' + file });
+  // Replacement decoding would turn this into valid JSON with a different runId.
+  const [before, after] = JSON.stringify({ ...examples[1], runId: 'bad-byte-here' }).split('bad-byte-here');
+  writeFileSync(file, Buffer.concat([Buffer.from(before), Buffer.from([0xff]), Buffer.from(after)]));
+  assert.throws(() => readContract(file, 'result'), { message: 'Invalid JSON in ' + file });
+  writeFileSync(file, JSON.stringify(examples[1]));
+  assert.deepEqual(readContract(file, 'result'), examples[1]);
   assert.throws(() => readContract(file, 'constructor'), TypeError);
 });

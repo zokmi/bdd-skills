@@ -3,6 +3,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -355,12 +356,15 @@ test('invalid prune topics fail without cleaning an eligible topic', async t => 
 });
 
 function mockIndexStat(t, index, change) {
-  const lstat = fs.lstatSync;
-  t.mock.method(fs, 'lstatSync', (file, options) => {
-    const stat = lstat(file, options);
+  const modify = (file, options, stat) => {
     if (file === index && options?.bigint && stat) change(stat);
     return stat;
-  });
+  };
+  const sync = fs.lstatSync, asyncStat = fs.promises.lstat;
+  t.mock.method(fs, 'lstatSync', (file, options) => modify(file, options, sync(file, options)));
+  const locked = t.mock.method(fs.promises, 'lstat', async (file, options) => modify(file, options, await asyncStat(file, options)));
+  syncBuiltinESMExports();
+  t.after(() => { locked.mock.restore(); syncBuiltinESMExports(); });
 }
 
 test('apply reuses a stable archive index across batches', async t => {

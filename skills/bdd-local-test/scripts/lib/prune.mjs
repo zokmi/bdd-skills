@@ -259,12 +259,12 @@ function groupCandidates(states, main, accepted, topics) {
   return byTopic;
 }
 
-async function readCandidates(index, main, accepted, topics, version, requestedTopic) {
+async function readCandidates(index, main, accepted, topics, version, requestedTopic, lockedStat) {
   const digest = reusableIndex(version) ? createHash('sha256') : null;
   const topic = requestedTopic ?? (topics.length === 1 ? topics[0].item.topic : undefined);
   // Keep replay order and cross-issue replacement checks, but expand only eligible topics.
   const wantedTopics = topic === undefined ? new Set(topics.map(({ item }) => item.topic.toLowerCase())) : undefined;
-  let states = await readArchiveStates(index, { includeVerifiedOriginals: true, digest, topic, topics: wantedTopics });
+  let states = await readArchiveStates(index, { includeVerifiedOriginals: true, digest, topic, topics: wantedTopics }, lockedStat);
   let byTopic;
   function candidates(topic) {
     // Defer candidate validation to the per-topic checks that report a keep decision.
@@ -354,8 +354,7 @@ async function applyBatch(pending, context) {
   while (next < pending.length) {
     const first = next;
     try {
-      await withIndexLock(index, async () => {
-        const version = stat(index);
+      await withIndexLock(index, async version => {
         const cached = context.indexCache;
         const reusable = reusableIndex(version);
         // Even a same-inode, same-size rewrite can retain both timestamps between locks.
@@ -365,7 +364,7 @@ async function applyBatch(pending, context) {
           if (await hashStream(input) === cached.sha256) latest = cached;
         }
         latest ??= await readCandidates(index, context.worktrees[0], context.accepted,
-          reusable ? context.topics : pending.slice(next), version);
+          reusable ? context.topics : pending.slice(next), version, undefined, version);
         if (!indexUnchanged(index, version)) throw new Error('封存索引已變動，請重試');
         context.indexCache = reusable ? latest : null;
         const deadline = performance.now() + 1000;
@@ -376,7 +375,7 @@ async function applyBatch(pending, context) {
           // Writers using the index lock cannot invalidate this read. Yield between
           // topics after a slow deletion or if the index was edited outside the lock.
         } while (next < pending.length && performance.now() < deadline && indexUnchanged(index, version));
-      });
+      }, { bigint: true });
     } catch (error) {
       if (next !== first) throw error; // Partial deletion or lock release failure: stop with its original error.
       keepItem(pending[next++].item, error);
