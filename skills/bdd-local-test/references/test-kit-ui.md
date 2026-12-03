@@ -1,16 +1,14 @@
 # 瀏覽器 localhost 轉送
 
-從受測 worktree 執行，設定與模組載入方式見[共通設定](test-kit.md)。
-
-先完成 [具名工作階段與路由探測](playwright-session.md)。從同一 worktree 執行：
+從受測 worktree 的[共通設定](test-kit.md)取得 `kit.routing`。在[通過探測的具名 session](playwright-session.md) 安裝轉送後，再以 `goto` 導覽：
 
 ```sh
 node "<skill>/scripts/route-snippet.mjs" --prepared "<本輪準備結果 JSON>" > "<本輪輸出目錄>/route.js"
 playwright-cli -s=<名稱> run-code --filename="<本輪輸出目錄>/route.js"
 ```
 
-從已通過探測的同一個具名 CLI session 執行上述片段，再以 `goto` 導覽。原埠與有效埠相同時，也可用 node "<skill>/scripts/route-snippet.mjs" <slot IP>。前端與 API 埠各取自 kit.routing。驗證服務端確實收到了請求，並比對版本。
+原埠與有效埠相同時可用 `node "<skill>/scripts/route-snippet.mjs" <slot IP>` 產生片段。核對前端及 API 實際收到的請求與服務版本。
 
-自有 Playwright 腳本從 scripts/lib/routing.mjs 匯入 routeLocalhostToSlot，呼叫 await routeLocalhostToSlot(context, { ...kit.routing, ip, portMappings })。ip 和 portMappings 取自本輪準備結果的 preflight.ip 與 portMappings。函式與 CLI 片段使用相同的 context route。重裝時更新同一 handler 的設定，保留註冊順序。空清單只解除安裝工具自己的 handler。若既有 context mock 與轉送匹配同一 URL，可使用 page.route，或在首次安裝轉送後註冊該 context mock 以取得優先序。
+自有 Playwright 腳本從 `scripts/lib/routing.mjs` 匯入 `routeLocalhostToSlot`，呼叫 `await routeLocalhostToSlot(context, { ...kit.routing, ip, portMappings })`。兩參數取自準備結果的 `preflight.ip` 及 `portMappings`。重裝會更新原 handler 並保留順序，空清單只移除工具的 handler。若 mock 匹配相同 URL，用 `page.route` 或於首次轉送後註冊 context mock，讓 mock 優先。
 
-前端直接改寫目的位址，API 由 context.request 代送。HTTPS API 的憑證例外限於該次 slot 請求，代送不跟隨重新導向。轉送涵蓋 HTTP(S)，**不轉送 WebSocket（HMR）**。需要 HMR 時使用已驗證的瀏覽器 resolver。服務工作者攔截的請求也不會經過 Playwright route，受測情境需要時，以 serviceWorkers: 'block' 建立本輪 context 並確認這符合情境需求。
+前端改寫目的位址，API 由 `context.request` 代送。HTTPS 憑證例外限該次 slot 請求，API 保留原始重新導向回應。WebSocket／HMR 使用已驗證的瀏覽器 resolver。Service Worker 攔截的流量會略過 Playwright route；情境允許時以 `serviceWorkers: 'block'` 建立 context。
