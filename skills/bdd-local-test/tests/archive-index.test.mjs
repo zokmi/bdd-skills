@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import { syncBuiltinESMExports } from 'node:module';
+import { Readable } from 'node:stream';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +15,28 @@ import { archiveIndexCommand } from '../scripts/lib/archive-manager.mjs';
 
 const exec = promisify(execFile);
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
+
+test('chunk replay accepts split UTF-8, mixed delimiters and a final unterminated row', async t => {
+  const { root, index } = await fixture(t);
+  await mkdir(root);
+  const archive = path.join(root, '保留.zip');
+  const created = { event: 'created', archive, topic: '測試' };
+  const status = { event: 'status', archive, status: 'uploaded', attachments: ['附件'] };
+  const bytes = Buffer.from('\uFEFF' + JSON.stringify(created) + '\r\n \t\r\uFEFF' + JSON.stringify(status));
+  await writeFile(index, bytes);
+  const original = fs.createReadStream;
+  const stream = t.mock.method(fs, 'createReadStream', (file, options) => file === index ?
+    Readable.from(Array.from(bytes, byte => Buffer.from([byte]))) : original(file, options));
+  syncBuiltinESMExports();
+  try {
+    const [state] = await readArchiveStates(index, { brief: true, status: 'uploaded' });
+    assert.deepEqual(state, { archive, issue: null, topic: '測試', status: 'uploaded', attachments: ['附件'],
+      legacy: false, recompressed: false });
+  } finally {
+    stream.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
 
 test('consecutive status events resolve an identical absolute archive path once', async t => {
   const { root, index } = await fixture(t);

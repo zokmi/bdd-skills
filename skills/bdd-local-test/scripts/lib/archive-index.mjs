@@ -1,7 +1,7 @@
 import { createReadStream } from 'node:fs';
 import { lstat, mkdir, open, unlink } from 'node:fs/promises';
 import path from 'node:path';
-import { createInterface } from 'node:readline';
+import { StringDecoder } from 'node:string_decoder';
 import { setTimeout as delay } from 'node:timers/promises';
 import { sequentialReadOptions } from './archive-limits.mjs';
 import { isCliEntry } from './cli-entry.mjs';
@@ -68,33 +68,46 @@ function replayKeys() {
   };
 }
 
-async function* indexEvents(index, stat, priorIssue, keyFor, digest) {
+async function replayIndex(index, stat, priorIssue, keyFor, visit, digest) {
   if (!stat?.size) return;
   const input = createReadStream(index, { ...sequentialReadOptions(stat.size), end: Number(stat.size) - 1 });
-  // Hash the exact bytes replayed below, before readline decodes UTF-8 and removes line endings.
-  if (digest) input.on('data', chunk => digest.update(chunk));
-  const lines = createInterface({ input, crlfDelay: Infinity });
-  let replacement;
-  try {
-    for await (const line of lines) {
-      if (!line.trim()) continue;
-      const event = JSON.parse(line.replace(/^\uFEFF/, ''));
-      // publish() appends the creation immediately followed by its automatic
-      // replacement statuses in one write. Older writers matched only repo/topic.
-      if (replacement && event.event === 'status' && event.status === 'superseded' &&
-          event.by === replacement.archive && event.at === replacement.at) {
-        const previous = priorIssue(keyFor(event.archive));
-        if (previous && replacement.issue && previous !== replacement.issue) continue;
-      } else {
-        replacement = event.event === 'created' && typeof event.at === 'string' && event.at ?
-          { archive: event.archive, issue: archiveIssue(event), at: event.at } : null;
+  const decoder = new StringDecoder('utf8');
+  const fragments = [];
+  let replacement, replacementIssue;
+  function processLine(line) {
+    if (!line || (line[0] !== '{' && !line.trim())) return;
+    const event = JSON.parse(line.charCodeAt(0) === 0xFEFF ? line.slice(1) : line);
+    // Older writers assigned replacement statuses by repo/topic alone.
+    if (replacement && event.event === 'status' && event.status === 'superseded' &&
+        event.by === replacement.archive && event.at === replacement.at) {
+      const previous = priorIssue(keyFor(event.archive));
+      if (previous) {
+        replacementIssue ??= archiveIssue(replacement);
+        if (replacementIssue && previous !== replacementIssue) return;
       }
-      yield event;
+    } else {
+      replacement = event.event === 'created' && typeof event.at === 'string' && event.at ?
+        event : null;
+      replacementIssue = undefined;
     }
-  } finally {
-    lines.close();
-    input.destroy();
+    visit(event);
   }
+  // Only unfinished rows survive across reads. Work within each chunk is synchronous.
+  for await (const chunk of input) {
+    digest?.update(chunk);
+    const lines = decoder.write(chunk).split(/[\r\n]/);
+    for (let i = 0; i < lines.length - 1; i++) {
+      if (i === 0 && fragments.length) {
+        fragments.push(lines[0]);
+        processLine(fragments.join(''));
+        fragments.length = 0;
+      } else processLine(lines[i]);
+    }
+    const tail = lines.at(-1);
+    if (tail) fragments.push(tail);
+  }
+  fragments.push(decoder.end());
+  processLine(fragments.join(''));
 }
 
 const isDigest = value => typeof value === 'string' && /^[a-f\d]{64}$/i.test(value);
@@ -108,15 +121,15 @@ export function archiveIssue({ issue, sourceDir, topic }, { includeBatchDirector
   return topic?.match(/^(\d+)-/)?.[1] ?? '';
 }
 
-export async function readArchiveStates(index, { archive, issue, topic, topics, statusOnly = false, includeVerifiedOriginals = false, digest } = {}, lockedStat) {
+export async function readArchiveStates(index, { archive, issue, topic, topics, status, brief = false, statusOnly = false, includeVerifiedOriginals = false, digest } = {}, lockedStat) {
   const states = new Map();
   const wanted = archive && archiveKey(archive);
   const wantedIssue = issue?.toLowerCase(), wantedTopic = topic?.toLowerCase();
   const keyFor = replayKeys();
   const stat = lockedStat === undefined ? await indexStat(index) : lockedStat;
-  for await (const event of indexEvents(index, stat, key => states.get(key)?.issue, keyFor, digest)) {
+  await replayIndex(index, stat, key => states.get(key)?.issue, keyFor, event => {
     const key = keyFor(event.archive);
-    if (wanted && wanted !== key) continue;
+    if (wanted && wanted !== key) return;
     if (event.event === 'created') {
       const eventIssue = archiveIssue(event) || (event.issue ?? null);
       if ((wantedIssue && String(eventIssue ?? '').toLowerCase() !== wantedIssue) ||
@@ -124,12 +137,17 @@ export async function readArchiveStates(index, { archive, issue, topic, topics, 
           (topics && (typeof event.topic !== 'string' || !topics.has(event.topic.toLowerCase())))) {
         // Keep the original position if a later creation at this path matches the filters.
         states.set(key, null);
-        continue;
+        return;
       }
       if (statusOnly) {
         // Historical cross-issue replacement checks need the issue as well as the final status.
         states.set(key, { issue: eventIssue, status: 'local-only' });
-        continue;
+        return;
+      }
+      if (brief) {
+        states.set(key, { archive: event.archive, issue: eventIssue, topic: event.topic ?? null, status: 'local-only',
+          attachments: [], legacy: Boolean(event.legacy), recompressed: false });
+        return;
       }
       states.set(key, {
         archive: event.archive, name: event.name ?? null, issue: eventIssue, topic: event.topic ?? null,
@@ -138,16 +156,18 @@ export async function readArchiveStates(index, { archive, issue, topic, topics, 
         legacy: Boolean(event.legacy), recompressed: false, issueCopySha256: null,
         ...(includeVerifiedOriginals && { verifiedOriginalSha256: event.legacy === true ? new Set() : null }),
       });
-      continue;
+      return;
     }
     const state = states.get(key);
-    if (!state) continue;
+    if (!state) return;
     if (event.event === 'status') {
       state.status = event.status;
-      if (statusOnly) continue;
-      state.statusAt = event.at;
+      if (statusOnly) return;
+      if (!brief) state.statusAt = event.at;
       if (event.attachments?.length) state.attachments = [].concat(event.attachments);
     } else if (event.event === 'recompressed' && !statusOnly) {
+      state.recompressed = true;
+      if (brief) return;
       if (state.verifiedOriginalSha256) {
         const linked = isDigest(event.sha256) && isDigest(event.previousSha256) &&
           event.previousSha256.toUpperCase() === String(state.sha256).toUpperCase();
@@ -159,12 +179,11 @@ export async function readArchiveStates(index, { archive, issue, topic, topics, 
       state.issueCopySha256 ??= event.previousSha256;
       state.sha256 = event.sha256;
       state.bytes = event.bytes;
-      state.recompressed = true;
     }
-  }
+  }, digest);
   const result = [];
   for (const state of states.values()) {
-    if (!state) continue;
+    if (!state || (status && state.status !== status)) continue;
     if (includeVerifiedOriginals) state.verifiedOriginalSha256 = Array.from(state.verifiedOriginalSha256 ?? []);
     result.push(state);
   }
@@ -175,18 +194,22 @@ export async function previousArchives(index, stat, created) {
   const active = new Map();
   const issue = archiveIssue(created);
   const keyFor = replayKeys();
-  for await (const event of indexEvents(index, stat, key => active.has(key) ? issue : null, keyFor)) {
+  const topic = created.topic.toLowerCase(), target = archiveKey(created.archive);
+  await replayIndex(index, stat, key => active.has(key) ? issue : null, keyFor, event => {
     const key = keyFor(event.archive);
     if (event.event === 'created') {
-      if (event.topic?.toLowerCase() === created.topic.toLowerCase() && archiveIssue(event) === issue && event.repo &&
-          path.relative(event.repo, created.repo) === '' && path.relative(event.archive, created.archive) !== '') {
+      if (event.topic?.toLowerCase() === topic && archiveIssue(event) === issue && event.repo &&
+          (event.repo === created.repo || path.relative(event.repo, created.repo) === '') && key !== target) {
         active.set(key, { archive: event.archive, status: 'local-only' });
       } else active.delete(key);
-    } else if (event.event === 'status' && active.has(key)) {
-      active.get(key).status = event.status;
+    } else if (event.event === 'status') {
+      const previous = active.get(key);
+      if (previous) previous.status = event.status;
     }
-  }
-  return [...active.values()].filter(item => item.status !== 'superseded').map(item => item.archive);
+  });
+  const previous = [];
+  for (const item of active.values()) if (item.status !== 'superseded') previous.push(item.archive);
+  return previous;
 }
 
 export async function appendIndexEvents(index, stat, events) {
