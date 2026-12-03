@@ -38,23 +38,25 @@ test('chunk replay accepts split UTF-8, mixed delimiters and a final unterminate
   }
 });
 
-test('consecutive status events resolve an identical absolute archive path once', async t => {
+test('consecutive and interleaved status events resolve each repeated absolute archive path once', async t => {
   const { root, index } = await fixture(t);
   await mkdir(root);
   const archive = path.join(root, '保留.zip');
-  const rows = [{ event: 'created', archive }, ...Array.from({ length: 40 }, (_, i) => ({
-    event: 'status', archive, status: 'uploaded', attachments: [i],
+  const other = path.join(root, '另一個.zip');
+  const rows = [{ event: 'created', archive }, { event: 'created', archive: other }, ...Array.from({ length: 40 }, (_, i) => ({
+    event: 'status', archive: i % 3 ? archive : other, status: 'uploaded', attachments: [i],
   }))];
   await writeFile(index, rows.map(row => JSON.stringify(row)).join('\n'));
   const resolve = path.resolve;
   let calls = 0;
   t.mock.method(path, 'resolve', (...args) => {
-    if (args.length === 1 && args[0] === archive) calls++;
+    if (args.length === 1 && (args[0] === archive || args[0] === other)) calls++;
     return resolve(...args);
   });
-  const [state] = await readArchiveStates(index);
-  assert.deepEqual(state.attachments, [39]);
-  assert.equal(calls, 1);
+  const [state, second] = await readArchiveStates(index);
+  assert.deepEqual(state.attachments, [38]);
+  assert.deepEqual(second.attachments, [39]);
+  assert.equal(calls, 2);
 });
 
 test('large filtered index replay hashes only the captured bytes in bounded sequential reads', async t => {
@@ -297,6 +299,36 @@ test('an upload needs an attachment identifier and marking never certifies a cha
   await assert.rejects(archiveIndexCommand([...mark, '--attachment', '42']), /SHA-256/);
   assert.equal(await readFile(archive, 'utf8'), 'modified');
   assert.deepEqual(await readFile(index), before);
+});
+
+test('bulk index appends preserve row order and recover from failed serialization or a short write', async t => {
+  const { root, index } = await fixture(t);
+  await mkdir(root);
+  const rows = Array.from({ length: 130 }, (_, i) => ({ event: 'status', i, note: '甲'.repeat(1024) }));
+  const circular = {};
+  circular.self = circular;
+  const append = events => withIndexLock(index, stat => appendIndexEvents(index, stat, events));
+  await assert.rejects(append([...rows, circular]), /circular/i);
+  await assert.rejects(readFile(index), { code: 'ENOENT' });
+  const first = '{"event":"original"}';
+  await writeFile(index, first);
+  await assert.rejects(append([...rows, circular]), /circular/i);
+  assert.equal(await readFile(index, 'utf8'), first);
+  const open = fs.promises.open;
+  const hook = t.mock.method(fs.promises, 'open', async (...args) => {
+    const handle = await open(...args);
+    if (args[0] === index && args[1] === 'a+') {
+      const write = handle.write.bind(handle);
+      handle.write = data => write(data.subarray(0, 64));
+    }
+    return handle;
+  });
+  syncBuiltinESMExports();
+  try { await assert.rejects(append(rows), /寫入不完整/); }
+  finally { hook.mock.restore(); syncBuiltinESMExports(); }
+  assert.equal(await readFile(index, 'utf8'), first);
+  await append(rows);
+  assert.equal(await readFile(index, 'utf8'), first + '\n' + rows.map(row => JSON.stringify(row) + '\n').join(''));
 });
 
 test('a second archive can be marked while the first archive is being hashed', async t => {

@@ -58,12 +58,22 @@ export function archiveKey(archive) {
 
 function replayKeys() {
   let previousArchive, previousKey;
+  const recent = new Map();
   return archive => {
     if (previousKey && archive === previousArchive) return previousKey;
+    const known = recent.get(archive);
+    if (known) {
+      previousArchive = archive;
+      return previousKey = known;
+    }
     const key = archiveKey(archive);
     // A relative path can resolve differently if the working directory changes between reads.
     previousArchive = path.isAbsolute(archive) ? archive : undefined;
     previousKey = previousArchive && key;
+    if (previousArchive) {
+      if (recent.size >= 64) recent.delete(recent.keys().next().value);
+      recent.set(archive, key);
+    }
     return key;
   };
 }
@@ -95,16 +105,22 @@ async function replayIndex(index, stat, priorIssue, keyFor, visit, digest) {
   // Only unfinished rows survive across reads. Work within each chunk is synchronous.
   for await (const chunk of input) {
     digest?.update(chunk);
-    const lines = decoder.write(chunk).split(/[\r\n]/);
-    for (let i = 0; i < lines.length - 1; i++) {
-      if (i === 0 && fragments.length) {
-        fragments.push(lines[0]);
+    const block = decoder.write(chunk);
+    let start = 0, lf = block.indexOf('\n'), cr = block.indexOf('\r');
+    while (lf >= 0 || cr >= 0) {
+      const end = cr < 0 || (lf >= 0 && lf < cr) ? lf : cr;
+      const line = block.slice(start, end);
+      if (fragments.length) {
+        fragments.push(line);
         processLine(fragments.join(''));
         fragments.length = 0;
-      } else processLine(lines[i]);
+      } else processLine(line);
+      start = end + 1;
+      if (end === cr && lf === start) start++;
+      if (cr >= 0 && cr < start) cr = block.indexOf('\r', start);
+      if (lf >= 0 && lf < start) lf = block.indexOf('\n', start);
     }
-    const tail = lines.at(-1);
-    if (tail) fragments.push(tail);
+    if (start < block.length) fragments.push(block.slice(start));
   }
   fragments.push(decoder.end());
   processLine(fragments.join(''));
@@ -121,7 +137,7 @@ export function archiveIssue({ issue, sourceDir, topic }, { includeBatchDirector
   return topic?.match(/^(\d+)-/)?.[1] ?? '';
 }
 
-export async function readArchiveStates(index, { archive, issue, topic, topics, status, brief = false, statusOnly = false, includeVerifiedOriginals = false, digest } = {}, lockedStat) {
+async function replayArchiveStates(index, { archive, issue, topic, topics, brief, statusOnly, markOnly, includeVerifiedOriginals, digest }, lockedStat) {
   const states = new Map();
   const wanted = archive && archiveKey(archive);
   const wantedIssue = issue?.toLowerCase(), wantedTopic = topic?.toLowerCase();
@@ -144,6 +160,10 @@ export async function readArchiveStates(index, { archive, issue, topic, topics, 
         states.set(key, { issue: eventIssue, status: 'local-only' });
         return;
       }
+      if (markOnly) {
+        states.set(key, { archive: event.archive, issue: eventIssue, sha256: event.sha256, status: 'local-only' });
+        return;
+      }
       if (brief) {
         states.set(key, { archive: event.archive, issue: eventIssue, topic: event.topic ?? null, status: 'local-only',
           attachments: [], legacy: Boolean(event.legacy), recompressed: false });
@@ -162,10 +182,11 @@ export async function readArchiveStates(index, { archive, issue, topic, topics, 
     if (!state) return;
     if (event.event === 'status') {
       state.status = event.status;
-      if (statusOnly) return;
+      if (statusOnly || markOnly) return;
       if (!brief) state.statusAt = event.at;
       if (event.attachments?.length) state.attachments = [].concat(event.attachments);
     } else if (event.event === 'recompressed' && !statusOnly) {
+      if (markOnly) { state.sha256 = event.sha256; return; }
       state.recompressed = true;
       if (brief) return;
       if (state.verifiedOriginalSha256) {
@@ -181,13 +202,30 @@ export async function readArchiveStates(index, { archive, issue, topic, topics, 
       state.bytes = event.bytes;
     }
   }, digest);
+  return states;
+}
+
+export async function readArchiveStates(index, options = {}, lockedStat) {
+  const states = await replayArchiveStates(index, options, lockedStat);
   const result = [];
   for (const state of states.values()) {
-    if (!state || (status && state.status !== status)) continue;
-    if (includeVerifiedOriginals) state.verifiedOriginalSha256 = Array.from(state.verifiedOriginalSha256 ?? []);
+    if (!state || (options.status && state.status !== options.status)) continue;
+    if (options.includeVerifiedOriginals) state.verifiedOriginalSha256 = Array.from(state.verifiedOriginalSha256 ?? []);
     result.push(state);
   }
   return result;
+}
+
+export async function countArchiveStatuses(index, filters) {
+  const states = await replayArchiveStates(index, { ...filters, statusOnly: true });
+  const byStatus = Object.create(null);
+  let count = 0;
+  for (const state of states.values()) {
+    if (!state || (filters.status && state.status !== filters.status)) continue;
+    byStatus[state.status] = (byStatus[state.status] ?? 0) + 1;
+    count++;
+  }
+  return { count, byStatus };
 }
 
 export async function previousArchives(index, stat, created) {
@@ -213,8 +251,11 @@ export async function previousArchives(index, stat, created) {
 }
 
 export async function appendIndexEvents(index, stat, events) {
+  // Finish serialization before opening the file. The entire publication is one append.
+  const rows = events.length === 1 ? JSON.stringify(events[0]) ?? '' : events.map(event => JSON.stringify(event)).join('\n');
   const output = await open(index, stat ? 'a+' : 'ax+', 0o600);
   let failed = false;
+  let writing = false;
   try {
     let prefix = '';
     if (stat?.size) {
@@ -222,12 +263,20 @@ export async function appendIndexEvents(index, stat, events) {
       await output.read(last, 0, 1, Number(stat.size) - 1);
       if (last[0] !== 10) prefix = '\n';
     }
-    const data = Buffer.from(prefix + events.map(event => JSON.stringify(event)).join('\n') + '\n');
+    const data = Buffer.from(prefix + rows + '\n');
+    writing = true;
     if ((await output.write(data)).bytesWritten !== data.length) throw new Error(`封存索引寫入不完整：${index}`);
     await output.sync();
   } catch (err) {
     failed = true;
-    if (stat) await output.truncate(Number(stat.size));
+    if (stat && writing) {
+      // Windows append-only handles cannot truncate. Recover using a handle to the same inode.
+      const recovery = process.platform === 'win32' ? await open(index, 'r+') : output;
+      try {
+        const original = await output.stat({ bigint: true }), current = await recovery.stat({ bigint: true });
+        if (original.dev === current.dev && original.ino === current.ino) await recovery.truncate(Number(stat.size));
+      } finally { if (recovery !== output) await recovery.close(); }
+    }
     throw err;
   } finally {
     await output.close();

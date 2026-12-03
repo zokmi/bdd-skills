@@ -4,7 +4,7 @@ import { access, copyFile, link, lstat, mkdir, mkdtemp, open, realpath, rename, 
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { appendIndexEvents, findArchiveIndexRoot, readArchiveStates, withIndexLock } from './archive-index.mjs';
+import { appendIndexEvents, countArchiveStatuses, findArchiveIndexRoot, readArchiveStates, withIndexLock } from './archive-index.mjs';
 import { safePathComponent, sequentialReadOptions } from './archive-limits.mjs';
 import { hashStream } from './archive-pack.mjs';
 import { checkArchiveLocations, repository, resolveArchiveRoot } from './archive-store.mjs';
@@ -38,19 +38,17 @@ async function listArchives(index, opts) {
   const root = path.dirname(index);
   const archive = opts.entry && path.resolve(root, opts.entry);
   const status = opts['only-status'] === undefined ? undefined : archiveStatus(opts['only-status']);
-  const archives = await readArchiveStates(index, {
-    archive, issue: opts.issue, topic: opts.topic, status, brief: opts.brief, statusOnly: opts['count-by-status'],
-  });
-  if (opts['count-by-status']) {
-    const byStatus = Object.create(null);
-    for (const state of archives) byStatus[state.status] = (byStatus[state.status] ?? 0) + 1;
-    return { count: archives.length, byStatus };
-  }
+  const filters = { archive, issue: opts.issue, topic: opts.topic, status };
+  if (opts['count-by-status']) return countArchiveStatuses(index, filters);
+  const archives = await readArchiveStates(index, { ...filters, brief: opts.brief });
   for (let start = 0; start < archives.length; start += 32) {
     const batch = archives.slice(start, start + 32);
-    await Promise.all(batch.map(async state => { state.exists = await exists(state.archive); }));
+    await Promise.all(batch.map(async (state, i) => {
+      state.exists = await exists(state.archive);
+      if (opts.brief) archives[start + i] = briefArchive(root, state);
+    }));
   }
-  return { count: archives.length, archives: opts.brief ? archives.map(state => briefArchive(root, state)) : archives };
+  return { count: archives.length, archives };
 }
 
 const archiveStat = file => lstat(file, { bigint: true });
@@ -98,7 +96,7 @@ async function markArchive(index, opts) {
   const archive = opts.archive;
   if (!(await exists(index))) throw new Error(`索引裡沒有這個封存檔：${archive}`);
   const registeredState = async (version, digest) => {
-    const [state] = await readArchiveStates(index, { archive, digest }, version);
+    const [state] = await readArchiveStates(index, { archive, digest, markOnly: true }, version);
     if (!state) throw new Error(`索引裡沒有這個封存檔：${archive}`);
     return state;
   };
@@ -198,7 +196,7 @@ async function importArchive(root, index, opts, repoInfo) {
   if (repoInfo) await checkArchiveLocations(root, target, repoInfo.worktrees, warnings);
   if (within(root, source)) throw new Error('來源已在封存庫內，不需要匯入：' + source);
   async function requireUnregistered(stat) {
-    const [state] = await readArchiveStates(index, { archive: target }, stat);
+    const [state] = await readArchiveStates(index, { archive: target, statusOnly: true }, stat);
     if (state) throw new Error('索引已有這個封存檔：' + target);
   }
   const verified = await checkedHash(source, async () => {
