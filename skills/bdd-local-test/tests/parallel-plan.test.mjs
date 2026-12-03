@@ -391,6 +391,8 @@ test('an inaccessible workDir spelling cannot reuse a preceding valid subdirecto
 
 test('normal CLI emits approved assignments and report rows and prevents partial dispatch', t => {
   const { dir, repo, file, plan, template, run } = fixture(t, { cliDispatch: true });
+  // Complement the transport checks with the same parser and filesystem in this process.
+  const local = (...args) => runParallelCommand(t, parallelPlan, ['--plan', file, ...args]);
   const assertions = plan.groups[0].scenarios[0].assertions;
   assertions.push({ ...assertions[0], expected: '清單已更新' });
   writeJson(file, plan);
@@ -411,7 +413,7 @@ test('normal CLI emits approved assignments and report rows and prevents partial
   assert.deepEqual(JSON.parse(whole.stdout).issues, []);
   const reference = JSON.parse(whole.stdout).approvedPlan;
   assert.deepEqual(reference, planReference(file));
-  const briefPass = run('--brief', '--assignment', files[1], '--assignment', files[0]);
+  const briefPass = local('--brief', '--assignment', files[1], '--assignment', files[0]);
   assert.equal(briefPass.status, 0, briefPass.stderr);
   assert.deepEqual(JSON.parse(briefPass.stdout), { runId: plan.runId, approvedPlan: reference, issueCount: 0 });
 
@@ -421,7 +423,7 @@ test('normal CLI emits approved assignments and report rows and prevents partial
   for (let i = 0; i < 24; i++) drifted.scenarios.push({ ...first, id: 'OR-' + (10 + i) });
   writeJson(driftedFile, drifted);
   const driftedArgs = ['--assignment', driftedFile, '--assignment', files[1]];
-  const detailed = run(...driftedArgs);
+  const detailed = local(...driftedArgs);
   const briefFail = run('--brief', ...driftedArgs);
   assert.equal(detailed.status, 1, detailed.stderr);
   assert.equal(briefFail.status, 1, briefFail.stderr);
@@ -432,11 +434,11 @@ test('normal CLI emits approved assignments and report rows and prevents partial
   const unsupported = run('--report', '--brief');
   assert.equal(unsupported.status, 2);
   assert.match(unsupported.stderr, /--brief requires --assignment/);
-  const missing = run('--assignment', files[0]);
+  const missing = local('--assignment', files[0]);
   assert.equal(missing.status, 1);
   assert.match(JSON.parse(missing.stdout).issues.join('\n'), /Missing approved group: B/);
 
-  const report = run('--report');
+  const report = local('--report');
   assert.equal(report.status, 0, report.stderr);
   assert.ok(report.stdout.startsWith('核准清單 SHA-256 `' + reference.sha256 + '`'));
   const assertionRows = report.stdout.trimEnd().split(/\r?\n/).filter(line => line.startsWith('|') && /OR-0[12]/.test(line));
@@ -452,7 +454,7 @@ test('normal CLI emits approved assignments and report rows and prevents partial
   });
   assert.equal(fs.readFileSync(reportPath, 'utf8'), report.stdout);
   fs.writeFileSync(reportPath, 'existing');
-  const collision = run('--report', '--output', reportPath);
+  const collision = local('--report', '--output', reportPath);
   assert.equal(collision.status, 2);
   assert.equal(collision.stdout, '');
   assert.equal(fs.readFileSync(reportPath, 'utf8'), 'existing');
@@ -477,7 +479,7 @@ test('normal CLI emits approved assignments and report rows and prevents partial
   assert.deepEqual(fs.readFileSync(files[0]), originalAssignment);
   fs.writeFileSync(path.join(repo, 'different.txt'), 'candidate drift');
   const stalePath = path.join(dir, 'outdated.md');
-  const stale = run('--report', '--output', stalePath);
+  const stale = local('--report', '--output', stalePath);
   assert.equal(stale.status, 2);
   assert.match(stale.stderr, /Candidate revision changed/);
   assert.equal(stale.stdout, '');
@@ -712,6 +714,22 @@ test('bound assignments reject drift in scope, owner, assertions and the reviewe
   assert.deepEqual(compareApprovedPlan(approved, records), []);
   assert.equal(scenarioMap.mock.callCount(), 0, 'matching rows do not allocate a keyed comparison');
   delete rows.map;
+  const group = approved.groups[0];
+  const many = Array.from({ length: 250 }, (_, i) => ({ ...rows[0], id: 'OR-' + i }));
+  const changed = [...many.slice(0, -1), { ...many.at(-1), id: 'OR-extra' }];
+  const stringify = JSON.stringify;
+  let scenarioKeys = 0;
+  const encoded = t.mock.method(JSON, 'stringify', (value, ...args) => {
+    if (Array.isArray(value) && value[0] === rows[0].feature) scenarioKeys++;
+    return stringify(value, ...args);
+  });
+  const tailIssues = compareApprovedPlan({ ...approved, groups: [{ ...group, scenarios: many }] },
+    [{ ...records[0], scenarios: changed }]);
+  encoded.mock.restore();
+  assert.equal(scenarioKeys, 2, 'only the mismatching suffix needs keyed lookups');
+  assert.equal(tailIssues.length, 2);
+  assert.match(tailIssues[0], /OR-extra/);
+  assert.match(tailIssues[1], /OR-249/);
   const cases = [
     [a => { a.runId = 'another-run'; }, /runId mismatch/],
     [a => { a.groupId = 'B'; }, /duplicate assignment group/],

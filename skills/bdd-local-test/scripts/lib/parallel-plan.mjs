@@ -149,10 +149,18 @@ function compareGroup(plan, group, actual, issues, resolveKey = approvedRepoKey)
   // Templates carry the approved rows directly. Serialized assignments normally
   // keep that order too, so allocate the keyed comparison only for a difference.
   const exact = plan.scope === 'batch';
-  if (group.scenarios === actual.scenarios || (group.scenarios.length === actual.scenarios.length &&
-      group.scenarios.every((scenario, i) => sameApprovedScenario(scenario, actual.scenarios[i], exact)))) return;
-  const remaining = new Map(group.scenarios.map(s => [approvedScenarioKey(s), s]));
-  for (const scenario of actual.scenarios) {
+  if (group.scenarios === actual.scenarios) return;
+  let start = 0;
+  while (start < group.scenarios.length && start < actual.scenarios.length &&
+      sameApprovedScenario(group.scenarios[start], actual.scenarios[start], exact)) start++;
+  if (start === group.scenarios.length && start === actual.scenarios.length) return;
+  const remaining = new Map();
+  for (let i = start; i < group.scenarios.length; i++) {
+    const scenario = group.scenarios[i];
+    remaining.set(approvedScenarioKey(scenario), scenario);
+  }
+  for (let i = start; i < actual.scenarios.length; i++) {
+    const scenario = actual.scenarios[i];
     const key = approvedScenarioKey(scenario);
     const planned = remaining.get(key);
     if (!planned) issues.push('Unexpected or duplicate assigned scenario: ' + group.groupId + '/' + label(scenario));
@@ -164,8 +172,7 @@ function compareGroup(plan, group, actual, issues, resolveKey = approvedRepoKey)
   for (const scenario of remaining.values()) issues.push('Missing approved scenario: ' + group.groupId + '/' + label(scenario));
 }
 
-export function compareApprovedPlan(plan, assignments) {
-  const issues = [];
+export function compareApprovedPlan(plan, assignments, issues = []) {
   const resolvedPaths = new Map();
   function cachedPath(value) {
     if (!resolvedPaths.has(value)) resolvedPaths.set(value, approvedRepoKey(value));
@@ -188,8 +195,7 @@ export function compareApprovedPlan(plan, assignments) {
 }
 
 // Review and dispatch concern the live checkout. Historical summaries compare the recorded versions.
-function liveRevisionIssues(groups, assignments = [], checkFeatures = true) {
-  const issues = [];
+function liveRevisionIssues(groups, assignments = [], checkFeatures = true, issues = []) {
   const snapshots = new Map();
   const featureIds = new Map();
   for (const group of groups) {
@@ -334,7 +340,8 @@ function publishAssignments(plan, manifest, outputDir, relativeAssignments) {
 }
 
 function markdownCell(value) {
-  return value.replace(/[&<>|\\`*_\[\]~!]/g, c => '&#' + c.codePointAt(0) + ';').replace(/\r\n?|\n/g, '<br>');
+  return value.replace(/[&<>|\\`*_\[\]~!]|\r\n?|\n/g, c =>
+    c[0] === '\r' || c === '\n' ? '<br>' : '&#' + c.codePointAt(0) + ';');
 }
 
 function report(plan, output) {
@@ -423,8 +430,13 @@ export function parallelPlan(args) {
       report(plan, values.output);
     } else {
       const records = values.assignment.map(file => readContract(file, 'assignment'));
-      const issues = compareApprovedPlan(plan, records).concat(liveRevisionIssues(plan.groups, records));
-      const details = values.brief ? { issueCount: issues.length, firstIssue: issues[0] } : { issues };
+      const issues = values.brief ? {
+        length: 0,
+        push(issue) { if (!this.length) this.firstIssue = issue; this.length++; },
+      } : [];
+      compareApprovedPlan(plan, records, issues);
+      liveRevisionIssues(plan.groups, records, true, issues);
+      const details = values.brief ? { issueCount: issues.length, firstIssue: issues.firstIssue } : { issues };
       console.log(JSON.stringify({ runId: plan.runId, approvedPlan: plan.reference, ...details }));
       if (issues.length) return 1;
     }

@@ -6,8 +6,12 @@ import { validateEngineeringChecks } from './engineering-checks.mjs';
 
 const commitId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const sha256 = /^[0-9a-f]{64}$/;
-const scenarioKey = (feature, id) => JSON.stringify([feature, id]);
-const display = key => JSON.parse(key).join('::');
+// The numeric prefix ends at the first space, so every possible ID stays distinct.
+function scenarioKey(features, feature, id) {
+  let index = features.get(feature);
+  if (index === undefined) features.set(feature, index = features.size);
+  return index + ' ' + id;
+}
 
 function readSelection(reference, runId) {
   if (!path.isAbsolute(reference.path)) throw new Error('Expected an absolute batch selection path: ' + reference.path);
@@ -34,7 +38,7 @@ function readSelection(reference, runId) {
   return { repo, base, revision, issue: selection.issue, selected: selection.selected, engineering };
 }
 
-function compareSelected(selected, approvedIds, file) {
+function compareSelected(selected, { features, ids: approvedIds }, file) {
   const missing = [];
   for (const { feature, scenarios } of selected) {
     if (typeof feature !== 'string' || !feature || !Array.isArray(scenarios) || !scenarios.length) {
@@ -44,16 +48,16 @@ function compareSelected(selected, approvedIds, file) {
       if (!Array.isArray(ids) || !ids.length) throw new Error('Missing batch scenario ID in ' + feature);
       for (const id of ids) {
         if (typeof id !== 'string' || !id.trim()) throw new Error('Invalid batch scenario ID in ' + feature);
-        const key = scenarioKey(feature, id);
+        const key = scenarioKey(features, feature, id);
         const matched = approvedIds.get(key);
-        if (matched === true) throw new Error('Duplicate batch scenario: ' + display(key));
-        if (matched === undefined) missing.push('Missing selected scenario: ' + display(key));
+        if (matched === true) throw new Error('Duplicate batch scenario: ' + feature + '::' + id);
+        if (matched === undefined) missing.push('Missing selected scenario: ' + feature + '::' + id);
         approvedIds.set(key, true);
       }
     }
   }
-  for (const [key, matched] of approvedIds) {
-    if (!matched) missing.push('Unexpected approved scenario: ' + display(key));
+  for (const row of approvedIds.values()) {
+    if (row !== true) missing.push('Unexpected approved scenario: ' + row.feature + '::' + row.id);
   }
   return missing;
 }
@@ -65,9 +69,9 @@ export function validateBatchScope(plan, commonDir) {
   const approved = new Map();
   for (const group of plan.groups) {
     const key = candidate(group.repo, group.revision);
-    if (!approved.has(key)) approved.set(key, { ids: new Map(), checks: new Map() });
-    const { ids, checks } = approved.get(key);
-    for (const s of group.scenarios) ids.set(scenarioKey(s.feature, s.id), false);
+    if (!approved.has(key)) approved.set(key, { features: new Map(), ids: new Map(), checks: new Map() });
+    const { features, ids, checks } = approved.get(key);
+    for (const s of group.scenarios) ids.set(scenarioKey(features, s.feature, s.id), s);
     for (const check of group.engineeringChecks ?? []) checks.set(check.id, check);
   }
   let issue;
@@ -79,11 +83,11 @@ export function validateBatchScope(plan, commonDir) {
     const key = candidate(selection.repo, selection.revision);
     const batch = approved.get(key);
     if (!batch) throw new Error('Unexpected or duplicate batch selection for this checkout and revision: ' + selection.repo);
-    const { ids, checks } = batch;
+    const { checks } = batch;
     if (checks.size !== selection.engineering.length || selection.engineering.some(c => !isDeepStrictEqual(c, checks.get(c.id)))) {
       throw new Error('Approved engineering checks differ from the batch selection for ' + selection.repo);
     }
-    const differences = compareSelected(selection.selected, ids, reference.path);
+    const differences = compareSelected(selection.selected, batch, reference.path);
     if (differences.length) {
       throw new Error('Approved plan differs from batch selection for ' + selection.repo + '\n' + differences.join('\n'));
     }
