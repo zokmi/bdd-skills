@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util';
 import { appendIndexEvents, findArchiveIndexRoot, readArchiveStates, withIndexLock } from './archive-index.mjs';
 import { deduplicate, hashStream } from './archive-pack.mjs';
 import { writeVerifiedArchive } from './archive-store.mjs';
-import { isWebpCandidate, optimizeImages, webpDestination } from './archive-images.mjs';
+import { isWebpCandidate, optimizeImages, reserveWebpDestinations, webpDestination } from './archive-images.mjs';
 import { safePathComponent, sequentialReadOptions } from './archive-limits.mjs';
 import { decodeArchiveText } from './archive-text.mjs';
 import { planArchiveInventory, stageEntry } from './extract.mjs';
@@ -80,7 +80,7 @@ export async function stageArchiveEntries(snapshot, staging, indexedTopic, { ski
       if (item.original && item.expectedHash) item.original.verifyAlias = true;
       if (skipStagingWithoutImages) {
         if (isWebpCandidate(item.name)) candidates.push(item.name);
-        else if (/\.webp$/i.test(item.name)) destinations.add(item.name.toLowerCase());
+        reserveWebpDestinations(destinations, item.name);
       }
     }
     const skipped = skipStagingWithoutImages && candidates.every(name => destinations.has(webpDestination(name).toLowerCase()))
@@ -92,10 +92,10 @@ export async function stageArchiveEntries(snapshot, staging, indexedTopic, { ski
         item.staged = path.join(staging, 'payload-' + count++);
         item.hash = await stageEntry(item.entry, item.staged);
       } else if (item.expectedHash || item.verifyAlias) {
-        item.hash = await hashStream(await item.entry.open());
+        item.hash = await hashStream(await item.entry.chunks());
       } else {
         // Legacy manifests may attest to only some payloads. Still check every size and CRC.
-        for await (const _ of await item.entry.open()) { /* consume */ }
+        for await (const _ of await item.entry.chunks()) { /* verify CRC and size */ }
       }
     }
     function collect(item) {

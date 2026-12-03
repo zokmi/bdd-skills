@@ -381,6 +381,37 @@ test('an oversized physical inventory fails before opening its manifest', async 
   assert.equal(opened, 0);
 });
 
+test('inventory checks explicit directories and the manifest against occupying files', async () => {
+  const root = process.cwd(), file = { name: 'topic', size: 1 };
+  const empty = { name: 'topic/nested/empty/', isDirectory: true };
+  for (const entries of [[file, empty], [empty, file]]) {
+    await assert.rejects(planArchiveInventory(entries, root), /檔案與目錄路徑衝突/);
+  }
+  const bytes = Buffer.from(JSON.stringify({ topic: 'topic' }));
+  const header = { name: 'topic/bdd-manifest.json', size: bytes.length, open: () => [bytes] };
+  for (const conflict of [file, { name: header.name + '/', isDirectory: true },
+    { name: header.name + '/result', size: 1 }]) {
+    await assert.rejects(planArchiveInventory([header, conflict], root), /檔案與目錄路徑衝突/);
+  }
+});
+
+test('inventory verifies declared file and alias sizes while accepting historical omissions', async () => {
+  const files = { original: { sha256: hash }, alias: { sha256: hash } };
+  const manifest = { topic: 'topic', schema: 2, aliases: { alias: 'original' }, files };
+  function inventory() {
+    const bytes = Buffer.from(JSON.stringify(manifest));
+    return planArchiveInventory([{ name: 'topic/original', size: data.length },
+      { name: 'topic/bdd-manifest.json', size: bytes.length, open: () => [bytes] }], process.cwd());
+  }
+  assert.equal((await inventory()).verifiedFiles, 2);
+  for (const key of Object.keys(files)) {
+    files[key].size = data.length + 1;
+    await assert.rejects(inventory(), new RegExp('大小不符：' + key));
+    files[key].size = data.length;
+  }
+  assert.equal((await inventory()).verifiedFiles, 2);
+});
+
 test('manifest file records look up validated names without rebuilding their directory paths', async t => {
   const { to } = fixture(t);
   const folder = path.join(to, 'topic');

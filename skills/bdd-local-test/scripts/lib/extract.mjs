@@ -154,6 +154,7 @@ export async function planArchiveInventory(entries, destination, {
       if (item.expectedHash) throw new Error('封存 manifest 的檔案路徑重複：' + name);
       const digest = record?.sha256;
       if (typeof digest !== 'string') throw new Error('封存 SHA-256 無效：' + name);
+      if (Object.hasOwn(record, 'size') && record.size !== item.size) throw new Error('封存 manifest 的檔案大小不符：' + name);
       if (digest !== lastDigest) {
         if (!/^[a-f0-9]{64}$/i.test(digest)) throw new Error('封存 SHA-256 無效：' + name);
         normalizedDigest = digest.toUpperCase();
@@ -169,21 +170,25 @@ export async function planArchiveInventory(entries, destination, {
     }
   }
   const checkedParents = new Set();
+  const rootKey = pathKey(destination);
   let previousParent;
-  for (const [fileKey, item] of files) {
-    if (directories.has(fileKey)) throw new Error('封存檔案與目錄路徑衝突：' + item.file);
-    // The ZIP file map is complete. A checked directory's ancestors are safe too.
-    const parent = path.dirname(item.file);
-    if (parent === previousParent) continue;
+  function checkParents(parent) {
+    if (parent === previousParent) return;
     previousParent = parent;
-    for (let dir = parent; dir !== destination; dir = path.dirname(dir)) {
+    for (let dir = parent; ; dir = path.dirname(dir)) {
       const key = pathKey(dir);
-      if (checkedParents.has(key)) break;
-      if (files.has(key)) throw new Error('封存檔案與目錄路徑衝突：' + dir);
+      if (key === rootKey || checkedParents.has(key)) break;
+      if (files.has(key) || key === headerKey) throw new Error('封存檔案與目錄路徑衝突：' + dir);
       // Always cache direct parents for siblings. Bound extra keys for deep ZIP names.
       if (dir === parent || checkedParents.size < files.size) checkedParents.add(key);
     }
   }
+  for (const { file } of files.values()) checkParents(path.dirname(file));
+  for (const dir of directories) {
+    if (files.has(dir) || dir === headerKey) throw new Error('封存檔案與目錄路徑衝突：' + dir);
+    checkParents(path.dirname(dir));
+  }
+  if (header) checkParents(path.dirname(headerKey));
   return { files, manifest, folder, verifiedFiles };
 }
 

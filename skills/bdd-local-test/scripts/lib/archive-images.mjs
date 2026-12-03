@@ -14,6 +14,14 @@ const helper = fileURLToPath(new URL('./bdd_webp.py', import.meta.url));
 export const isWebpCandidate = name => /^evidence\/.*\.(?:png|jpe?g|bmp)$/is.test(name);
 export const webpDestination = name => name.replace(/\.[^.]+$/, '.webp');
 
+export function reserveWebpDestinations(names, file) {
+  // A destination may already be a file or a directory containing other evidence.
+  if (!/\.webp(?:\/|$)/i.test(file)) return;
+  for (const match of file.matchAll(/\.webp(?=\/|$)/gi)) {
+    names.add(file.slice(0, match.index + match[0].length).toLowerCase());
+  }
+}
+
 async function findPillowBatch() {
   const wanted = (process.env.BDD_WEBP_ENCODER || 'auto').toLowerCase();
   if (wanted === 'none') return null;
@@ -178,11 +186,7 @@ export async function optimizeImages(entries, ledger, setting, staging, warnings
   const candidates = [], names = new Set();
   for (const [i, { name }] of entries.entries()) {
     if (isWebpCandidate(name)) candidates.push(i);
-    // A destination may already be a directory containing other evidence.
-    if (!/\.webp(?:\/|$)/i.test(name)) continue;
-    for (const match of name.matchAll(/\.webp(?=\/|$)/gi)) {
-      names.add(name.slice(0, match.index + match[0].length).toLowerCase());
-    }
+    reserveWebpDestinations(names, name);
   }
   if (setting !== 'required' && candidates.every(i => names.has(webpDestination(entries[i].name).toLowerCase()))) {
     webp.skipped = candidates.map(i => ({ file: entries[i].name, reason: 'name-conflict' }));

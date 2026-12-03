@@ -189,6 +189,8 @@ test('existing WebP destinations keep all-conflict recompression read-only and p
     { name: 'evidence/a.PNG', data: Buffer.from('png') },
     { name: 'evidence/z.webp', data: Buffer.from('first destination') },
     { name: 'evidence/A.WebP', data: Buffer.from('second destination') },
+    { name: 'evidence/folder.png', data: Buffer.from('third image') },
+    { name: 'evidence/FOLDER.webp/child.webp/notes.txt', data: Buffer.from('directory contents') },
     { name: 'evidence/trace.bin', data: trace, compress: false },
   ]);
   const staging = path.join(f.root, 'stage');
@@ -196,7 +198,8 @@ test('existing WebP destinations keep all-conflict recompression read-only and p
   const { skipped } = await stageArchiveEntries(f.archive, staging, 'topic', { skipStagingWithoutImages: true });
   assert.deepEqual(await readdir(staging), []);
   const expected = [
-    { file: 'evidence/a.PNG', reason: 'name-conflict' }, { file: 'evidence/z.jpg', reason: 'name-conflict' },
+    { file: 'evidence/a.PNG', reason: 'name-conflict' }, { file: 'evidence/folder.png', reason: 'name-conflict' },
+    { file: 'evidence/z.jpg', reason: 'name-conflict' },
   ];
   assert.deepEqual(skipped, expected);
   await assert.rejects(f.run({ BDD_WEBP_ENCODER: 'none' }), /Pillow/);
