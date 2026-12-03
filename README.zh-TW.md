@@ -1,4 +1,4 @@
-<!-- markdown-translator:928da99fbc970fd5cf865f99954f3b496ce593a0eb48eeebfe0bd3d7923b4eb6 -->
+<!-- markdown-translator:bea10eebc7f9f043886ce6b466b9f98f4c9cad62df0830220e0ea9a0d717151b -->
 # BDD Skills
 
 [English](README.md) · [繁體中文](README.zh-TW.md)
@@ -40,5 +40,6 @@ codex plugin add bdd-skills@zokmi-bdd-skills
 ## 技能
 
 - [`bdd-local-test`](skills/bdd-local-test/SKILL.md) — 撰寫驗收情境、協調本機實測及複測，並產出附證據的報告。
+- [`bdd-ui-design-spec`](skills/bdd-ui-design-spec/SKILL.md) — 依設計稿產生 UI 規範，實作完成後逐項比對實際畫面與互動，記錄差異。
 - [`bdd-scenario-audit`](skills/bdd-scenario-audit/SKILL.md) — 唯讀檢核情境文件，逐條對照業務規則、UI 互動及對應情境，回報缺口位置與修正建議。
 - [`bdd-issue-reply-audit`](skills/bdd-issue-reply-audit/SKILL.md) — 停止服務或詢問分支處理方式前，核對 issue 上實際刊登的回覆與附件是否符合本次調整與 BDD 實測結果。

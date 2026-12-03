@@ -312,16 +312,18 @@ async function assess({ item, roots, names }, context, preflight) {
   const matches = candidates(item.topic);
   if (!matches.length) throw new Error('沒有符合 ' + accepted.join('／') + ' 清理條件的同 repo 同主題封存');
   const covered = [];
-  let known;
+  let known, firstFailure;
   for (const state of matches) {
     try {
       const proof = await archiveCoverage(state, worktrees);
       if (!known) known = proof.hashes;
       else for (const hash of proof.hashes) known.add(hash);
       covered.push({ state, version: proof.version });
-    } catch { /* Other verified archives for this topic may still cover the evidence. */ }
+    } catch (error) {
+      firstFailure ??= state.archive + '：' + error.message;
+    }
   }
-  if (!covered.length) throw new Error('同主題封存檔不存在、SHA-256 不符或沒有可驗證的 manifest');
+  if (!covered.length) throw new Error('同主題封存皆未通過核對。' + firstFailure);
   item.coveredBy = covered.map(c => c.state.archive);
   const missing = await missingSourceCount(item.path, before.files, known);
   if (missing) throw new Error('有 ' + missing + ' 個證據檔的內容不在已核對的封存裡');

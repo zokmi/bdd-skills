@@ -12,6 +12,8 @@ import { promisify } from 'node:util';
 import { readArchiveStates } from '../scripts/lib/archive-index.mjs';
 import { expandArchive } from '../scripts/lib/extract.mjs';
 import { recompressCommand, stageArchiveEntries } from '../scripts/lib/recompress.mjs';
+import { maskCommand } from '../scripts/lib/mask-evidence.mjs';
+import { archiveCommandJson } from './archive-command-fixture.mjs';
 import { writeZip } from '../scripts/lib/zip-io.mjs';
 
 const execute = promisify(execFile);
@@ -63,10 +65,29 @@ test('an archive modified since indexing is preserved together with the existing
   const index = await readFile(f.index);
   const edited = Buffer.concat([f.original, Buffer.from('user edit')]);
   await writeFile(f.archive, edited);
-  await assert.rejects(f.run(), /SHA-256/);
+  const copy = t.mock.method(fs.promises, 'copyFile');
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(recompressCommand(['--archive', f.archive]), /SHA-256/);
+    assert.equal(copy.mock.callCount(), 0);
+  } finally { copy.mock.restore(); syncBuiltinESMExports(); }
   assert.deepEqual(await readFile(f.archive), edited);
   assert.deepEqual(await readFile(f.index), index);
   assert.deepEqual((await readdir(f.root)).sort(), ['index.jsonl', '歷史.zip']);
+});
+
+test('legacy archives sharing a topic reuse its directory and retain mixed sibling layouts', async t => {
+  const entries = Array.from({ length: 20 }, (_, i) => ({ name: 'topic/log/' + i, data: Buffer.from([i]) }));
+  const { root, archive } = await archiveFixture(t, entries);
+  const virtual = path.join(root, 'src');
+  const relative = t.mock.method(path, 'relative');
+  const planned = await stageArchiveEntries(archive, root, 'indexed', { skipStagingWithoutImages: true });
+  assert.equal(planned.topic, 'topic');
+  assert.equal(relative.mock.calls.filter(({ arguments: [from] }) => from === virtual).length, 1);
+  relative.mock.restore();
+  const mixed = path.join(root, 'mixed.zip');
+  await writeZip(mixed, [...entries, { name: 'topic-other/log', data: Buffer.from('different') }]);
+  assert.equal((await stageArchiveEntries(mixed, root, 'indexed', { skipStagingWithoutImages: true })).topic, 'indexed');
 });
 
 test('recompression drains four overlapping payload writes and reports the first inventory failure', async t => {
@@ -157,6 +178,10 @@ test('a retry without source images verifies all payloads without writing them t
   }));
   entries.push({ name: 'evidence/view.webp', data: Buffer.from('previously stored image') });
   const f = await fixture(t, entries);
+  // Historical indexes sometimes carry an obsolete size alongside a correct digest.
+  const history = (await readFile(f.index, 'utf8')).trimEnd().split('\n').map(line => JSON.parse(line));
+  history[0].bytes--;
+  await writeFile(f.index, history.map(row => JSON.stringify(row)).join('\n') + '\n');
   const index = await readFile(f.index);
   const write = fs.createWriteStream;
   const smallWrite = t.mock.method(fs.promises, 'writeFile');
@@ -189,6 +214,8 @@ test('existing WebP destinations keep all-conflict recompression read-only and p
     { name: 'evidence/a.PNG', data: Buffer.from('png') },
     { name: 'evidence/z.webp', data: Buffer.from('first destination') },
     { name: 'evidence/A.WebP', data: Buffer.from('second destination') },
+    { name: 'evidence/folder.png', data: Buffer.from('third image') },
+    { name: 'evidence/FOLDER.webp/child.webp/notes.txt', data: Buffer.from('directory contents') },
     { name: 'evidence/trace.bin', data: trace, compress: false },
   ]);
   const staging = path.join(f.root, 'stage');
@@ -196,7 +223,8 @@ test('existing WebP destinations keep all-conflict recompression read-only and p
   const { skipped } = await stageArchiveEntries(f.archive, staging, 'topic', { skipStagingWithoutImages: true });
   assert.deepEqual(await readdir(staging), []);
   const expected = [
-    { file: 'evidence/a.PNG', reason: 'name-conflict' }, { file: 'evidence/z.jpg', reason: 'name-conflict' },
+    { file: 'evidence/a.PNG', reason: 'name-conflict' }, { file: 'evidence/folder.png', reason: 'name-conflict' },
+    { file: 'evidence/z.jpg', reason: 'name-conflict' },
   ];
   assert.deepEqual(skipped, expected);
   await assert.rejects(f.run({ BDD_WEBP_ENCODER: 'none' }), /Pillow/);
@@ -345,7 +373,9 @@ test('recompression preserves historical directory layouts and rolls back a fail
     assert.deepEqual(await readFile(f.archive), f.original);
     assert.deepEqual(await readFile(f.index), initial);
     assert.deepEqual((await readdir(f.root)).sort(), ['index.jsonl', '歷史.zip']);
-    assert.equal((await f.run()).converted, 1);
+    // Cover CLI transport once. Each layout still undergoes real encoding and restoration.
+    const retry = folder ? await f.run() : await archiveCommandJson(t, recompressCommand, ['--archive', f.archive]);
+    assert.equal(retry.converted, 1);
     const to = path.join(f.root, 'restored');
     const restored = await expandArchive({ archive: f.archive, to });
     assert.equal(restored.folder, path.join(to, folder ? 'old' : '歷史'));
@@ -401,7 +431,7 @@ test('concurrent recompression keeps one index transition, historical references
   const events = beforeRetry.toString().trim().split('\n').map(line => JSON.parse(line));
   assert.equal(events.length, 3);
   assert.deepEqual(events[2].verifiedOriginalSha256, [sha(bmp)]);
-  assert.equal((await f.run()).changed, false);
+  assert.equal((await archiveCommandJson(t, recompressCommand, ['--archive', f.archive])).changed, false);
   assert.deepEqual(await readFile(f.archive), bytes);
   assert.deepEqual(await readFile(f.index), beforeRetry);
   assert.deepEqual((await readdir(f.root)).sort(), ['index.jsonl', '歷史.zip']);
@@ -414,8 +444,8 @@ test('concurrent recompression keeps one index transition, historical references
   assert.equal(report, '![](' + webp + ')');
   const savedLedger = JSON.parse(await readFile(path.join(restored.folder, 'masking.json'), 'utf8'));
   assert.equal(savedLedger.files[webp].derivedFrom.sha256, sha(bmp));
-  const mask = await execute(process.execPath, [cli, 'mask-evidence', '--dir', restored.folder, '--status']);
-  assert.ok(JSON.parse(mask.stdout).unmasked.includes('evidence/second.webp'));
+  const mask = await archiveCommandJson(t, maskCommand, ['--dir', restored.folder, '--status']);
+  assert.ok(mask.unmasked.includes('evidence/second.webp'));
   const rewritten = JSON.parse(await readFile(path.join(restored.folder, resultFile), 'utf8'));
   assert.deepEqual(rewritten.scenarios[0], { actual: source, evidence: [webp + '#detail', source + '.txt', 'REPORT.md#test'] });
   assert.equal(restored.manifest.rewrittenLinks[resultFile], 1);

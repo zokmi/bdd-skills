@@ -6,9 +6,13 @@ export function sequentialReadOptions(size) {
   return size >= 8 * 1024 ** 2 ? { highWaterMark: 1024 ** 2 } : undefined;
 }
 
+export function isSafePathComponent(name) {
+  return typeof name === 'string' && !!name && !/[<>:"/\\|?*\x00-\x1f]|[. ]$/.test(name) &&
+    !/^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9¹²³]|LPT[0-9¹²³])(?:\.|$)/i.test(name);
+}
+
 export function safePathComponent(name) {
-  if (typeof name !== 'string' || !name || /[<>:"/\\|?*\x00-\x1f]|[. ]$/.test(name) ||
-      /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9¹²³]|LPT[0-9¹²³])(?:\.|$)/i.test(name)) {
+  if (!isSafePathComponent(name)) {
     throw new Error('封存含不安全的路徑：' + name);
   }
   return name;

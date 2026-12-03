@@ -1,4 +1,4 @@
-import { reviewableScenarios } from './module-index.mjs';
+import { modulePrefixPattern, reviewableScenarios } from './module-index.mjs';
 
 export function visitLintProblems({ modules, orphans }, add, { retainFeatures = true } = {}) {
   const prefixes = new Map();
@@ -7,7 +7,7 @@ export function visitLintProblems({ modules, orphans }, add, { retainFeatures = 
       add('module-format', m.name, m.file, null, m.error);
       continue;
     }
-    if (!/^[A-Z]{2,3}$/.test(m.prefix)) add('module-format', m.name, m.file, null, "前綴必須是 2–3 個大寫英文字母：'" + m.prefix + "'");
+    if (!modulePrefixPattern.test(m.prefix)) add('module-format', m.name, m.file, null, "前綴必須是 2–3 個大寫英文字母：'" + m.prefix + "'");
     if (!m.paths.length) add('module-format', m.name, m.file, null, '缺少 paths（對應程式路徑）');
     if (m.prefix) {
       if (!prefixes.has(m.prefix)) prefixes.set(m.prefix, []);
@@ -30,14 +30,14 @@ export function visitLintProblems({ modules, orphans }, add, { retainFeatures = 
         const report = (rule, message) => add(rule, m.name, feature, line, message);
         if (ids.length !== 1) {
           report('scenario-id', '情境必須剛好有一個編號標籤：' + title);
-          continue;
+        } else {
+          const [id] = ids;
+          if (id.split('-')[0] !== m.prefix) report('unknown-prefix', '編號 ' + id + ' 的前綴不是本模組登記的 ' + m.prefix);
+          const location = feature + ':' + line;
+          if (seen.has(id)) report('duplicate-id', '編號 ' + id + ' 重複於 ' + seen.get(id) + ' 與 ' + location);
+          else seen.set(id, location);
+          if (removedIds.has(id)) report('reused-id', '編號 ' + id + ' 已在 MODULE.md 記為移除，不可再用');
         }
-        const [id] = ids;
-        if (id.split('-')[0] !== m.prefix) report('unknown-prefix', '編號 ' + id + ' 的前綴不是本模組登記的 ' + m.prefix);
-        const location = feature + ':' + line;
-        if (seen.has(id)) report('duplicate-id', '編號 ' + id + ' 重複於 ' + seen.get(id) + ' 與 ' + location);
-        else seen.set(id, location);
-        if (removedIds.has(id)) report('reused-id', '編號 ' + id + ' 已在 MODULE.md 記為移除，不可再用');
         if (!tags.some(t => /^@#\d+$/.test(t))) report('missing-issue-tag', '情境缺少單號標籤（例如 @#5349）：' + title);
         if (tags.includes('@UI流程')) {
           if (tags.includes('@業務邏輯')) report('conflicting-scenario-types', '同一情境只能選一種主類型（@業務邏輯 或 @UI流程）：' + title);

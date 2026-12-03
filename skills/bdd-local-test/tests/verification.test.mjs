@@ -14,7 +14,7 @@ import { qualityPlan } from '../scripts/lib/quality-plan.mjs';
 import { commitInfo, mapCommits, probeCheckoutMetadata } from '../scripts/lib/verification-git.mjs';
 import { briefCheck, readVerificationRound, verificationCommand } from '../scripts/lib/verification.mjs';
 import { captureWorktreeSnapshot, previousWorktreeChanges } from '../scripts/lib/worktree-snapshot.mjs';
-import { cli, fixture } from './verification-fixture.mjs';
+import { cli, fixture, localVerification } from './verification-fixture.mjs';
 
 const runAsync = promisify(execFile);
 
@@ -42,7 +42,7 @@ test('verification-round reads the selected receipt index and projects original 
     recordedAt: '2026-01-02T03:04:05Z', repo: { name: 'orders', url: '' }, branch: 'main', note: 'reviewed',
     result: { passed: 0, failed: 1, blocked: 0, notRun: 0 }, revision: { head, dirtySha256: null },
     fileModes: { '舊檔名.txt': null, 'tool.sh': '100755' }, files: { '舊檔名.txt': null, 'tool.sh': head, config: head },
-    dirtyPaths: ['config', '舊檔名.txt'], scenarios: [
+    dirtyPaths: ['config', '舊檔名.txt', '舊檔名.txt -> file -> moved', 'old -> tool.sh'], scenarios: [
       { path: '訂單.feature', ids: ['ORD-01'], blob: head, role: 'changed' },
       { path: 'other.feature', ids: ['OTHER-01'], role: 'regression' },
       { path: '訂單.feature', ids: ['ORD-02'], role: 'regression' },
@@ -126,7 +126,8 @@ test('verification-round reads the selected receipt index and projects original 
   const selected = (...opts) => readVerificationRound(args('0', head, '--part', 'files', ...opts));
   selected('--path', '舊檔名.txt', '--path', 'tool.sh', '--path', 'tool.sh');
   assert.deepEqual(printed, { roundIndex: 0, head, files: { '舊檔名.txt': null, 'tool.sh': head },
-    fileModes: round.fileModes, dirtyPaths: ['舊檔名.txt'], base: round.base, baseRef: round.baseRef, fileScope: 'base' });
+    fileModes: round.fileModes, dirtyPaths: ['舊檔名.txt', '舊檔名.txt -> file -> moved', 'old -> tool.sh'],
+    base: round.base, baseRef: round.baseRef, fileScope: 'base' });
   readVerificationRound(args('1', head, '--part', 'files', '--path', 'constructor'));
   assert.deepEqual(printed, { roundIndex: 1, head, files: { constructor: head } });
   assert.throws(() => selected('--path', 'tool.sh', '--path', 'constructor'), /未記錄/);
@@ -183,8 +184,9 @@ test('cross-branch checks stop after recent patch matches and search the rest be
   await assert.rejects(check([late], 2), /git patch-id pipeline failed/);
 });
 
-test('verification reads checkout metadata once per command and preserves detached and ambiguous HEADs', t => {
-  const { repo, output, git, base, args, run } = fixture(t);
+test('verification reads checkout metadata once per command and preserves detached and ambiguous HEADs', async t => {
+  const { repo, output, git, base, args } = fixture(t);
+  const verify = localVerification(t, repo, output);
   const nested = path.join(repo, 'child');
   fs.mkdirSync(nested);
   fs.writeFileSync(path.join(nested, 'HEAD'), 'file with the same name as the revision');
@@ -224,15 +226,15 @@ test('verification reads checkout metadata once per command and preserves detach
   assert.ok(revisionCalls[0].argv.includes('HEAD^^{commit}'));
   git('update-ref', 'refs/tags/HEAD', base);
   git('config', 'core.warnAmbiguousRefs', 'true');
-  assert.deepEqual(run(0, '--check').current, { ...current, head: later });
-  assert.equal(run(0, '--record', '--base', 'HEAD').worktreeSnapshot.tree, laterTree);
-  const historical = run(0, '--record', '--head', base, '--base', 'HEAD');
+  assert.deepEqual((await verify(0, '--check')).current, { ...current, head: later });
+  assert.equal((await verify(0, '--record', '--base', 'HEAD')).worktreeSnapshot.tree, laterTree);
+  const historical = await verify(0, '--record', '--head', base, '--base', 'HEAD');
   assert.equal(historical.head, base);
   assert.equal(historical.base, later);
   assert.equal(historical.branch, round.branch);
   git('update-ref', '-d', 'refs/tags/HEAD');
   git('switch', '--detach', '-q', base);
-  assert.deepEqual(run(0, '--check').current, { ...current, branch: '' });
+  assert.deepEqual((await verify(0, '--check')).current, { ...current, branch: '' });
   git('update-ref', 'refs/tags/nonbranch', base);
   git('symbolic-ref', 'HEAD', 'refs/tags/nonbranch');
   const invalid = spawnSync(process.execPath, args('--check'), { cwd: nested, encoding: 'utf8' });
@@ -323,6 +325,30 @@ test('a tracked report removed from the index after the first status cannot ente
   const retry = captureWorktreeSnapshot(repo, status.head, file);
   assert.equal(resolved.mock.calls.filter(({ arguments: [name] }) => name === repo).length, 1);
   assert.equal(git('ls-tree', '-r', '--name-only', retry.tree, '--', report), '');
+});
+
+test('snapshot checks a sequence of sibling file parents once per independent status sample', t => {
+  const { repo, output, git, base } = fixture(t);
+  const dir = path.join(repo, 'edits');
+  fs.mkdirSync(dir);
+  for (let i = 0; i < 12; i++) fs.writeFileSync(path.join(dir, String(i)), String(i));
+  const expectedParent = fs.realpathSync.native(dir);
+  const canonical = t.mock.method(fs.realpathSync, 'native');
+  const snapshot = captureWorktreeSnapshot(repo, base, path.join(output, 'verification.json'));
+  assert.equal(canonical.mock.calls.filter(({ arguments: [file] }) => file === expectedParent).length, 2);
+  assert.equal(git('ls-tree', '-r', '--name-only', snapshot.tree, '--', 'edits').split('\n').length, 12);
+});
+
+test('historical path discovery rejects invalid UTF-8 without losing a valid leading BOM in a name', t => {
+  const { repo, git, base } = fixture(t);
+  const blob = git('rev-parse', 'HEAD:readme');
+  function revision(name) {
+    const tree = execFileSync('git', ['-C', repo, 'mktree', '-z'], { encoding: 'utf8',
+      input: Buffer.concat([Buffer.from('100644 blob ' + blob + '\t'), name, Buffer.from('\0')]) }).trim();
+    return git('commit-tree', tree, '-p', base, '-m', 'fixture tree');
+  }
+  assert.throws(() => changedPaths(repo, base, revision(Buffer.from([0xff, 0x61]))), /encoding|UTF-8/i);
+  assert.ok(changedPaths(repo, base, revision(Buffer.from('\ufeffcase'))).includes('\ufeffcase'));
 });
 
 test('approved clean previous snapshots sample status once and still reject a stale approval', t => {
@@ -541,13 +567,19 @@ test('records concurrent rounds without losing BOM-prefixed legacy data or top-l
   assert.equal(snapshotRefs(), refsBefore);
   assert.equal(fs.readFileSync(file, 'utf8'), malformed);
   assert.deepEqual(fs.readdirSync(output), ['verification.json']);
+  const invalidUtf8 = Buffer.concat([Buffer.from('{"source":"'), Buffer.from([0xff]), Buffer.from('","rounds":[]}')]);
+  fs.writeFileSync(file, invalidUtf8);
+  run(2, '--record', '--brief', '--base', base);
+  assert.deepEqual(fs.readFileSync(file), invalidUtf8);
+  assert.deepEqual(fs.readdirSync(output), ['verification.json']);
 });
 
 test('brief checks retain the recorded outcome and return full diagnostics when verification must rerun', async t => {
   const { repo, git, base, output, run } = fixture(t);
   const verificationPath = path.join(output, 'verification.json');
-  const check = (code, ...flags) => run(code, '--check', ...flags);
-  const absent = check(2, '--brief');
+  const verify = localVerification(t, repo, output);
+  const check = (code, ...flags) => verify(code, '--check', ...flags);
+  const absent = run(2, '--check', '--brief');
   assert.equal(absent.verdict, 'no-record');
   assert.ok(absent.reasons[0].includes(verificationPath));
   const logged = t.mock.method(console, 'log', () => {});
@@ -569,7 +601,7 @@ test('brief checks retain the recorded outcome and return full diagnostics when 
   const round = run(0, '--record', '--base', base, '--passed', '2', '--failed', '1');
   for (const verdict of ['current', 'still-valid']) {
     if (verdict === 'still-valid') git('commit', '--allow-empty', '-qm', 'later commit');
-    const full = check(0);
+    const full = await check(0);
     assert.equal(full.verdict, verdict);
     assert.deepEqual(full.commits.map(commit => commit.status), ['same', 'same']);
     assert.equal(full.recorded.result.failed, 1);
@@ -577,15 +609,15 @@ test('brief checks retain the recorded outcome and return full diagnostics when 
     assert.deepEqual(briefCheck(full, false, verificationPath, 0), brief);
     assert.deepEqual(briefCheck(full, true, verificationPath, 0), brief);
     assert.deepEqual(briefCheck(full, false, verificationPath, 0, round), brief);
-    if (verdict === 'current') assert.deepEqual(check(0, '--brief'), brief);
+    if (verdict === 'current') assert.deepEqual(run(0, '--check', '--brief'), brief);
   }
   fs.appendFileSync(source, 'edited');
-  const dirty = check(1, '--brief');
+  const dirty = await check(1, '--brief');
   assert.deepEqual(dirty.commits.map(c => [c.source, c.status]), round.commits.map(c => [c.sha, 'same']));
   assert.deepEqual(dirty.dirtyPaths, ['amount']);
   assert.deepEqual(briefCheck(dirty, false, verificationPath, 0), dirty);
   const { commits, ...diagnostics } = dirty;
-  assert.deepEqual(check(1, '--brief-rerun'), {
+  assert.deepEqual(await check(1, '--brief-rerun'), {
     ...diagnostics, verificationPath, roundIndex: 0, sameCommitCount: commits.length, commitExceptions: [],
   });
 
@@ -598,9 +630,9 @@ test('brief checks retain the recorded outcome and return full diagnostics when 
   ];
   const recorded = [entry, exceptions[0], entry, ...exceptions.slice(1)];
   fs.writeFileSync(verificationPath, JSON.stringify({ rounds: [round, { ...round, commits: recorded }] }));
-  const { commits: all, ...details } = check(1);
+  const { commits: all, ...details } = await check(1);
   assert.deepEqual(all.map(c => c.status), ['same', 'patch', 'same', 'subject', 'missing']);
-  const compact = check(1, '--brief', '--brief-rerun');
+  const compact = await check(1, '--brief', '--brief-rerun');
   assert.deepEqual(compact, {
     ...details, verificationPath, roundIndex: 1, sameCommitCount: 2,
     commitExceptions: [1, 3, 4].map(index => ({ index, ...all[index] })),
@@ -609,7 +641,7 @@ test('brief checks retain the recorded outcome and return full diagnostics when 
   const restored = saved.commits.map(({ sha, subject }) => ({ source: sha, target: sha, subject, status: 'same' }));
   for (const { index, ...mapping } of compact.commitExceptions) restored[index] = mapping;
   assert.deepEqual(restored, all);
-  const { commitMatches, roundSha256, ...compactDiagnostics } = check(1, '--compact-rerun', '--brief-rerun', '--brief');
+  const { commitMatches, roundSha256, ...compactDiagnostics } = run(1, '--check', '--compact-rerun', '--brief-rerun', '--brief');
   assert.deepEqual(compactDiagnostics, { ...details, verificationPath, roundIndex: 1 });
   assert.deepEqual(commitMatches, { missing: [4], patch: [[1, all[1].target]], subject: [[3, all[3].target]] });
   const digest = round => createHash('sha256').update(JSON.stringify(round)).digest('hex');
@@ -632,8 +664,9 @@ test('brief checks retain the recorded outcome and return full diagnostics when 
   assert.equal(indexed.roundSha256, digest(exceptionsRound));
 });
 
-test('records scoped scenario IDs and tracks dirty, new and changed features from any repository directory', t => {
+test('records scoped scenario IDs and tracks dirty, new and changed features from any repository directory', async t => {
   const { git, repo, base, output, run, args } = fixture(t);
+  const verify = localVerification(t, repo, output);
   const module = '.bdd/modules/orders';
   const first = module + '/read.feature';
   const second = module + '/write.feature';
@@ -643,9 +676,9 @@ test('records scoped scenario IDs and tracks dirty, new and changed features fro
   fs.writeFileSync(path.join(repo, second), 'Feature: write\n@OR-05 @#1 @API\nScenario: saved\n@OR-06 @#1 @API\nScenario: rejected\n');
   git('add', '.');
   git('commit', '-qm', 'features');
-  const record = () => run(0, '--record', '--base', base, '--changed-scenarios', first,
-    '--regression-scenarios', second + '::OR-05', '--passed', '3');
-  const initial = record();
+  const record = ['--record', '--base', base, '--changed-scenarios', first,
+    '--regression-scenarios', second + '::OR-05', '--passed', '3'];
+  const initial = run(0, ...record);
   const [firstBlob, secondBlob] = git('rev-parse', 'HEAD:' + first, 'HEAD:' + second).split(/\r?\n/);
   assert.deepEqual(initial.scenarios, [
     { path: first, role: 'changed', ids: ['OR-01', 'OR-02'], blob: firstBlob },
@@ -653,20 +686,21 @@ test('records scoped scenario IDs and tracks dirty, new and changed features fro
   ]);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(output, 'verification.json'))).rounds[0].scenarios, initial.scenarios);
   git('commit', '--allow-empty', '-qm', 'unrelated change');
-  assert.equal(run(0, '--check').verdict, 'still-valid');
+  assert.equal((await verify(0, '--check')).verdict, 'still-valid');
   fs.appendFileSync(path.join(repo, first), 'Then check new value\n');
   const nested = spawnSync(process.execPath, args('--check'), { cwd: path.join(repo, module), encoding: 'utf8' });
   assert.equal(nested.status, 1, nested.stderr);
   assert.deepEqual(JSON.parse(nested.stdout).dirtyPaths, [first]);
-  const dirty = record();
+  const dirty = await verify(0, ...record, '--regression-scenarios', first + '::OR-02');
   assert.deepEqual(dirty.dirtyPaths, [first]);
+  assert.equal(dirty.scenarios.filter(row => row.path === first).length, 2);
   assert.equal(dirty.scenarios[0].blob, initial.scenarios[0].blob);
   git('commit', '-qam', 'change selected scenario');
-  const changed = run(1, '--check');
+  const changed = await verify(1, '--check');
   assert.equal(changed.verdict, 'rerun');
   assert.deepEqual(changed.changedScenarios, [first]);
   fs.writeFileSync(path.join(repo, third), 'Feature: new\n@OR-09 @#2 @API\nScenario: nine\n');
-  const fresh = run(0, '--record', '--base', base, '--changed-scenarios', third);
+  const fresh = await verify(0, '--record', '--base', base, '--changed-scenarios', third);
   assert.deepEqual(fresh.scenarios[0], { path: third, role: 'changed', ids: ['OR-09'], blob: null });
   run(2, '--record', '--base', base, '--changed-scenarios', module + '/missing.feature');
 });
@@ -933,6 +967,7 @@ test('verification records named engineering checks without feature files and ke
 
 test('engineering assignment binds selected source paths to this checkout even with an empty commit range', async t => {
   const { output, repo, git, run, args, base } = fixture(t);
+  const verify = localVerification(t, repo, output);
   const assignment = contractExample('assignment');
   const check = (id, file) => ({ id, path: file, action: 'Inspect source', expected: 'Matches config', evidence: 'Log' });
   git('mv', 'readme', 'config.yml');
@@ -967,13 +1002,13 @@ test('engineering assignment binds selected source paths to this checkout even w
   fs.writeFileSync(path.join(repo, 'other.yml'), 'unselected');
   git('add', 'other.yml');
   git('commit', '-qm', 'change unselected');
-  assert.equal(run(0, '--check').verdict, 'still-valid');
+  assert.equal((await verify(0, '--check')).verdict, 'still-valid');
   fs.writeFileSync(path.join(repo, 'readme'), 'reinstated');
   fs.appendFileSync(path.join(repo, 'config.yml'), 'updated');
-  assert.deepEqual(run(1, '--check').dirtyPaths.sort(), ['config.yml', 'readme']);
+  assert.deepEqual((await verify(1, '--check')).dirtyPaths.sort(), ['config.yml', 'readme']);
   git('add', '.');
   git('commit', '-qm', 'change selected');
-  assert.deepEqual(run(1, '--check').changedFiles.sort(), ['config.yml', 'readme']);
+  assert.deepEqual((await verify(1, '--check')).changedFiles.sort(), ['config.yml', 'readme']);
   git('switch', '--detach', head);
   fs.appendFileSync(path.join(repo, 'config.yml'), 'tested local change');
   const nested = path.join(repo, 'nested-workdir');
@@ -982,11 +1017,11 @@ test('engineering assignment binds selected source paths to this checkout even w
   save();
   assert.deepEqual(tracedRecord('nested', 1).dirtyPaths, ['config.yml']);
   git('restore', '--', 'config.yml');
-  assert.equal(run(1, '--check').verdict, 'rerun');
+  assert.equal((await verify(1, '--check')).verdict, 'rerun');
   const recordFile = path.join(output, 'verification.json');
   for (const patch of [{ engineeringSources: [round.engineeringSources[0]] }, { files: {} }, { fileModes: {} }]) {
     fs.writeFileSync(recordFile, JSON.stringify({ rounds: [{ ...round, ...patch }] }));
-    assert.match(run(1, '--check').reasons.join(' '), /工程檢查/);
+    assert.match((await verify(1, '--check')).reasons.join(' '), /工程檢查/);
   }
   const saved = fs.readFileSync(recordFile);
   const reject = (...extra) => {
@@ -1037,7 +1072,8 @@ test('verification-round expands a bound compact rerun receipt and rejects confl
   assert.deepEqual(printed, mapping.slice(1).map((row, i) => ({ index: i + 1, ...row })));
   assert.throws(() => readVerificationRound(['--exceptions-only']), /須搭配/);
   const run = () => readVerificationRound(['--expand-rerun', receiptFile]);
-  for (const changes of [{ missing: [1] }, { missing: [9] }, { patch: [[2]] }, { subject: null }]) {
+  for (const changes of [{ missing: [1] }, { missing: [9] }, { patch: [[2]] }, { subject: null },
+    { patch: [[2, 'wrong-target']] }, { subject: [[1, 'a'.repeat(41)]] }]) {
     save({ ...receipt, commitMatches: { ...receipt.commitMatches, ...changes } });
     await assert.rejects(run, /回執/);
     await assert.rejects(exceptions, /回執/);

@@ -108,6 +108,29 @@ test('parallel summary checks masking hashes and verification rounds, deduplicat
   }
   const resultPath = path.join(coord, 'result.json');
   const roundFile = path.join(group, 'verification.json');
+  const original = fs.readFileSync(roundFile);
+  fs.writeFileSync(roundFile, Buffer.concat([Buffer.from('{"ignored":"'), Buffer.from([0xff]),
+    Buffer.from('","rounds":' + JSON.stringify([round]) + '}')]));
+  const malformed = summarize([assignment], path.join(temp, 'malformed-record'));
+  assert.equal(malformed.counts.passed, 0);
+  assert.ok(malformed.issues.some(issue => issue.includes('Invalid JSON in ' + roundFile)));
+  fs.writeFileSync(roundFile, original);
+  const pending = { feature: scenario.feature, id: scenario.id, reason: 'Retry' };
+  for (const [change, reason] of [
+    [{ rerunScenarios: [pending] }, /Pending rerun/],
+    [{ resourceStates: [...r.resourceStates, { id: 'other-group', released: true }] }, /Unexpected resource state/],
+  ]) {
+    json(resultPath, { ...r, ...change });
+    const reads = t.mock.method(fs, 'openSync');
+    let rejected;
+    try {
+      rejected = summarize([assignment], path.join(temp, 'invalid-state'));
+      assert.equal(reads.mock.calls.some(call => call.arguments[0] === ledger || call.arguments[0] === path.join(group, image)), false);
+    } finally { reads.mock.restore(); }
+    assert.match(rejected.issues.join('\n'), reason);
+    assert.equal(rejected.counts.passed, 0);
+  }
+  json(resultPath, r);
   const unused = Array.from({ length: 256 }, (_, i) => 'UNREQUESTED-' + i);
   const [recorded] = round.scenarios;
   json(roundFile, { rounds: [{ ...round, scenarios: [
@@ -527,6 +550,23 @@ test('approved assignments account for the entire plan even when the caller omit
   assert.equal(complete.eligibleForReview, true);
   assert.equal(complete.counts.passed, 2);
   assert.equal(complete.approvedPlan.sha256, createHash('sha256').update(fs.readFileSync(planFile)).digest('hex'));
+  const read = fs.readFileSync;
+  const switchPlan = t.mock.method(fs, 'readFileSync', function (file, ...args) {
+    const bytes = read.call(this, file, ...args);
+    if (file === path.join(temp, 'B', 'REPORT.md')) fs.appendFileSync(planFile, '\n');
+    return bytes;
+  });
+  try {
+    const destination = path.join(temp, 'changed-plan');
+    const out = runParallelCommand(t, parallelSummary, ['--plan', planFile, '--output-dir', destination,
+      ...files.flatMap(file => ['--assignment', file])]);
+    assert.equal(out.status, 2);
+    assert.match(out.stderr, /changed before publication/);
+    assert.equal(fs.existsSync(destination), false);
+  } finally {
+    switchPlan.mock.restore();
+    write(planFile, plan);
+  }
   for (const [mode, options] of [['implicit', []], ['explicit', ['--plan', planFile]]]) {
     const incomplete = summary(mode, 1, [files[0]], ...options);
     assert.equal(incomplete.eligibleForReview, false);
@@ -802,6 +842,80 @@ test('Markdown evidence fragments must identify a report heading or explicit anc
   for (const fragment of ['missing', 'sample', 'example', 'hidden', 'ss-13-2']) {
     assert.throws(() => check('REPORT.md#' + fragment, true), /REPORT\.md#/);
   }
+});
+
+test('passing evidence has bytes and Markdown anchors require valid UTF-8', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-evidence-bytes-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(root, 'empty.log'), '');
+  fs.writeFileSync(path.join(root, 'REPORT.md'), Buffer.concat([Buffer.from('# Hit\nObservation '), Buffer.from([0xff])]));
+  const check = evidenceChecker(root);
+  assert.throws(() => check('empty.log', true), /Empty passing evidence/);
+  check('empty.log', false);
+  assert.throws(() => check('REPORT.md#hit', true), /Invalid UTF-8 Markdown/);
+});
+
+test('HTML report evidence reads actual element attributes and leaves code samples out', async () => {
+  const { markdownAnchors, reportEvidence } = await import('../scripts/lib/report-anchors.mjs');
+  const report = [
+    '## HTML',
+    '<img href="wrong.txt" alt="2 > 1" SRC="evidence/screen.png" src="duplicate.png">',
+    '<a src="wrong.txt" href="evidence/log.csv" title="[unused](sample.json)">log</a>',
+    '<span data.note="example id=phantom [unused](sample.txt)" id="observed">value</span>',
+    '<img-preview src="fiction.png">', '\\<img src="escaped.png">',
+    'See `a ``` [unused](example.txt) z` and [actual](extra.log).',
+    '![file](<picture>)', '[download]: <report.txt>', '[download]',
+    '## Unfilled', '<span title="a > b"></span>',
+  ].join('\n');
+  assert.deepEqual([...markdownAnchors(report)], ['html', 'observed', 'unfilled']);
+  const { populated, attachments } = reportEvidence(report);
+  assert.deepEqual([...attachments], ['evidence/screen.png', 'evidence/log.csv', 'extra.log', 'picture', 'report.txt']);
+  assert.deepEqual([...populated], ['html', 'observed']);
+  const adjacent = ['![caption]<i></i>(evidence/missing.png)', '!<span></span>[link](data:image/png;base64,AAA)',
+    '![<b>label</b>](evidence/actual.png)'].join('\n');
+  assert.deepEqual([...reportEvidence(adjacent).attachments], ['evidence/actual.png']);
+});
+
+test('comment examples and indented code preserve following report evidence', async () => {
+  const { markdownAnchors, reportEvidence } = await import('../scripts/lib/report-anchors.mjs');
+  const report = [
+    'Explain `<!--` and \\<!-- literally. <!-- real comment',
+    '## Hidden', '--> visible again', '## First', 'Observed.',
+    '    <!-- code example', '    [sample](evidence/fake.csv)',
+    '## Second', 'Observed [receipt](evidence/actual.csv).',
+  ].join('\n');
+  assert.deepEqual([...markdownAnchors(report)], ['first', 'second']);
+  const { populated, attachments } = reportEvidence(report);
+  assert.deepEqual([...populated], ['first', 'second']);
+  assert.deepEqual([...attachments], ['evidence/actual.csv']);
+  const inline = 'Example `<!--`\n## Observed\nProof.';
+  const escaped = 'Example \\<!--\n## Observed\nProof.';
+  for (const example of [inline, escaped]) assert.deepEqual([...markdownAnchors(example)], ['observed']);
+});
+
+test('report attachments preserve balanced destinations and decoded attribute names', async () => {
+  const { markdownAnchors, reportEvidence } = await import('../scripts/lib/report-anchors.mjs');
+  const report = [
+    '<a id="observation&amp;receipt"></a>', '## Result', 'Observed.',
+    '[nested](evidence/trace(a(b)).csv "Title") [adjacent](next.txt)',
+    '[escaped](evidence/list\\(1\\).tsv) [malformed](bad((a).csv)',
+    '<img src="evidence/size&#x2d;a&amp;b.png">', '[ref]: evidence/a&#38;b.txt', '[ref]',
+    '\\![ordinary link](opaque) ![actual image](extensionless)',
+  ].join('\n');
+  assert.ok(markdownAnchors(report).has('observation&receipt'));
+  assert.deepEqual([...reportEvidence(report).attachments], [
+    'evidence/trace(a(b)).csv', 'next.txt', 'evidence/list(1).tsv', 'evidence/size-a&b.png', 'extensionless', 'evidence/a&b.txt',
+  ]);
+});
+
+test('literal backtick examples and thematic breaks leave later evidence sections visible', async () => {
+  const { markdownAnchors, reportEvidence } = await import('../scripts/lib/report-anchors.mjs');
+  const report = ['---', '===', '', '***', '---', '',
+    '```snippet `sample`', '## Observed', '[log](run.log)', '```md', '# Sample', '[fake](fake.log)', '```'].join('\n');
+  assert.deepEqual([...markdownAnchors(report)], ['observed']);
+  const { populated, attachments } = reportEvidence(report);
+  assert.deepEqual([...populated], ['observed']);
+  assert.deepEqual([...attachments], ['run.log']);
 });
 
 test('report-only evidence requires section contents and collects referenced local attachments', async t => {

@@ -12,19 +12,25 @@ export function findBddOutputConfig(dir, mainCheckout, present = fs.existsSync) 
   }
   if (!mainCheckout) return null;
   const fallback = path.resolve(mainCheckout, '.bdd', 'config.json');
-  return present(fallback) ? fallback : null;
+  return path.relative(local, fallback) && present(fallback) ? fallback : null;
 }
 
 export function loadBddOutputConfig(dir, mainCheckout) {
-  let text;
+  let bytes;
   const file = findBddOutputConfig(dir, mainCheckout, candidate => {
-    try { text = fs.readFileSync(candidate, 'utf8'); return true; }
+    try { bytes = fs.readFileSync(candidate); return true; }
     catch (error) {
-      if (error.code !== 'ENOENT' && fs.existsSync(candidate)) throw error;
+      if (error.code !== 'ENOENT') throw error;
       return false;
     }
   });
-  const config = file ? JSON.parse(text.replace(/^\uFEFF/, '')) : {};
+  if (!file) return { file: null, config: {} };
+  let config;
+  try { config = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }
+  catch { throw new SyntaxError('Invalid UTF-8 or JSON in ' + file); }
+  if (!config || typeof config !== 'object' || Array.isArray(config)) {
+    throw new TypeError('Expected a configuration object in ' + file);
+  }
   return { file, config };
 }
 

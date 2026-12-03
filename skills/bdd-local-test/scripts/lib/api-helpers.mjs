@@ -1,11 +1,24 @@
 import { assertSlotIp, assertPort } from './routing.mjs';
 
+const windowsDevice = /^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(?:\.|$)/i;
+
 function assertRoleName(role) {
   if (typeof role !== 'string' || !role || /[^A-Za-z0-9_-]/.test(role) || role.length > 64 ||
-      /^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])$/i.test(role)) {
+      windowsDevice.test(role)) {
     throw new Error('Invalid role name');
   }
   return role;
+}
+
+function assertEvidenceName(name) {
+  if (typeof name !== 'string' || !/^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(name) ||
+      name.endsWith('.') || windowsDevice.test(name)) {
+    throw new Error('Evidence filename must be a single safe basename');
+  }
+}
+
+function isValidToken(value) {
+  return typeof value === 'string' && /^[\x21-\x7E]+$/.test(value);
 }
 
 function resolveApiUrl(address, ip, ports, effective = new Map()) {
@@ -36,7 +49,7 @@ function extractToken(body, tokenPath) {
   }
   const result = tokenPath.reduce((value, key) =>
     value != null && Object.hasOwn(value, key) ? value[key] : undefined, body);
-  return typeof result === 'string' && /^[\x21-\x7E]+$/.test(result) ? result : null;
+  return isValidToken(result) ? result : null;
 }
 
 const secretKey = /(?:token|password|passwd|secret|api[_ -]?key|otp(?:[_ -]?code)?|authorization|cookie)$|^pwd$/i;
@@ -72,4 +85,4 @@ function assertNoCredentials(value) {
   return text;
 }
 
-export { assertRoleName, resolveApiUrl, extractToken, assertNoCredentials };
+export { assertRoleName, assertEvidenceName, resolveApiUrl, extractToken, isValidToken, assertNoCredentials };

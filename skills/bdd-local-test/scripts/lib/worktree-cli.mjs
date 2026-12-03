@@ -75,13 +75,26 @@ export async function openWorktreeCli(manifest, { cliPath = manifest?.cliPath } 
       args.filter(arg => arg.startsWith('--host-resolver-rules')).join('') !== resolver) {
     throw new Error('Playwright CLI config does not match the allocated localhost resolver');
   }
+  if (storageState) {
+    const state = fs.statSync(path.resolve(preflight.root, storageState), { throwIfNoEntry: false });
+    if (!state?.isFile() || !state.size) throw new Error('Missing or empty Playwright CLI storage state');
+  }
   const run = cliRunner(isolationId, preflight.root, cliPath);
   let closed = false;
-  async function close() {
-    if (!closed) {
-      await run('close');
+  let closing;
+  function close() {
+    return closing ??= run('close').then(result => {
       closed = true;
-    }
+      return result;
+    }).catch(error => {
+      closing = undefined;
+      throw error;
+    });
+  }
+  async function sessionRun(...args) {
+    if (args.length === 1 && args[0] === 'close') return close();
+    if (closing) throw new Error('Playwright CLI session has closed or is closing');
+    return run(...args);
   }
 
   // CLI open replaces an existing named browser. Serialize startup for this manifest.
@@ -100,12 +113,14 @@ export async function openWorktreeCli(manifest, { cliPath = manifest?.cliPath } 
         const matched = await probe.matched;
         if (!matched) throw new Error('Playwright CLI did not reach the allocated localhost IP');
         if (storageState) await run('state-load', storageState);
-        return { run, close, closed: () => closed, probe: { ready: probe.ready, matched } };
+        return { run: sessionRun, close: async () => { await close(); }, closed: () => closed, probe: { ready: probe.ready, matched } };
       } finally {
         probe.close();
       }
     } catch (error) {
-      await close();
+      try { await close(); }
+      catch (cleanupError) { throw new AggregateError([error, cleanupError],
+        error.message + '; Playwright CLI cleanup also failed: ' + cleanupError.message); }
       throw error;
     }
   } finally {

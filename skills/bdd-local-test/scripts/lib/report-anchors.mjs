@@ -1,9 +1,50 @@
 import path from 'node:path';
 
+const htmlTag = /<(\/?)([A-Za-z][\w:-]*)(?=\s|\/?>)(?:[^>"']|"[^"]*"|'[^']*')*>/g;
+const thematicBreak = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|(?:-[ \t]*){3,})$/;
+const namedEntities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+
+function decodeEntities(value) {
+  if (!value.includes('&')) return value;
+  return value.replace(/&(amp|lt|gt|quot|apos|#\d+|#[xX][\da-fA-F]+);/g, (_, entity) => {
+    if (entity[0] !== '#') return namedEntities[entity];
+    const code = entity[1].toLowerCase() === 'x' ? Number.parseInt(entity.slice(2), 16) : Number(entity.slice(1));
+    return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : '\ufffd';
+  });
+}
+
+function escapedAt(text, index) {
+  let start = index;
+  while (start && text[start - 1] === '\\') start--;
+  return (index - start) % 2 === 1;
+}
+
+// Only a run of exactly the same length can close a code span. Unpaired runs remain literal.
+function withoutCodeSpans(line, preserveOffsets = false) {
+  if (!line.includes('`')) return line;
+  const runs = [...line.matchAll(/`+/g)];
+  const nextByLength = new Map(), next = [];
+  for (let i = runs.length - 1; i >= 0; i--) {
+    const length = runs[i][0].length;
+    next[i] = nextByLength.get(length);
+    nextByLength.set(length, i);
+  }
+  let start = 0, result = '';
+  for (let i = 0; i < runs.length; i++) {
+    if (next[i] === undefined || escapedAt(line, runs[i].index)) continue;
+    const open = runs[i].index;
+    result += line.slice(start, open);
+    i = next[i];
+    start = runs[i].index + runs[i][0].length;
+    result += preserveOffsets ? ' '.repeat(start - open) : ' ';
+  }
+  return start ? result + line.slice(start) : line;
+}
+
 // Report evidence uses Markdown heading fragments or explicit HTML anchors.
 function headingSlug(title) {
   const visible = /[[<&*_]/.test(title) ? title.replace(/!?\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)/g, '$1')
-    .replace(/<\/?[A-Za-z][^>]*>/g, '').replace(/&(?:amp|lt|gt|quot|apos);/g, '')
+    .replace(htmlTag, '').replace(/&(?:amp|lt|gt|quot|apos);/g, '')
     .replace(/(\*\*|__)(.+?)\1/g, '$2').replace(/(?<![\p{L}\p{N}])_([^_]+)_(?![\p{L}\p{N}])/gu, '$1') : title;
   return visible.trim().toLowerCase().replace(/[^\p{L}\p{M}\p{N}\p{Pc} -]/gu, '').replaceAll(' ', '-');
 }
@@ -39,7 +80,7 @@ function scanReport(markdown, visitRow) {
     if (!visitRow && fence && !line.includes(fence[0])) continue;
     // Plain prose can still become a Setext heading or contain a Markdown link.
     if (!fence && !inComment && line && !/^[ \t>#=~`-]/.test(line) && !line.includes('<')) {
-      if (visitRow) queueRow({ line, markup: line.includes('`') ? line.replace(/(`+)(.*?)\1/g, '') : line });
+      if (visitRow) queueRow({ line, markup: withoutCodeSpans(line) });
       previous = line;
       continue;
     }
@@ -50,40 +91,72 @@ function scanReport(markdown, visitRow) {
       else if (visitRow && line.trim()) queueRow({ code: true, line });
       continue;
     }
-    if (!inComment && marker) { fence = marker[1]; previous = ''; continue; }
+    if (!inComment && marker && (marker[1][0] === '~' || !marker[2].includes('`'))) {
+      fence = marker[1]; previous = ''; continue;
+    }
     if (inComment) {
       const end = line.indexOf('-->');
       if (end === -1) continue;
       line = line.slice(end + 3);
       inComment = false;
     }
-    line = line.replace(/<!--[\s\S]*?-->/g, '');
-    const start = line.indexOf('<!--');
-    if (start !== -1) { inComment = true; line = line.slice(0, start); }
     if (/^(?: {4}|\t)/.test(line)) {
       if (visitRow && line.trim()) queueRow({ code: true, line });
       previous = '';
       continue;
     }
-
-    const html = line.includes('`') ? line.replace(/(`+)(.*?)\1/g, '') : line;
-    const row = visitRow && { line, markup: html, ids: [] };
-    const tags = html.includes('<') ? html.matchAll(/<([A-Za-z][\w:-]*)\b(?:[^>"']|"[^"]*"|'[^']*')*>/g) : null;
-    if (tags) for (const tag of tags) {
-      for (const attr of tag[0].matchAll(/\s+([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)) {
-        const key = attr[1].toLowerCase();
-        if (key === 'id' || (key === 'name' && tag[1].toLowerCase() === 'a')) {
-          const id = attr[2] ?? attr[3] ?? attr[4];
-          anchors?.add(id);
-          row?.ids.push(id);
+    if (line.includes('<!--')) {
+      const markup = withoutCodeSpans(line, true);
+      let visible = '', from = 0;
+      for (let start = markup.indexOf('<!--'); start !== -1; start = markup.indexOf('<!--', from)) {
+        if (escapedAt(line, start)) {
+          visible += line.slice(from, start + 4);
+          from = start + 4;
+          continue;
         }
+        visible += line.slice(from, start);
+        const end = line.indexOf('-->', start + 4);
+        inComment = end === -1;
+        from = inComment ? line.length : end + 3;
       }
+      line = visible + line.slice(from);
+    }
+
+    const html = withoutCodeSpans(line);
+    const row = visitRow && { line, markup: html, ids: [] };
+    if (html.includes('<')) {
+      const markup = html.replace(htmlTag, (tag, closing, element, offset) => {
+        if (escapedAt(html, offset)) return tag;
+        // An angle-delimited Markdown destination can also look like a tag.
+        let before = offset;
+        while (before && (html[before - 1] === ' ' || html[before - 1] === '\t')) before--;
+        if (html[before - 2] === ']' && (html[before - 1] === '(' || html[before - 1] === ':')) return tag;
+        // Keep neighboring Markdown tokens separate when hiding a tag's attributes.
+        if (closing) return ' ';
+        element = element.toLowerCase();
+        const seen = new Set();
+        for (const attr of tag.matchAll(/\s+([^\s"'<>/=]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)) {
+          const key = attr[1].toLowerCase(), value = attr[2] ?? attr[3] ?? attr[4];
+          if (seen.has(key)) continue;
+          seen.add(key);
+          if (key === 'id' || (key === 'name' && element === 'a')) {
+            const id = decodeEntities(value);
+            anchors?.add(id);
+            row?.ids.push(id);
+          }
+          if (row && ((element === 'img' && key === 'src') || (element === 'a' && key === 'href'))) {
+            (row.links ??= []).push({ value, image: element === 'img' });
+          }
+        }
+        return ' ';
+      });
+      if (row) row.markup = markup;
     }
     const atx = /^ {0,3}(#{1,6})(?:[ \t]+(.*?)|$)[ \t]*$/.exec(line);
     let title;
     if (atx) title = (atx[2] ?? '').replace(/(?:^|\s)#+\s*$/, '');
     else if (previous && /^ {0,3}(?:=+|-+)[ \t]*$/.test(line) &&
-        !/^\s*(?:[-+*]\s|\d+[.)]\s|\||<)/.test(previous)) title = previous.trim() || undefined;
+        !thematicBreak.test(previous) && !/^\s*(?:[-+*]\s|\d+[.)]\s|\||<)/.test(previous)) title = previous.trim() || undefined;
     if (title === undefined) {
       if (visitRow) queueRow(row);
       previous = line;
@@ -116,9 +189,42 @@ function attachmentCollector() {
   const attachments = new Set();
   const definitions = new Map(), references = new Map();
   const labelKey = label => label.trim().replace(/\s+/g, ' ').toLowerCase();
-  const destination = /\(\s*(?:<([^>]+)>|((?:\\[()]|[^\s()]|\([^()]*\))+))(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\)/y;
+  const opening = /\(\s*/y;
+  const closing = /(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\)/y;
+  const delimiter = /[()\\\s]/g;
   const reference = /\[((?:\\.|[^\]\\])*)\]/y;
+  function inlineDestination(markup, offset) {
+    opening.lastIndex = offset;
+    if (!opening.test(markup)) return null;
+    const start = opening.lastIndex;
+    let end = start, value;
+    if (markup[start] === '<') {
+      end = markup.indexOf('>', start + 1);
+      if (end === -1) return null;
+      value = markup.slice(start + 1, end);
+      end++;
+    } else {
+      let depth = 0;
+      delimiter.lastIndex = start;
+      let token;
+      while ((token = delimiter.exec(markup))) {
+        end = token.index;
+        if (token[0] === '\\') {
+          if (/[()\\]/.test(markup[end + 1] ?? '')) delimiter.lastIndex++;
+        } else if (token[0] === '(') depth++;
+        else if (token[0] === ')') {
+          if (!depth) break;
+          depth--;
+        } else break;
+      }
+      if (!token || depth) return null;
+      value = markup.slice(start, end);
+    }
+    closing.lastIndex = end;
+    return closing.test(markup) ? { value: value.replace(/\\([()])/g, '$1'), end: closing.lastIndex } : null;
+  }
   function add(destination, image) {
+    destination = decodeEntities(destination);
     if (image && /^data:image\//i.test(destination)) {
       throw new Error('報告內嵌圖片須另存為 evidence/ 附件，供封存核對遮罩');
     }
@@ -145,12 +251,12 @@ function attachmentCollector() {
       if (markup[i] === '[') { openings.push(i); continue; }
       if (markup[i] !== ']' || !openings.length) continue;
       const start = openings.pop();
-      const image = markup[start - 1] === '!';
-      destination.lastIndex = reference.lastIndex = i + 1;
-      const direct = destination.exec(markup);
+      const image = markup[start - 1] === '!' && !escapedAt(markup, start - 1);
+      reference.lastIndex = i + 1;
+      const direct = markup[i + 1] === '(' && inlineDestination(markup, i + 1);
       if (direct) {
-        add((direct[1] ?? direct[2]).replace(/\\([()])/g, '$1'), image);
-        i = destination.lastIndex - 1;
+        add(direct.value, image);
+        i = direct.end - 1;
       } else {
         const ref = reference.exec(markup);
         const key = labelKey(ref?.[1] || markup.slice(start + 1, i));
@@ -159,7 +265,7 @@ function attachmentCollector() {
       }
     }
   }
-  function scan(markup) {
+  function scan(markup, links) {
     if (markup.includes('[')) {
       const def = /^ {0,3}\[([^\]]+)\]:\s*(?:<([^>]+)>|(\S+))/.exec(markup);
       if (def) {
@@ -169,11 +275,7 @@ function attachmentCollector() {
       }
       markdownLinks(markup);
     }
-    if (!markup.includes('<')) return true;
-    for (const m of markup.matchAll(/<(a|img)\b[^>]*?\s(href|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)) {
-      const image = m[1].toLowerCase() === 'img';
-      if (m[2].toLowerCase() === (image ? 'src' : 'href')) add(m[3] ?? m[4] ?? m[5], image);
-    }
+    if (links) for (const { value, image } of links) add(value, image);
     return true;
   }
   function finish() {
@@ -187,7 +289,7 @@ export function reportEvidence(markdown) {
   const populated = new Set(), sections = [], attachments = attachmentCollector();
   let pending = [];
   scanReport(markdown, row => {
-    if (!row.code && !attachments.scan(row.markup)) return;
+    if (!row.code && !attachments.scan(row.markup, row.links)) return;
     if (row.ids?.length) pending.push(...row.ids);
     if (row.heading) {
       const { level, slug } = row.heading;
@@ -198,7 +300,7 @@ export function reportEvidence(markdown) {
     }
     // Populated ancestor headings need no further body lines, but attachments still do.
     if (!sections.length && !pending.length) return;
-    const visible = row.code ? row.line : row.line.replace(/<\/?[A-Za-z][^>]*>|<填寫[^>]*>/g, '').trim();
+    const visible = row.code ? row.line : row.line.replace(htmlTag, '').replace(/<填寫[^>]*>/g, '').trim();
     if (!visible || (!row.code && /^[\s|:_*#=>~-]+$/.test(visible))) return;
     for (const { ids } of sections) for (const id of ids) populated.add(id);
     sections.length = 0;

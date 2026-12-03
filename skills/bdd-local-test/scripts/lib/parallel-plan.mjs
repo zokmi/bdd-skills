@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
-import { readContract } from './parallel-contracts.mjs';
+import { checkResourceIds, parseContractJson, readContract } from './parallel-contracts.mjs';
 import { approvedPlan, assignment } from './parallel-validators.mjs';
 import { captureApprovedRevision } from './approved-revision.mjs';
 import { validateBatchScope } from './approved-batch.mjs';
@@ -11,7 +11,7 @@ import { checkScenarioIds, readDeclaredScenarioIds } from './module-index.mjs';
 import { sha256File } from './mask-ledger.mjs';
 import { pathKey } from './summary-evidence.mjs';
 import { git } from './verification-git.mjs';
-import { resolveNewOutput, writeNewFile } from './write-new-file.mjs';
+import { preflightNewOutput, reviewedIgnoreChecks, resolveNewOutput, writeNewFile } from './write-new-file.mjs';
 
 export const approvedScenarioKey = s => JSON.stringify([pathKey(s.feature), s.id.toLowerCase()]);
 const label = s => s.feature + '|' + s.id;
@@ -44,11 +44,6 @@ export function matchesApprovedTarget(revision, target) {
   // Historical v1 plans only bound the scenario list and its assertions.
   return !revision || (target.head === revision.head && Array.isArray(target.dirtyPaths) &&
     Boolean(target.dirtyPaths.length) === (revision.dirtySha256 !== null));
-}
-
-function parseJson(bytes, file) {
-  try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }
-  catch { throw new Error('Invalid JSON in ' + file); }
 }
 
 function validate(validateSchema, value, description) {
@@ -125,7 +120,7 @@ function validateScope(groups, commonDir) {
 
 export function loadApprovedPlan(file) {
   const bytes = fs.readFileSync(file);
-  const plan = parseJson(bytes, file);
+  const plan = parseContractJson(bytes, file);
   validate(approvedPlan, plan, 'approved plan schema');
   const commonDir = checkoutFamilies();
   validateScope(plan.groups, commonDir);
@@ -252,7 +247,7 @@ function liveRevisionIssues(groups, assignments = [], checkFeatures = true, issu
 }
 
 function readTemplate(plan, groups, file) {
-  const template = parseJson(fs.readFileSync(file), file);
+  const template = parseContractJson(fs.readFileSync(file), file);
   if (!template || typeof template !== 'object' || Array.isArray(template)) throw new Error('Expected an assignment template object');
   if (['scenarios', 'approvedPlan', 'engineeringChecks'].some(key => Object.hasOwn(template, key))) {
     throw new Error('Omit scenarios, engineeringChecks and approvedPlan from the assignment template');
@@ -262,7 +257,37 @@ function readTemplate(plan, groups, file) {
   const result = { ...template, scenarios: group.scenarios,
     ...(group.engineeringChecks && { engineeringChecks: group.engineeringChecks }), approvedPlan: plan.reference };
   validate(assignment, result, 'assignment schema');
+  checkResourceIds(result.resources);
   return result;
+}
+
+// A single template can depend on an approved group dispatched later. Check the
+// available edges now; the complete preflight can see cycles across templates.
+function checkDependencies(groups, records, issues) {
+  if (!records.some(record => record.dependsOn.length)) return;
+  const remaining = new Map(records.map(record => [record.groupId, 0]));
+  const dependents = new Map();
+  for (const { groupId, dependsOn } of records) {
+    for (const source of new Set(dependsOn)) {
+      if (!groups.has(source)) issues.push('Unknown dependency: ' + groupId + ' depends on ' + source);
+      else if (remaining.has(source)) {
+        remaining.set(groupId, remaining.get(groupId) + 1);
+        if (!dependents.has(source)) dependents.set(source, []);
+        dependents.get(source).push(groupId);
+      }
+    }
+  }
+  const ready = [];
+  for (const [id, count] of remaining) if (count === 0) ready.push(id);
+  for (const id of ready) {
+    remaining.delete(id);
+    for (const child of dependents.get(id) ?? []) {
+      const count = remaining.get(child) - 1;
+      remaining.set(child, count);
+      if (!count) ready.push(child);
+    }
+  }
+  if (remaining.size) issues.push('Assignment groups blocked by a dependency cycle: ' + [...remaining.keys()].join(', '));
 }
 
 function generateAssignments(plan, files, complete) {
@@ -277,11 +302,12 @@ function generateAssignments(plan, files, complete) {
     issues = liveRevisionIssues(plan.scope === 'batch' ? plan.groups : [group], records);
     compareGroup(plan, group, records[0], issues);
   }
+  checkDependencies(groups, records, issues);
   if (issues.length) throw new Error(issues.join('\n'));
   return records;
 }
 
-function checkPlanBeforePublication(plan) {
+export function checkPlanBeforePublication(plan) {
   for (const source of [plan.reference, ...(plan.selections ?? [])]) {
     if (sha256File(source.path).toLowerCase() !== source.sha256) {
       throw new Error('Approved plan or batch selection changed before publication: ' + source.path);
@@ -289,8 +315,9 @@ function checkPlanBeforePublication(plan) {
   }
 }
 
+
 function publishAssignments(plan, manifest, outputDir, relativeAssignments) {
-  const templates = parseJson(fs.readFileSync(manifest), manifest);
+  const templates = parseContractJson(fs.readFileSync(manifest), manifest);
   if (!Array.isArray(templates) || !templates.length || templates.some(file => typeof file !== 'string' || !file.trim())) {
     throw new Error('Expected a nonempty JSON array of template file paths');
   }
@@ -316,6 +343,10 @@ function publishAssignments(plan, manifest, outputDir, relativeAssignments) {
       }
       return path.join(path.basename(resolved), 'coordination', 'attempt-' + attempt, 'assignment.json');
     });
+    const repos = new Set(plan.groups.map(group => approvedRepoKey(group.repo)));
+    for (const { repo, ignored } of reviewedIgnoreChecks(repos, root, paths.map(file => path.join('groups', file)))) {
+      if (ignored.includes(false)) throw new Error('--output-dir would publish assignments visible in the reviewed checkout: ' + repo);
+    }
     staged = fs.mkdtempSync(path.join(destination, '.bdd-staging-'));
     for (const [index, file] of paths.entries()) {
       // Exclusive mkdir also detects group directory aliases on the actual filesystem.
@@ -377,6 +408,7 @@ function report(plan, output) {
   }
   const markdown = rows.join('\n');
   if (!output) {
+    checkPlanBeforePublication(plan);
     console.log(markdown);
     return;
   }
@@ -418,13 +450,23 @@ export function parallelPlan(args) {
       throw new Error('Historical plan v2 does not bind the batch selection. Submit a v3 plan with an explicit scope before dispatch.');
     }
     if (values.template) {
+      let repos;
+      if (values.output) {
+        // Publishing one group must not dirty another group's checkout. An offline
+        // non-batch group can still be dispatched separately when it becomes available.
+        repos = [...new Set(plan.groups.map(group => group.repo))].filter(repo => fs.existsSync(repo));
+        preflightNewOutput(repos, values.output, '--output');
+      }
       const [record] = generateAssignments(plan, [values.template], false);
       const json = JSON.stringify(record, null, 2);
-      if (values.output) writeNewFile(values.output, json + '\n');
+      const destination = repos && resolveNewOutput(repos, values.output, '--output');
+      checkPlanBeforePublication(plan);
+      if (destination) writeNewFile(destination.file, json + '\n', 0o600, destination.staged);
       else console.log(json);
     } else if (values.templates) {
       console.log(JSON.stringify(publishAssignments(plan, values.templates, values['output-dir'], values['relative-assignments'])));
     } else if (values.report) {
+      if (values.output) preflightNewOutput(plan.groups.map(group => group.repo), values.output, '--output');
       const issues = liveRevisionIssues(plan.groups);
       if (issues.length) throw new Error(issues.join('\n'));
       report(plan, values.output);
@@ -435,7 +477,9 @@ export function parallelPlan(args) {
         push(issue) { if (!this.length) this.firstIssue = issue; this.length++; },
       } : [];
       compareApprovedPlan(plan, records, issues);
+      checkDependencies(new Set(plan.groups.map(group => group.groupId)), records, issues);
       liveRevisionIssues(plan.groups, records, true, issues);
+      checkPlanBeforePublication(plan);
       const details = values.brief ? { issueCount: issues.length, firstIssue: issues.firstIssue } : { issues };
       console.log(JSON.stringify({ runId: plan.runId, approvedPlan: plan.reference, ...details }));
       if (issues.length) return 1;

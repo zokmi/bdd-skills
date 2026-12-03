@@ -63,7 +63,8 @@ test('large staged ZIP payloads group small decompressor chunks into bounded dis
 test('small staged payloads use one exclusive file write after consuming all verified bytes', async t => {
   const { to } = fixture(t);
   const bytes = Buffer.from([0, 255, 7, 2]);
-  const entry = chunks => ({ size: bytes.length, name: 'sample', open: () => chunks });
+  const entry = chunks => ({ size: bytes.length, name: 'sample', chunks: () => chunks,
+    open() { assert.fail('small payload needs no stream wrapper'); } });
   const writer = t.mock.method(fs.promises, 'writeFile');
   const streams = t.mock.method(fs, 'createWriteStream');
   const expected = createHash('sha256').update(bytes).digest('hex').toUpperCase();
@@ -261,6 +262,17 @@ test('a fresh destination skips the payload prescan and preserves a concurrently
   assert.deepEqual(fs.readdirSync(folder), ['source.txt']);
 });
 
+test('a pre-existing file of a different size stops restore before staging unrelated payloads', async t => {
+  const opts = fixture(t);
+  await writeZip(opts.archive, [{ name: 'fresh', data }, { name: 'existing', data }]);
+  fs.mkdirSync(opts.to);
+  fs.writeFileSync(path.join(opts.to, 'existing'), 'x');
+  const staging = t.mock.method(fs, 'mkdtempSync');
+  await assert.rejects(expandArchive(opts), /不覆蓋/);
+  assert.equal(staging.mock.callCount(), 0);
+  assert.deepEqual(fs.readdirSync(opts.to), ['existing']);
+});
+
 test('checks the shared parent once between publishing a source and its alias', async t => {
   const opts = fixture(t);
   await writeHistoricalZip(opts.archive);
@@ -379,6 +391,44 @@ test('an oversized physical inventory fails before opening its manifest', async 
   await assert.rejects(planArchiveInventory([header, { name: 'topic/payload', size: 2 }], process.cwd(),
     { maxOutputBytes: 1 }), /位元組上限/);
   assert.equal(opened, 0);
+});
+
+test('inventory checks explicit directories and the manifest against occupying files', async () => {
+  const root = process.cwd(), file = { name: 'topic', size: 1 };
+  const empty = { name: 'topic/nested/empty/', isDirectory: true };
+  for (const entries of [[file, empty], [empty, file]]) {
+    await assert.rejects(planArchiveInventory(entries, root), /檔案與目錄路徑衝突/);
+  }
+  const bytes = Buffer.from(JSON.stringify({ topic: 'topic' }));
+  const header = { name: 'topic/bdd-manifest.json', size: bytes.length, open: () => [bytes] };
+  for (const conflict of [file, { name: header.name + '/', isDirectory: true },
+    { name: header.name + '/result', size: 1 }]) {
+    await assert.rejects(planArchiveInventory([header, conflict], root), /檔案與目錄路徑衝突/);
+  }
+});
+
+test('inventory verifies declared file and alias sizes while accepting historical omissions', async () => {
+  const files = { original: { sha256: hash }, alias: { sha256: hash } };
+  const manifest = { topic: 'topic', schema: 2, aliases: { alias: 'original' }, files };
+  function inventory() {
+    const bytes = Buffer.from(JSON.stringify(manifest));
+    return planArchiveInventory([{ name: 'topic/original', size: data.length },
+      { name: 'topic/bdd-manifest.json', size: bytes.length, open: () => [bytes] }], process.cwd());
+  }
+  assert.equal((await inventory()).verifiedFiles, 2);
+  for (const key of Object.keys(files)) {
+    files[key].size = data.length + 1;
+    await assert.rejects(inventory(), new RegExp('大小不符：' + key));
+    files[key].size = data.length;
+  }
+  assert.equal((await inventory()).verifiedFiles, 2);
+  files.alias.sha256 = '0'.repeat(64);
+  await assert.rejects(inventory(), /SHA-256.*alias/);
+  delete files.original;
+  delete manifest.schema;
+  manifest.aliases.copy = 'original';
+  files.copy = { sha256: hash };
+  await assert.rejects(inventory(), /SHA-256.*copy/);
 });
 
 test('manifest file records look up validated names without rebuilding their directory paths', async t => {

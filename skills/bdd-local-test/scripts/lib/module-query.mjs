@@ -10,6 +10,7 @@ const boolean = { type: 'boolean' };
 const repoOption = { type: 'string', default: '.' };
 
 function lintOutput(index, compact, focus) {
+  if (focus !== undefined && !index.modules.some(module => module.name === focus)) throw new Error('找不到模組：' + focus);
   const rows = [], outside = new Map();
   let total = 0, visible = 0;
   visitLintProblems(index, (rule, module, file, line, message) => {
@@ -33,7 +34,6 @@ function lintOutput(index, compact, focus) {
   }, { retainFeatures: false });
   let scope;
   if (focus !== undefined) {
-    if (!index.modules.some(module => module.name === focus)) throw new Error('找不到模組：' + focus);
     scope = {
       focusModule: focus, totalProblemCount: total,
       outsideModules: Array.from(outside, ([module, problemCount]) => ({ module, problemCount })),
@@ -68,12 +68,15 @@ export function modulesCommand(args) {
   if (v['group-unmatched'] && !impact) throw new Error('--group-unmatched 須搭配 --base 或 --path');
   if (v.compact && !v.lint) throw new Error('--compact 須搭配 --lint');
   if (v['focus-module'] !== undefined && !v.lint) throw new Error('--focus-module 須搭配 --lint');
+  if (v.module !== undefined && !v['next-id']) throw new Error('--module 須搭配 --next-id；聚焦 lint 請用 --focus-module');
+  if (v.base === '') throw new Error('--base 需要 Git 版本');
+  if (v.path?.includes('')) throw new Error('--path 需要檔案路徑');
   if ([v.lint, v['next-id'], impact].filter(Boolean).length !== 1) {
     throw new Error('請擇一指定 --lint、--next-id 或 --path／--base（可加 --brief、--group-unmatched）');
   }
+  if (v['next-id'] && !v.module) throw new Error('--next-id 需要 --module');
   const checkout = v.base ? probeCheckoutMetadata(v.repo, undefined, v.base) : null;
   const repo = checkout?.root ?? repoRoot(v.repo);
-  if (v['next-id'] && !v.module) throw new Error('--next-id 需要 --module');
   if (v.lint) {
     const index = moduleIndex(repo);
     const { total, details } = lintOutput(index, v.compact, v['focus-module']);
@@ -81,7 +84,9 @@ export function modulesCommand(args) {
     return total ? 1 : 0;
   }
   if (v['next-id']) {
-    const [m] = moduleIndex(repo, { moduleName: v.module }).modules;
+    const { modules } = moduleIndex(repo, { moduleName: v.module });
+    const m = modules.length < 2 ? modules[0] : modules.find(item => item.name === v.module.replaceAll('\\', '/'));
+    if (!m && modules.length > 1) throw new Error('模組名稱大小寫不明確，請使用完整名稱：' + modules.map(item => item.name).join('、'));
     if (!m) throw new Error('找不到模組：' + v.module);
     if (m.error) throw new Error('模組的 MODULE.md 有錯誤：' + m.error);
     console.log(JSON.stringify({ module: m.name, prefix: m.prefix, next: nextId(m) }));

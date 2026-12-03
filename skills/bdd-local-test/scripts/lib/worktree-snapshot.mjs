@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { captureApprovedRevision, readStatus } from './approved-revision.mjs';
-import { git, repoIdentity } from './verification-git.mjs';
+import { git, sameRemoteUrl, repoIdentity } from './verification-git.mjs';
+import { readVerificationDocument } from './verification-round.mjs';
 
 const splitPaths = output => output.split('\0').filter(Boolean);
 const changed = () => new Error('工作樹在快照擷取期間變更，請重試');
@@ -25,13 +26,14 @@ function isOutput(name, records) {
 
 function productStatus(repo, head, records, status = readStatus(repo)) {
   if (status.head !== head) throw changed();
-  const files = new Map(), removed = new Set(), additions = [], trackedOutputs = [];
+  const files = new Map(), removed = new Set(), additions = [], trackedOutputs = [], addedOutputs = [];
+  let previousParent;
   for (const row of status.entries) {
     const tracked = /^1 \S+ (\S+) (\d+) (\d+) (\d+) [\da-f]+ ([\da-f]+) ([\s\S]+)$/.exec(row);
     if (!tracked && !row.startsWith('? ')) throw new Error('請先解決工作樹的合併衝突再保存快照');
     const name = tracked ? tracked[6] : row.slice(2);
     if (isOutput(name, records)) {
-      if (tracked) trackedOutputs.push(name);
+      if (tracked) (tracked[2] === '000000' ? addedOutputs : trackedOutputs).push(name);
       continue;
     }
     if (tracked && tracked[4] === '000000') {
@@ -44,7 +46,11 @@ function productStatus(repo, head, records, status = readStatus(repo)) {
     }
     const file = path.join(repo, name);
     const parent = path.dirname(file);
-    if (path.relative(parent, fs.realpathSync.native(parent))) throw changed();
+    // Git usually groups siblings. Check the directory again in the independent post-staging sample.
+    if (parent !== previousParent) {
+      if (path.relative(parent, fs.realpathSync.native(parent))) throw changed();
+      previousParent = parent;
+    }
     const stat = fs.lstatSync(file, { bigint: true });
     if (!stat.isFile() && !stat.isSymbolicLink() && !(stat.isDirectory() && submodule)) {
       throw new Error('無法保存工作樹中的特殊檔案：' + name);
@@ -56,7 +62,7 @@ function productStatus(repo, head, records, status = readStatus(repo)) {
     const nestedHead = submodule ? git(file, ['rev-parse', 'HEAD']).trim() : '';
     files.set(name, [row, stat.dev, stat.ino, stat.mode, stat.size, stat.mtimeNs, stat.ctimeNs, nestedHead].join('\0'));
   }
-  return { files, removed, additions, trackedOutputs };
+  return { files, removed, additions, trackedOutputs, addedOutputs };
 }
 
 // Build from HEAD with a private index. Only paths visible to Git in the tested
@@ -78,9 +84,11 @@ function worktreeTree(repo, head, dir, checkout, willConfirmCleanRevision) {
   // sample status and filesystem metadata together immediately before staging.
   const cleanStatus = checkout?.status?.entries.every(row => row.startsWith('? ') && isOutput(row.slice(2), records))
     ? checkout.status : undefined;
-  const { files, removed, additions, trackedOutputs } = productStatus(repo, head, records, cleanStatus);
+  const { files, removed, additions, trackedOutputs, addedOutputs } = productStatus(repo, head, records, cleanStatus);
   // Also exclude HEAD outputs that a staged deletion has removed from the real index.
   for (const name of trackedOutputs) exclusions.add(name);
+  // A newly staged report appears in ls-files but cannot be present in the HEAD tree.
+  for (const name of addedOutputs) exclusions.delete(name);
   let tree;
   if (!files.size && !removed.size && !exclusions.size) {
     tree = checkout?.tree ?? git(repo, ['rev-parse', head + '^{tree}']).trim();
@@ -123,15 +131,42 @@ function snapshotRef({ head, tree, outputDir, issue }) {
   return 'refs/bdd/worktree-snapshots/' + key + '/tree';
 }
 
-function issueFromPath(file) {
-  return file.split(/[\\/]/).join('/').match(/(?:^|\/)\.bdd\/(\d+)(?=[/-]|$)/)?.[1] ?? null;
+function outputLocation(root, directory) {
+  const relative = path.relative(root, directory);
+  const outputDir = relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)
+    ? null : relative.split(path.sep).join('/');
+  // A worktree may itself live under a different issue's .bdd directory.
+  const issuePath = outputDir ?? directory.split(path.sep).join('/');
+  const issue = issuePath.match(/(?:^|\/)\.bdd\/(\d+)(?=[/-]|$)/)?.[1] ?? null;
+  return { outputDir, issue };
+}
+
+function namedOutputIssue(root, directory) {
+  const location = outputLocation(root, directory);
+  if (location.outputDir !== null || !location.issue) return location.issue;
+  // Git supplies a physical root even when an ancestor of the named checkout is a link.
+  // Keep links below that root in the relative path so conflicting issue names are checked.
+  let ancestor = directory;
+  while (path.relative(root, fs.realpathSync.native(ancestor))) {
+    const parent = path.dirname(ancestor);
+    if (parent === ancestor) return location.issue;
+    ancestor = parent;
+  }
+  return outputLocation(ancestor, directory).issue;
+}
+
+function snapshotLocation(root, file, sourceDir) {
+  const physical = outputLocation(root, sourceDir);
+  const namedDir = path.dirname(path.resolve(file));
+  if (!path.relative(sourceDir, namedDir)) return physical;
+  const named = namedOutputIssue(root, namedDir);
+  if (physical.issue && named && physical.issue !== named) throw new Error('驗證紀錄路徑與實際目錄的單號不同');
+  return { outputDir: physical.outputDir, issue: physical.issue ?? named };
 }
 
 export function captureWorktreeSnapshot(repo, head, file, explicitIssue, checkout, revision) {
   const root = fs.realpathSync.native(repo);
-  const relative = path.relative(root, fs.realpathSync.native(path.dirname(file))).split(path.sep).join('/');
-  const outputDir = relative === '..' || relative.startsWith('../') || path.isAbsolute(relative) ? null : relative;
-  const inferred = issueFromPath(path.resolve(file));
+  const { outputDir, issue: inferred } = snapshotLocation(root, file, fs.realpathSync.native(path.dirname(file)));
   if (explicitIssue && inferred && explicitIssue !== inferred) throw new Error('受測單號與輸出目錄的單號不同');
   const confirmClean = revision?.dirtySha256 === null && revision.head === head;
   const tree = worktreeTree(root, head, outputDir, checkout, confirmClean);
@@ -156,28 +191,29 @@ export function pinWorktreeSnapshot(repo, snapshot) {
 }
 
 export function previousWorktreeChanges(repo, head, file, issue, revision) {
-  const doc = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
-  const round = Array.isArray(doc?.rounds) && doc.rounds.at(-1);
+  const source = fs.realpathSync.native(file);
+  const round = readVerificationDocument(source)?.rounds.at(-1);
   const snapshot = round?.worktreeSnapshot;
   if (!snapshot || !oid.test(snapshot.tree) || !oid.test(snapshot.head) || snapshot.head !== round.head ||
       (snapshot.outputDir !== null && typeof snapshot.outputDir !== 'string') ||
       !(snapshot.issue === null || typeof snapshot.issue === 'string' && /^\d+$/.test(snapshot.issue)) ||
       snapshot.ref !== snapshotRef(snapshot)) throw new Error('上一輪缺少有效的工作樹快照，請提供可核對的 --base');
-  if ((snapshot.issue && snapshot.issue !== issue) || (issueFromPath(file) && issueFromPath(file) !== issue)) {
+  const root = fs.realpathSync.native(repo);
+  const location = snapshotLocation(root, file, path.dirname(source));
+  if ((snapshot.issue && snapshot.issue !== issue) || (location.issue && location.issue !== issue)) {
     throw new Error('上一輪驗證紀錄與本批單號不同');
   }
   const remote = repoIdentity(repo).url;
-  const normalize = url => url.trim().toLowerCase().replace(/\/+$/, '').replace(/\.git$/, '');
   const pinnedRefs = ['show-ref', '--verify', '--hash', snapshot.ref, headRefOf(snapshot)];
-  if (typeof round.repo?.url !== 'string' || normalize(remote) !== normalize(round.repo.url) ||
+  if (typeof round.repo?.url !== 'string' || !sameRemoteUrl(remote, round.repo.url) ||
       git(repo, pinnedRefs, [0, 1, 128])?.trimEnd().replace(/\r\n/g, '\n') !== snapshot.tree + '\n' + snapshot.head) {
     throw new Error('所在 Git 儲存庫找不到上一輪登記的工作樹快照');
   }
   // An approved clean checkout already supplies the first status sample. The
   // snapshot still checks flags in the index and samples status again at the end.
   const checkout = revision?.dirtySha256 === null && revision.head === head ? { status: { head, entries: [] } } : undefined;
-  const tree = worktreeTree(fs.realpathSync.native(repo), head, snapshot.outputDir, checkout);
+  const tree = worktreeTree(root, head, snapshot.outputDir, checkout);
   const paths = tree === snapshot.tree ? [] :
-    splitPaths(git(repo, ['diff', '--no-renames', '--name-only', '-z', snapshot.tree, tree, '--']));
+    splitPaths(git(repo, ['diff', '--ignore-submodules=none', '--no-renames', '--name-only', '-z', snapshot.tree, tree, '--']));
   return { base: snapshot.tree, baseHead: snapshot.head, paths: paths.sort((a, b) => a.localeCompare(b)) };
 }

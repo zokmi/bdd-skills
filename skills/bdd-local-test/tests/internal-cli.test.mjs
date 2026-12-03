@@ -9,12 +9,51 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { promisify } from 'node:util';
 import { captureEvidence } from '../scripts/lib/evidence-screenshot.mjs';
+import { sourceFiles } from '../scripts/lib/archive-pack.mjs';
+import { maskCommand } from '../scripts/lib/mask-evidence.mjs';
+import { archiveCommandJson } from './archive-command-fixture.mjs';
 import { compactGitignoreResult, ensureGitignore } from '../scripts/lib/gitignore.mjs';
 import { resolveNewOutput } from '../scripts/lib/write-new-file.mjs';
 import { copyEmptyGitDir } from './empty-git-fixture.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
 const compatibilityCli = fileURLToPath(new URL('../scripts/bdd.cjs', import.meta.url));
+
+test('release checks verify the installed names and the commit behind the actual tag', t => {
+  const root = new URL('../../../', import.meta.url);
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-release-check-'));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true, maxRetries: 3 }));
+  const version = JSON.parse(fs.readFileSync(new URL('plugin.json', root))).version;
+  const tag = 'v' + version;
+  for (const file of ['plugin.json', '.claude-plugin/plugin.json', '.codex-plugin/plugin.json',
+    '.claude-plugin/marketplace.json', '.agents/plugins/marketplace.json']) {
+    const dest = path.join(repo, file);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.copyFileSync(new URL(file, root), dest);
+  }
+  const check = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL('tools/check-release.mjs', root)), ...args],
+    { cwd: repo, encoding: 'utf8', windowsHide: true });
+  const git = (...args) => execFileSync('git', ['-C', repo, '-c', 'user.name=BDD', '-c', 'user.email=bdd@example.invalid',
+    '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...args], { windowsHide: true });
+  copyEmptyGitDir(repo);
+  git('commit', '--allow-empty', '-qm', 'first');
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  assert.notEqual(check('--tag', tag).status, 0, 'missing tag');
+  git('tag', '-a', tag, '-m', 'release');
+  assert.equal(check('--tag', tag).status, 0);
+  git('commit', '--allow-empty', '-qm', 'second');
+  assert.match(check('--tag', tag).stderr, /but HEAD is/);
+  git('tag', '-f', tag);
+  assert.match(check('--tag', tag).stderr, /not on origin\/main/);
+  assert.equal(check().status, 0, 'ordinary PR check does not require a release tag');
+  const clientFile = path.join(repo, '.claude-plugin/plugin.json');
+  const original = fs.readFileSync(clientFile);
+  fs.writeFileSync(clientFile, JSON.stringify({ ...JSON.parse(original), name: 'different' }));
+  assert.match(check().stderr, /name and version must match/);
+  fs.writeFileSync(clientFile, original);
+  fs.writeFileSync(path.join(repo, '.agents/plugins/marketplace.json'), '{"plugins":[]}');
+  assert.match(check().stderr, /must list/);
+});
 
 test('documented Playwright CLI install commands select the release-tested version', () => {
   const root = new URL('../../../', import.meta.url);
@@ -76,7 +115,7 @@ function screenshotFixture(t) {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const output = path.join(root, '.bdd', 'run', 'evidence');
   fs.mkdirSync(output, { recursive: true });
-  fs.writeFileSync(path.join(root, '.bdd', 'config.json'), JSON.stringify({ mask: { selectors: ['[data-pii]', '.avatar'] } }));
+  fs.writeFileSync(path.join(root, '.bdd', 'config.json'), JSON.stringify({ mask: { selectors: ['[data-pii]', '.avatar', ' .avatar '] } }));
   return { root, output };
 }
 
@@ -84,11 +123,15 @@ test('CLI evidence capture applies locator masks and saves only the requested We
   const { root, output } = screenshotFixture(t);
   const filename = '.bdd/run/evidence/IC-05_結帳.webp';
   const rendered = [];
+  let visibilityChecks = 0;
   const page = {
     locator(selector) {
       return {
         selector,
-        count: async () => Number(selector === 'css=[data-pii] >> visible=true'),
+        or(other) { assert.equal(other.selector, 'css=.avatar'); return this; },
+        filter({ visible }) { assert.equal(visible, true); return this; },
+        first() { return this; },
+        async isVisible() { visibilityChecks++; return selector === 'css=[data-pii]'; },
         screenshot: async options => {
           assert.equal(selector, 'css=#summary');
           assert.equal(options.type, 'webp');
@@ -98,6 +141,9 @@ test('CLI evidence capture applies locator masks and saves only the requested We
           assert.equal(Array.from(options.mask, loc => loc.selector).join(','), 'css=[data-pii],css=.avatar');
           rendered.push(options.path);
           fs.writeFileSync(options.path, 'RIFF\x00\x00\x00\x00WEBP', 'latin1');
+          const topic = path.dirname(output);
+          assert.equal((await archiveCommandJson(t, maskCommand, ['--dir', topic, '--status'])).total, 0);
+          assert.deepEqual(await sourceFiles(topic), []);
         },
       };
     },
@@ -108,6 +154,7 @@ test('CLI evidence capture applies locator masks and saves only the requested We
   } };
   assert.deepEqual(await captureEvidence(session, root, { filename, target: '#summary' }), { filename, type: 'webp' });
   assert.equal(rendered.length, 1);
+  assert.equal(visibilityChecks, 1);
   assert.deepEqual(fs.readdirSync(output), ['IC-05_結帳.webp']);
   await assert.rejects(captureEvidence(session, root, { filename, target: '#summary' }), /already exists/);
   assert.equal(rendered.length, 1);
@@ -117,12 +164,12 @@ test('CLI evidence capture leaves no file when masks do not match or capture fai
   const { root, output } = screenshotFixture(t);
   const filename = '.bdd/run/evidence/IC-06.png';
   const page = {
-    locator: () => ({ count: async () => 0 }),
+    locator: () => ({ or() { return this; }, filter() { return this; }, first() { return this; }, isVisible: async () => false }),
     screenshot: async () => assert.fail('screenshot taken without a visible mask'),
   };
   const session = { run: async (_, code) => vm.runInNewContext(`(${code})`)(page) };
   await assert.rejects(captureEvidence(session, root, { filename }), /No configured screenshot mask is visible/);
-  page.locator = () => ({ count: async () => 1 });
+  page.locator = () => ({ or() { return this; }, filter() { return this; }, first() { return this; }, isVisible: async () => true });
   page.screenshot = async ({ path: stagedPath, type }) => {
     assert.equal(type, 'png');
     fs.writeFileSync(stagedPath, 'partial');
@@ -131,6 +178,10 @@ test('CLI evidence capture leaves no file when masks do not match or capture fai
   await assert.rejects(captureEvidence(session, root, { filename }), /capture failed/);
   assert.deepEqual(fs.readdirSync(output), []);
   assert.deepEqual(fs.readdirSync(path.join(root, '.bdd')).sort(), ['config.json', 'run']);
+  page.screenshot = async options => fs.writeFileSync(options.path, 'not a screenshot');
+  await assert.rejects(captureEvidence(session, root, { filename }), /Unexpected screenshot format/);
+  assert.deepEqual(fs.readdirSync(output), []);
+  await assert.rejects(captureEvidence(session, root, { filename: '.bdd/run/evidence/CON.png' }), /evidence path/);
   await assert.rejects(captureEvidence(session, root, { filename: '.bdd/run/evidence/../outside.png' }), /evidence path/);
 });
 
@@ -162,6 +213,62 @@ test('gitignore checks without writing, preserves bytes, and is idempotent', t =
   assert.deepEqual(clean.failureGroups, []);
   assert.deepEqual(run('--check', '--brief'), [0, { repo: clean.repo, updated: false, failureCount: 0,
     firstFailure: null, trackedOutputCount: 0, firstTrackedOutput: null }]);
+});
+
+test('gitignore preserves binary rules and accepts managed markers quoted in comments', t => {
+  const { repo } = fixture(t);
+  const ignore = path.join(repo, '.gitignore');
+  for (const bytes of [Buffer.from('\uFEFF*.tmp\n', 'utf16le'), Buffer.from([0xff, 0xfe]), Buffer.from([0, 1, 2])]) {
+    fs.writeFileSync(ignore, bytes);
+    assert.throws(() => ensureGitignore(repo, false), /UTF-16 or binary/);
+    assert.deepEqual(fs.readFileSync(ignore), bytes);
+  }
+  const comment = '# documentation mentions # BEGIN bdd-skills managed ignores\n';
+  fs.writeFileSync(ignore, comment);
+  assert.equal(ensureGitignore(repo, false).updated, true);
+  assert.ok(fs.readFileSync(ignore, 'utf8').startsWith(comment));
+});
+
+test('gitignore counts one tracked output for all index stages and refreshes status after apply', t => {
+  const { repo } = fixture(t);
+  const file = '.bdd/run/REPORT.md';
+  const oid = execFileSync('git', ['-C', repo, 'hash-object', '-w', '--stdin'], { input: 'report', encoding: 'utf8' }).trim();
+  const original = childProcess.spawnSync;
+  let inserted = false;
+  const spy = t.mock.method(childProcess, 'spawnSync', (command, args, options) => {
+    if (!inserted && args.includes('ls-files') && fs.existsSync(path.join(repo, '.gitignore'))) {
+      execFileSync('git', ['-C', repo, 'update-index', '--index-info'], { input: [1, 2].map(stage => '100644 ' + oid + ' ' + stage + '\t' + file + '\n').join('') });
+      inserted = true;
+    }
+    return original(command, args, options);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.deepEqual(ensureGitignore(repo, false).trackedOutputs, [file]);
+    assert.ok(inserted);
+    assert.equal(ensureGitignore(repo, true, 'brief').trackedOutputCount, 1);
+  } finally {
+    spy.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test('gitignore rejects a successful check missing an entire result row', t => {
+  const { repo } = fixture(t);
+  ensureGitignore(repo, false);
+  const original = childProcess.spawnSync;
+  const spy = t.mock.method(childProcess, 'spawnSync', (command, args, options) => {
+    const result = original(command, args, options);
+    if (args.includes('--non-matching')) result.stdout = result.stdout.split('\0').slice(0, -5).join('\0') + '\0';
+    return result;
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => ensureGitignore(repo, true, 'brief'), /Incomplete git check-ignore/);
+  } finally {
+    spy.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 
 test('gitignore reports tracked output and rolls back a conflicting nested rule', t => {

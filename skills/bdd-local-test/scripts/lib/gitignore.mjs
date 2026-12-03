@@ -64,7 +64,7 @@ function* ignoreFieldBatches(repo, files) {
       yield* query(batch.slice(middle));
       return;
     }
-    yield output;
+    yield { output, batch };
   }
   let batch = [], bytes = 0;
   for (const file of files) {
@@ -110,10 +110,10 @@ function fillQuotedRules(repo, rows) {
 function* findFailures(repo, paths, format = 'full') {
   // Apply only needs a yes/no decision. Consume probes first and avoid sorting the entire inventory.
   const files = format === 'stop' ? paths : [...paths].sort();
-  for (const output of ignoreFieldBatches(repo, files)) {
+  for (const { output, batch } of ignoreFieldBatches(repo, files)) {
     const failures = [];
     const quoted = [];
-    let start = 0;
+    let start = 0, next = 0;
     while (start < output.length) {
       const sourceEnd = output.indexOf('\0', start);
       const lineEnd = output.indexOf('\0', sourceEnd + 1);
@@ -123,6 +123,7 @@ function* findFailures(repo, paths, format = 'full') {
       const sourceStart = start;
       start = fileEnd + 1;
       const file = output.slice(patternEnd + 1, fileEnd);
+      if (file !== batch[next++]) throw new Error('Unexpected path in git check-ignore response.');
       const expectedIgnored = !isSource(file);
       const ignored = sourceEnd !== sourceStart && output[lineEnd + 1] !== '!';
       if (ignored === expectedIgnored) continue;
@@ -143,6 +144,7 @@ function* findFailures(repo, paths, format = 'full') {
           : { path: file, expectedIgnored, rule: [(prefix + '\t' + file).trimEnd()] });
       }
     }
+    if (next !== batch.length) throw new Error('Incomplete git check-ignore response.');
     if (quoted.length) fillQuotedRules(repo, quoted);
     yield* failures;
   }
@@ -151,7 +153,11 @@ function* findFailures(repo, paths, format = 'full') {
 function preflight(repo, brief) {
   const paths = new Set(probes);
   const tracked = brief ? { trackedOutputCount: 0, firstTrackedOutput: null } : { trackedOutputs: [] };
+  let previousTracked;
   function addTracked(file) {
+    // Git lists the stages of an unmerged index entry consecutively.
+    if (file === previousTracked) return;
+    previousTracked = file;
     if (brief) {
       tracked.trackedOutputCount++;
       tracked.firstTrackedOutput ??= file;
@@ -224,11 +230,11 @@ export function ensureGitignore(repo, check, format = 'full') {
   if (originalStat?.isDirectory()) throw new Error('.gitignore is a directory.');
   if (originalStat && (!originalStat.isFile() || originalStat.nlink !== 1)) throw new Error('Refusing to edit a linked or non-regular .gitignore.');
   const original = originalStat ? fs.readFileSync(ignore) : Buffer.alloc(0);
-  let encoding = 'utf-8';
-  if (original[0] === 0xff && original[1] === 0xfe) encoding = 'utf-16le';
-  if (original[0] === 0xfe && original[1] === 0xff) encoding = 'utf-16be';
-  const content = new TextDecoder(encoding).decode(original);
-  if (content.includes(begin) || content.includes(end)) {
+  if (original.includes(0) || (original[0] === 0xff && original[1] === 0xfe) || (original[0] === 0xfe && original[1] === 0xff)) {
+    throw new Error('Cannot append Git rules to a UTF-16 or binary .gitignore.');
+  }
+  const content = new TextDecoder().decode(original);
+  if (content.split(/\r?\n/).some(line => line === begin || line === end)) {
     throw new Error('Managed ignore block exists but validation fails; inspect conflicting rules before editing.');
   }
   const newline = content.includes('\r\n') ? '\r\n' : '\n';
@@ -241,9 +247,9 @@ export function ensureGitignore(repo, check, format = 'full') {
         opened.nlink !== 1 || !fs.readFileSync(handle).equals(original)) throw new Error('.gitignore changed during preflight; retry.');
     try {
       fs.writeFileSync(handle, addition);
-      const currentPaths = new Set(probes);
-      for (const file of listPaths(root, '--cached', '--others')) currentPaths.add(file);
-      if (!findFailures(root, currentPaths, 'stop').next().done) throw new Error('Conflicting nested ignore rules; automatic changes rolled back.');
+      const current = preflight(root, false);
+      if (!findFailures(root, current.paths, 'stop').next().done) throw new Error('Conflicting nested ignore rules; automatic changes rolled back.');
+      return { repo: root, updated: true, failures: [], ...current.tracked };
     } catch (error) {
       const current = fs.lstatSync(ignore, { throwIfNoEntry: false });
       if (current && current.dev === opened.dev && current.ino === opened.ino && current.nlink === 1) {
@@ -259,5 +265,4 @@ export function ensureGitignore(repo, check, format = 'full') {
   } finally {
     fs.closeSync(handle);
   }
-  return { repo: root, updated: true, failures: [], ...tracked };
 }

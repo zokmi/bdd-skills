@@ -1,20 +1,26 @@
 import fs from 'node:fs';
 import { parseArgs } from 'node:util';
 
+const fullCommit = /^(?:[a-f\d]{40}|[a-f\d]{64})$/i;
+const utf8 = new TextDecoder('utf-8', { fatal: true });
+
+function readJson(file) {
+  return JSON.parse(utf8.decode(fs.readFileSync(file)));
+}
+
 export function readVerificationDocument(file) {
-  let raw;
-  try { raw = fs.readFileSync(file, 'utf8'); }
+  let doc;
+  try { doc = readJson(file); }
   catch (error) {
     if (error.code === 'ENOENT') return null;
     throw error;
   }
-  const doc = JSON.parse(raw.replace(/^\uFEFF/, ''));
   if (!Array.isArray(doc?.rounds)) throw new Error('verification.json 的 rounds 必須是陣列');
   return doc;
 }
 
 async function expandRerun(file, exceptionsOnly) {
-  const receipt = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+  const receipt = readJson(file);
   const { verificationPath, roundIndex, recorded, commitMatches } = receipt;
   if (receipt.verdict !== 'rerun' || typeof verificationPath !== 'string' || !verificationPath ||
       !Number.isSafeInteger(roundIndex) || roundIndex < 0 || typeof recorded?.head !== 'string' || !recorded.head ||
@@ -33,7 +39,7 @@ async function expandRerun(file, exceptionsOnly) {
     for (const match of commitMatches[status]) {
       let index = match, target = null;
       if (status !== 'missing') {
-        if (!Array.isArray(match) || match.length !== 2 || typeof match[1] !== 'string' || !match[1]) {
+        if (!Array.isArray(match) || match.length !== 2 || typeof match[1] !== 'string' || !fullCommit.test(match[1])) {
           throw new Error('回執的 commit 對照格式無效');
         }
         [index, target] = match;
@@ -72,7 +78,7 @@ export function readVerificationRound(args) {
   if (values.check && values.part !== 'engineering') throw new Error('--check 須搭配 --part engineering');
   if (values.path && !['files', 'scenarios'].includes(values.part)) throw new Error('--path 須搭配 --part files 或 scenarios');
   if (values.commit && (!['commits', 'commit-subjects'].includes(values.part) ||
-      values.commit.some(sha => !/^(?:[a-f\d]{40}|[a-f\d]{64})$/i.test(sha)))) {
+      values.commit.some(sha => !fullCommit.test(sha)))) {
     throw new Error('--commit 須指定完整 SHA 並搭配 --part commits 或 commit-subjects');
   }
   if (!values.file || !values.head) throw new Error('請以 --file 與 --head 指定回執的驗證紀錄及受測 HEAD');
@@ -143,7 +149,14 @@ export function readVerificationRound(args) {
       const entries = round[key];
       if (entries) result[key] = Object.fromEntries([...paths].filter(name => Object.hasOwn(entries, name)).map(name => [name, entries[name]]));
     }
-    if (round.dirtyPaths) result.dirtyPaths = round.dirtyPaths.filter(name => paths.has(name));
+    if (round.dirtyPaths) result.dirtyPaths = round.dirtyPaths.filter(name => {
+      if (paths.has(name)) return true;
+      // Existing records render a rename as "source -> destination". Keep it for either endpoint.
+      for (let cut = name.indexOf(' -> '); cut >= 0; cut = name.indexOf(' -> ', cut + 4)) {
+        if (paths.has(name.slice(0, cut)) || paths.has(name.slice(cut + 4))) return true;
+      }
+      return false;
+    });
   }
   console.log(JSON.stringify(result));
   return 0;

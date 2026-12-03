@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
+import { isSafePathComponent } from './archive-limits.mjs';
 import { readJson } from './kit-config.mjs';
 import { runPlaywrightCli } from './worktree-cli.mjs';
 
@@ -10,7 +11,7 @@ function validateOptions({ filename, target, fullPage = false, scale = 'css' } =
   const type = parts.at(-1)?.match(/\.(png|webp)$/i)?.[1].toLowerCase();
   if (!type || parts.length < 4 || parts[0] !== '.bdd' || parts[1].toLowerCase() === 'modules' ||
       !parts.slice(2, -1).includes('evidence') ||
-      parts.some(part => !part || /[. ]$|[\\:*?"<>|\x00-\x1f]/.test(part))) {
+      !parts.every(isSafePathComponent)) {
     throw new Error('Expected an evidence path under .bdd/<run>/evidence with a .png or .webp extension');
   }
   if (typeof fullPage !== 'boolean' || !['css', 'device'].includes(scale) ||
@@ -24,9 +25,9 @@ function screenshotCode(settings) {
   return `async page => {
     const { selectors, target, fullPage, ...options } = ${JSON.stringify(settings)};
     const css = selector => 'css=' + selector;
-    const visible = await Promise.all(selectors.map(selector => page.locator(css(selector) + ' >> visible=true').count()));
-    if (!visible.some(Boolean)) throw new Error('No configured screenshot mask is visible');
     options.mask = selectors.map(selector => page.locator(css(selector)));
+    const visible = options.mask.reduce((previous, locator) => previous.or(locator)).filter({ visible: true });
+    if (!await visible.first().isVisible()) throw new Error('No configured screenshot mask is visible');
     options.maskColor = '#000000';
     if (target) await page.locator(css(target)).screenshot(options);
     else await page.screenshot({ ...options, fullPage });
@@ -53,14 +54,29 @@ async function captureEvidence(session, root, args) {
     throw new Error('Configure a nonempty mask.selectors array of CSS selectors before taking evidence');
   }
 
+  // Mask and archive scans must only see the finished evidence.
   const staging = await fs.mkdtemp(path.join(worktree, '.bdd', '.screenshot-'));
   const image = path.join(staging, 'capture.' + type);
   try {
-    const settings = { selectors, target, fullPage, path: image, type, scale, timeout: 15000 };
+    const settings = { selectors: [...new Set(selectors.map(selector => selector.trim()))],
+      target, fullPage, path: image, type, scale, timeout: 15000 };
     if (type === 'webp') settings.quality = 100;
     await session.run('run-code', screenshotCode(settings));
     try {
-      await fs.copyFile(image, destination, constants.COPYFILE_EXCL);
+      const handle = await fs.open(image, 'r');
+      try {
+        const header = Buffer.alloc(12);
+        const { bytesRead } = await handle.read(header);
+        const valid = type === 'png' ? header.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))
+          : header.toString('ascii', 0, 4) === 'RIFF' && header.toString('ascii', 8, 12) === 'WEBP';
+        if (bytesRead < 12 || !valid) throw new Error('Unexpected screenshot format: expected ' + type);
+      } finally { await handle.close(); }
+      // A hard link publishes the completed bytes atomically on supporting volumes.
+      try { await fs.link(image, destination); }
+      catch (error) {
+        if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV'].includes(error.code)) throw error;
+        await fs.copyFile(image, destination, constants.COPYFILE_EXCL);
+      }
     } catch (error) {
       if (error.code === 'ENOENT') throw new Error('Playwright CLI did not save the screenshot to the worktree');
       if (error.code === 'EEXIST') throw new Error('Screenshot evidence already exists');

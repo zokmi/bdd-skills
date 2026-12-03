@@ -1,5 +1,6 @@
 import path from 'node:path';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { pipeline } from 'node:stream/promises';
 import { createInterface } from 'node:readline';
@@ -109,6 +110,37 @@ function configuredFetchUrl(root) {
     rewrite = rule;
   }
   return (rewrite ? rewrite.base + url.slice(rewrite.prefix.length) : url).trim();
+}
+
+export function normalizedRemoteUrl(value) {
+  const remote = value.trim();
+  if (process.platform === 'win32') {
+    // Only resolve drive paths. UNC paths and remote transports must remain lexical.
+    let file = remote;
+    if (/^file:/i.test(remote)) {
+      try {
+        const url = new URL(remote);
+        if (!url.host && !url.search && !url.hash) file = fileURLToPath(url);
+      } catch { /* An unrecognized file URL retains its original spelling. */ }
+    }
+    if (/^[a-z]:[\\/]/i.test(file)) {
+      try { return pathToFileURL(realpathSync.native(file)).href; }
+      catch { return remote; }
+    }
+  }
+  const url = remote.replace(/\/+$/, '').replace(/\.git$/, '');
+  // DNS names and the transport are case-insensitive. Repositories and SSH users can differ by case.
+  const authority = /^([a-z][a-z\d+.-]*:\/\/)([^/?#]*)/i.exec(url);
+  if (authority) {
+    const [, scheme, host] = authority;
+    const start = host.lastIndexOf('@') + 1;
+    return scheme.toLowerCase() + host.slice(0, start) + host.slice(start).toLowerCase() + url.slice(authority[0].length);
+  }
+  return url.replace(/^([^/@:]+@)?(\[[^\]]+\]|[\w.-]+):/, (_, user = '', host) => user + host.toLowerCase() + ':');
+}
+
+export function sameRemoteUrl(current, recorded) {
+  return current === recorded || normalizedRemoteUrl(current) === normalizedRemoteUrl(recorded);
 }
 
 export function repoIdentity(root) {
@@ -249,10 +281,17 @@ export function treeEntriesAt(root, head, paths, { includeSizes = false } = {}) 
   return includeSizes ? { blobs, modes, sizes } : { blobs, modes };
 }
 
-export function dirtyPaths(root, paths) {
+export function dirtyPaths(root, paths, hiddenPaths) {
   const dirty = new Set();
   for (const batch of pathspecBatches(paths)) {
-    const output = git(root, ['status', '--porcelain=v1', '-z', '--', ...batch]);
+    if (hiddenPaths) {
+      const tags = git(root, ['ls-files', '-v', '-z', '--', ...batch]);
+      for (const row of tags.split('\0')) {
+        if (/^[a-zS] /.test(row)) hiddenPaths.add(row.slice(2));
+      }
+    }
+    const output = git(root, ['-c', 'core.fsmonitor=false', 'status', '--porcelain=v1', '-z',
+      '--untracked-files=all', '--ignored=traditional', '--ignore-submodules=none', '--', ...batch]);
     for (let start = 0, end; start < output.length; start = end + 1) {
       end = output.indexOf('\0', start);
       const dest = output.slice(start + 3, end);

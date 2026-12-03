@@ -14,6 +14,14 @@ const helper = fileURLToPath(new URL('./bdd_webp.py', import.meta.url));
 export const isWebpCandidate = name => /^evidence\/.*\.(?:png|jpe?g|bmp)$/is.test(name);
 export const webpDestination = name => name.replace(/\.[^.]+$/, '.webp');
 
+export function reserveWebpDestinations(names, file) {
+  // A destination may already be a file or a directory containing other evidence.
+  if (!/\.webp(?:\/|$)/i.test(file)) return;
+  for (const match of file.matchAll(/\.webp(?=\/|$)/gi)) {
+    names.add(file.slice(0, match.index + match[0].length).toLowerCase());
+  }
+}
+
 async function findPillowBatch() {
   const wanted = (process.env.BDD_WEBP_ENCODER || 'auto').toLowerCase();
   if (wanted === 'none') return null;
@@ -48,13 +56,17 @@ async function pillowBatch(command, args) {
   return {
     async convert(source, destination, sourceExtension) {
       try {
-        await new Promise((resolve, reject) => child.stdin.write(JSON.stringify({ source, destination, sourceExtension }) + '\n',
+        await new Promise((resolve, reject) => child.stdin.write(JSON.stringify({ source, destination, sourceExtension, onlySmaller: true }) + '\n',
           err => err ? reject(err) : resolve()));
         return readResponse();
       } catch { return {}; }
     },
     close,
   };
+}
+
+async function verifyImageSource(entry, input) {
+  if (await hashStream(createReadStream(input, sequentialReadOptions(entry.size))) !== entry.sha256) throw new Error(`封存時來源已變動：${entry.name}`);
 }
 
 async function convertImage(entry, batch, staging, cacheKey, privateInputs) {
@@ -64,9 +76,10 @@ async function convertImage(entry, batch, staging, cacheKey, privateInputs) {
   const output = path.join(staging, cacheKey + '.webp');
   if (!privateInputs) await copyFile(entry.path, input, constants.COPYFILE_FICLONE);
   try {
-    if (await hashStream(createReadStream(input, sequentialReadOptions(entry.size))) !== entry.sha256) throw new Error(`封存時來源已變動：${entry.name}`);
+    await verifyImageSource(entry, input);
     // Recompressed aliases share a private payload. Decode each using its logical extension.
     const result = await batch.convert(input, output, privateInputs ? extension : undefined);
+    if (result.notSmaller === true) return { reason: 'not-smaller' };
     if (result.identical === false) return { reason: 'not-identical' };
     if (result.identical !== true) return { reason: 'encoder-failed' };
     const image = await fileEntry('', output, {}, entry.size);
@@ -88,24 +101,32 @@ function replaceData(entry, text) {
 
 const simpleImage = /^evidence\/[a-z0-9_-]+\.(?:png|jpe?g|bmp)$/i;
 
+function completeImagePath(text, start, end) {
+  // Relative Markdown links may reach the evidence folder from a nested document.
+  while (start >= 2 && text.slice(start - 2, start) === './') {
+    start -= text[start - 3] === '.' ? 3 : 2;
+  }
+  const before = text[start - 1], after = text[end];
+  if (before && !/[\s([<"'\x60=:：|]/u.test(before)) return false;
+  if (!after || after === '?' || after === '#') return true;
+  if (before === '<') return after === '>';
+  if (before === '"' || before === "'" || before === '`') return after === before;
+  return /[\s)\]>"'\x60|，。；、]/u.test(after) ||
+    (/[.,;:!]/.test(after) && (end + 1 === text.length || /\s/.test(text[end + 1])));
+}
+
 function rewriteMarkdown(text, pairs, simpleNames) {
   // Both literal and URL-encoded conversion paths start inside evidence/.
   if (!/evidence\//i.test(text)) return null;
   let count = 0;
-  if (simpleNames) {
-    // With a single plain stem there are no overlapping input paths or cascading substitutions.
-    text = text.replace(/evidence\/[a-z0-9_-]+\.(?:png|jpe?g|bmp)/gi, from => {
-      const to = pairs.get(from);
-      if (to === undefined) return from;
-      count++;
-      return to;
-    });
-  } else for (const [from, to] of pairs) {
-    const parts = text.split(from);
-    if (parts.length === 1) continue;
-    count += parts.length - 1;
-    text = parts.join(to);
+  function replace(from, offset, source) {
+    const to = pairs.get(from);
+    if (to === undefined || !completeImagePath(source, offset, offset + from.length)) return from;
+    count++;
+    return to;
   }
+  if (simpleNames) text = text.replace(/evidence\/[a-z0-9_-]+\.(?:png|jpe?g|bmp)/gi, replace);
+  else for (const from of pairs.keys()) text = text.replaceAll(from, replace);
   return count ? { text, count } : null;
 }
 
@@ -114,10 +135,10 @@ function rewriteResult(text, convertedPaths) {
   try { result = JSON.parse(text); } catch { return null; }
   if (result?.contractVersion !== 1 || !Array.isArray(result.scenarios)) return null;
   let count = 0;
-  for (const scenario of result.scenarios) {
-    if (!Array.isArray(scenario?.evidence)) continue;
-    for (let i = 0; i < scenario.evidence.length; i++) {
-      const ref = scenario.evidence[i];
+  for (const row of result.scenarios.concat(Array.isArray(result.engineeringChecks) ? result.engineeringChecks : [])) {
+    if (!Array.isArray(row?.evidence)) continue;
+    for (let i = 0; i < row.evidence.length; i++) {
+      const ref = row.evidence[i];
       if (typeof ref !== 'string') continue;
       const fragment = ref.indexOf('#');
       const name = fragment < 0 ? ref : ref.slice(0, fragment);
@@ -127,7 +148,7 @@ function rewriteResult(text, convertedPaths) {
       }
       if (!to) continue;
       count++;
-      scenario.evidence[i] = to + ref.slice(name.length);
+      row.evidence[i] = to + ref.slice(name.length);
     }
   }
   return count ? { text: JSON.stringify(result, null, 2) + '\n', count } : null;
@@ -155,8 +176,8 @@ async function rewriteReferences(entries, ledger, converted, rewrittenLinks) {
     if (ledgerChanged && entry.name.toLowerCase() === 'masking.json') {
       entries[i] = replaceData(entry, JSON.stringify(ledger, null, 2) + '\n');
     } else {
-      const result = /^coordination\/attempt-[1-9]\d*\/result\.json$/i.test(entry.name);
-      if (!result && !entry.name.toLowerCase().endsWith('.md')) continue;
+      const result = /^(?:coordination\/attempt-[1-9]\d*\/)?result\.json$/i.test(entry.name);
+      if (!result && !/\.(?:md|markdown)$/i.test(entry.name)) continue;
       const bytes = entry.data ?? await readFile(entry.path);
       if (hashBytes(bytes) !== entry.sha256) throw new Error(`封存時來源已變動：${entry.name}`);
       const text = decodeArchiveText(bytes);
@@ -172,7 +193,16 @@ async function rewriteReferences(entries, ledger, converted, rewrittenLinks) {
 export async function optimizeImages(entries, ledger, setting, staging, warnings, { privateInputs = false } = {}) {
   const webp = { encoder: null, converted: 0, skipped: [], savedBytes: 0 };
   const rewrittenLinks = Object.create(null);
-  if (setting === 'off' || (setting !== 'required' && !entries.some(e => isWebpCandidate(e.name)))) {
+  if (setting === 'off') {
+    return { webp, rewrittenLinks, verifiedOriginalSha256: [] };
+  }
+  const candidates = [], names = new Set();
+  for (const [i, { name }] of entries.entries()) {
+    if (isWebpCandidate(name)) candidates.push(i);
+    reserveWebpDestinations(names, name);
+  }
+  if (setting !== 'required' && candidates.every(i => names.has(webpDestination(entries[i].name).toLowerCase()))) {
+    webp.skipped = candidates.map(i => ({ file: entries[i].name, reason: 'name-conflict' }));
     return { webp, rewrittenLinks, verifiedOriginalSha256: [] };
   }
   const batch = await findPillowBatch();
@@ -184,13 +214,9 @@ export async function optimizeImages(entries, ledger, setting, staging, warnings
   webp.encoder = 'pillow';
   const converted = [];
   try {
-    const names = new Set();
-    for (const { name } of entries) {
-      if (/\.webp$/i.test(name)) names.add(name.toLowerCase());
-    }
     const cache = new Map();
-    for (const [i, entry] of entries.entries()) {
-      if (!isWebpCandidate(entry.name)) continue;
+    for (const i of candidates) {
+      const entry = entries[i];
       const name = webpDestination(entry.name);
       if (names.has(name.toLowerCase())) {
         webp.skipped.push({ file: entry.name, reason: 'name-conflict' });
@@ -201,6 +227,9 @@ export async function optimizeImages(entries, ledger, setting, staging, warnings
       if (!cache.has(cacheKey)) {
         if (typeof staging === 'function') staging = await staging();
         cache.set(cacheKey, await convertImage(entry, batch, staging, cacheKey, privateInputs));
+      } else if (!privateInputs && cache.get(cacheKey).image) {
+        // A second checkout file may have been edited since both were inventoried.
+        await verifyImageSource(entry, entry.path);
       }
       const { image, reason } = cache.get(cacheKey);
       if (reason) { webp.skipped.push({ file: entry.name, reason }); continue; }

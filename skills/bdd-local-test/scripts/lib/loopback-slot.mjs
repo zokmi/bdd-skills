@@ -39,11 +39,14 @@ const validSlot = n => Number.isInteger(n) && n >= 2 && n <= 254;
 const dirKey = dir => process.platform === 'win32' ? path.resolve(dir).toLowerCase() : path.resolve(dir);
 
 function readOptional(file) {
-  try { return fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''); }
+  let bytes;
+  try { bytes = fs.readFileSync(file); }
   catch (err) {
     if (err.code === 'ENOENT') return null;
     throw err;
   }
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+  catch { throw new Error('無效的 UTF-8 slot 登記：' + file); }
 }
 
 function readSlot(dir) {

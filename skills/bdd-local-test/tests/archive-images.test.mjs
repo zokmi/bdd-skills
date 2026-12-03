@@ -64,7 +64,22 @@ test('archive batches conversions, reuses validated images by content and format
     readStream.mock.resetCalls();
     stat.mock.resetCalls();
     const ledger = parseMaskLedger('{}'), warnings = [];
-    const { webp } = await optimizeImages(entries, ledger, 'auto', dir, warnings);
+    function linkCases(name, extension) {
+      return [
+        '[image](evidence/' + name + extension + '?download=1#sample)',
+        '<img src="./evidence/' + name + extension + '">',
+        '[nested](../evidence/' + name + extension + ')',
+        '[metadata](evidence/' + name + '.png.meta.txt)',
+        '[other](https://example.invalid/evidence/' + name + '.png)',
+        '[sibling](other/evidence/' + name + '.png)',
+        '[basename](' + name + '.png)',
+        '[longer](<evidence/' + name + '.png file.txt>)',
+      ].join('\n');
+    }
+    entries.push(textEntry('inspection.markdown', linkCases('alias', '.png')));
+    const { webp, rewrittenLinks: smallRewrites } = await optimizeImages(entries, ledger, 'auto', dir, warnings);
+    assert.equal(entries.at(-1).data.toString(), linkCases('alias', '.webp'));
+    assert.equal(smallRewrites['inspection.markdown'], 3);
     assert.equal(spawn.mock.callCount(), 1);
     assert.equal(webp.encoder, 'pillow');
     assert.equal(webp.converted, 2);
@@ -99,14 +114,39 @@ test('archive batches conversions, reuses validated images by content and format
     many.push(textEntry('REPORT.md', markdown), textEntry('coordination/attempt-1/result.json',
       JSON.stringify({ contractVersion: 1, scenarios: [{ evidence: refs }] })));
     const normalize = t.mock.method(path.posix, 'normalize');
+    const resultText = JSON.stringify({ contractVersion: 1, scenarios: [], engineeringChecks: [
+      { id: 'thumbnail', evidence: ['evidence/view-1.png#inspection', 'REPORT.md#thumbnail'] },
+    ] });
+    many.push(textEntry('result.json', resultText), textEntry('checks.markdown', linkCases('view-0', '.png')),
+      textEntry('fixtures/result.json', resultText));
     const { rewrittenLinks } = await optimizeImages(many, ledger, 'auto', dir, []);
-    assert.deepEqual(many.at(-2).data.toString(), markdown.replace(/evidence\/view-\d+\.png/g, s => s.replace('.png', '.webp')));
-    assert.deepEqual(JSON.parse(many.at(-1).data).scenarios[0].evidence,
+    const contents = new Map(many.filter(e => e.data).map(e => [e.name, e.data.toString()]));
+    assert.deepEqual(contents.get('REPORT.md'), markdown.replace(/evidence\/view-\d+\.png/g, s => s.replace('.png', '.webp')));
+    assert.deepEqual(JSON.parse(contents.get('coordination/attempt-1/result.json')).scenarios[0].evidence,
       ['evidence/view-0.webp#sample', 'evidence/view-2.webp', 'evidence/view-3.webp', 'evidence/view-4.webp', 'report.md']);
+    assert.deepEqual(JSON.parse(contents.get('result.json')).engineeringChecks[0].evidence,
+      ['evidence/view-1.webp#inspection', 'REPORT.md#thumbnail']);
+    assert.equal(contents.get('checks.markdown'), linkCases('view-0', '.webp'));
+    assert.equal(contents.get('fixtures/result.json'), resultText);
     assert.equal(rewrittenLinks['REPORT.md'], 13);
     assert.equal(rewrittenLinks['coordination/attempt-1/result.json'], 4);
+    assert.equal(rewrittenLinks['result.json'], 1);
+    assert.equal(rewrittenLinks['checks.markdown'], 3);
     assert.ok(!normalize.mock.calls.some(({ arguments: [ref] }) => ref === 'evidence/view-0.png'));
     normalize.mock.restore();
+    const stem = '訂 單';
+    const encoded = encodeURIComponent(stem);
+    const complexLinks = ext => '[raw](<evidence/' + stem + ext + '>) [encoded](evidence/' + encoded + ext +
+      '#view) [other](evidence/' + encoded + '.png.meta.txt)';
+    const complex = [{ ...common, name: 'evidence/' + stem + '.png' }, textEntry('links.md', complexLinks('.png'))];
+    const revised = await optimizeImages(complex, ledger, 'auto', dir, []);
+    assert.equal(complex[1].data.toString(), complexLinks('.webp'));
+    assert.equal(revised.rewrittenLinks['links.md'], 2);
+    const stalePath = path.join(dir, 'stale-alias.png');
+    await writeFile(stalePath, 'valid');
+    const stale = await fileEntry('evidence/stale-alias.png', stalePath);
+    await writeFile(stalePath, 'edited after inventory');
+    await assert.rejects(optimizeImages([common, stale], ledger, 'auto', dir, []), /來源已變動：evidence\/stale-alias\.png/);
     const invalidSource = path.join(dir, 'bad.png');
     await writeFile(invalidSource, 'directory');
     const invalid = await fileEntry('evidence/bad.png', invalidSource);
@@ -123,6 +163,22 @@ test('archive batches conversions, reuses validated images by content and format
     syncBuiltinESMExports();
     if (previous === undefined) delete process.env.BDD_WEBP_ENCODER;
     else process.env.BDD_WEBP_ENCODER = previous;
+  }
+});
+
+test('occupied WebP files and directories keep originals without starting an automatic encoder', async t => {
+  const spawn = t.mock.method(childProcess, 'spawn', () => assert.fail('No image can be converted'));
+  syncBuiltinESMExports();
+  try {
+    const entries = ['evidence/a.png', 'evidence/b.jpg', 'evidence/A.WebP', 'evidence/B.webp/sub.webp/notes.md']
+      .map(name => ({ name, sha256: name, size: 1 }));
+    const { webp } = await optimizeImages(entries, {}, 'auto', () => assert.fail('No staging needed'), []);
+    assert.equal(webp.encoder, null);
+    assert.deepEqual(webp.skipped, entries.slice(0, 2).map(({ name: file }) => ({ file, reason: 'name-conflict' })));
+    assert.equal(deduplicate(entries).stored.length, 4);
+  } finally {
+    spawn.mock.restore();
+    syncBuiltinESMExports();
   }
 });
 
@@ -216,6 +272,33 @@ test('Pillow keeps transparent RGB exact and rejects unsupported depths, oversiz
     '        assert codec["_same_rgba"](a,b) == (a.tobytes() == b.tobytes())',
     'result = codec["convert"](str(src),str(dst))',
     'assert result["identical"] and result["webpBytes"] < result["sourceBytes"]',
+    'alias = folder / "same.png"; alias.hardlink_to(src)',
+    'original = src.read_bytes()',
+    'for same in [src, alias]:',
+    '    try: codec["convert"](src,same)',
+    '    except ValueError as error: assert "same file" in str(error)',
+    '    else: raise AssertionError("source was overwritten")',
+    '    assert src.read_bytes() == original',
+    'with Image.new("RGB",(100,50),"blue") as image:',
+    '    oriented = folder / "orientation.jpg"; exif = Image.Exif(); exif[274] = 6; image.save(oriented,exif=exif)',
+    '    try: codec["convert"](oriented,folder/"rotated.webp")',
+    '    except ValueError as error: assert "orientation" in str(error)',
+    '    else: raise AssertionError("rotated source was flattened")',
+    '    assert not (folder/"rotated.webp").exists()',
+    '    from PIL import ImageCms',
+    '    icc = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()',
+    '    profiled = folder / "profile.png"; image.save(profiled,icc_profile=icc)',
+    '    assert codec["convert"](profiled,dst)["identical"]',
+    '    with Image.open(dst) as image_out: assert image_out.info["icc_profile"] == icc',
+    'import random',
+    'with Image.frombytes("RGB",(128,128),random.Random(7).randbytes(128*128*3)) as noise:',
+    '    jpg = folder / "noise.jpg"; noise.save(jpg,quality=20)',
+    'from unittest.mock import Mock',
+    'rgba = Mock(wraps=codec["_rgba"])',
+    'with patch.dict(codec["convert"].__globals__, {"_rgba": rgba}):',
+    '    result = codec["convert"](jpg,dst,only_smaller=True)',
+    '    assert result["notSmaller"] and result["webpBytes"] >= result["sourceBytes"]',
+    '    assert rgba.call_count == 1, "unneeded WebP decode"',
   ].join('\n'), helper, dir], { encoding: 'utf8', windowsHide: true });
   assert.equal(check.status, 0, check.stderr);
 });

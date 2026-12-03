@@ -47,6 +47,9 @@ test('one named CLI session probes before restoring state and reports command er
     } else if (args[0] === 'list') {
       const browsers = fs.existsSync('active') ? [{ name: '${isolationId}' }] : [];
       console.log(JSON.stringify({ browsers }));
+    } else if ((args[0] === 'open' || args[0] === 'close') && fs.existsSync('fail-' + args[0])) {
+      console.log(JSON.stringify({ isError: true, error: 'fixture ' + args[0] + ' failure' }));
+      process.exitCode = 1;
     } else if (args[0] === 'state-load' && !fs.existsSync(args[1])) {
       console.log(JSON.stringify({ isError: true, error: 'missing storage state' }));
       process.exitCode = 1;
@@ -63,23 +66,40 @@ test('one named CLI session probes before restoring state and reports command er
     assert.equal(session.probe.matched.isolationId, isolationId);
     await assert.rejects(session.run('click', 'e1'), /missing ref/);
     assert.deepEqual(await session.run('snapshot'), { result: 'done' });
-  } finally { await session.close(); }
+    fs.writeFileSync(path.join(root, 'fail-close'), '');
+    await assert.rejects(session.close(), /fixture close failure/);
+    assert.equal(session.closed(), false);
+    fs.unlinkSync(path.join(root, 'fail-close'));
+  } finally {
+    const closing = session.close();
+    await assert.rejects(session.run('snapshot'), /closed or is closing/);
+    const [, reply] = await Promise.all([closing, session.run('close'), session.close()]);
+    assert.deepEqual(reply, { result: 'done' });
+  }
   assert.equal(stat.mock.calls.filter(call => call.arguments[0] === cliPath).length, 1);
   stat.mock.restore();
   assert.equal(session.closed(), true);
+  await assert.rejects(session.run('snapshot'), /closed or is closing/);
   const logPath = path.join(root, 'calls.jsonl');
   const calls = () => fs.readFileSync(logPath, 'utf8').trim().split('\n').map(line => JSON.parse(line));
   assert.deepEqual(calls(), [['list'], ['open', '--config=' + configPath], ['goto', session.probe.ready.url],
-    ['state-load', storageState], ['click', 'e1'], ['snapshot'], ['close']]);
+    ['state-load', storageState], ['click', 'e1'], ['snapshot'], ['close'], ['close']]);
   fs.writeFileSync(logPath, '');
   fs.writeFileSync(path.join(root, 'active'), '');
   await assert.rejects(openWorktreeCli(manifest), /already open/);
   assert.deepEqual(calls(), [['list']]);
 
   fs.unlinkSync(path.join(root, 'active'));
+  fs.writeFileSync(path.join(root, 'fail-open'), '');
+  fs.writeFileSync(path.join(root, 'fail-close'), '');
+  await assert.rejects(openWorktreeCli(manifest), error => error instanceof AggregateError &&
+    error.errors[0].message.includes('fixture open failure') && error.errors[1].message.includes('fixture close failure'));
+  fs.writeFileSync(logPath, '');
   fs.unlinkSync(storageState);
-  await assert.rejects(openWorktreeCli(manifest), /missing storage state/);
-  assert.deepEqual(calls().slice(-2), [['state-load', storageState], ['close']]);
+  await assert.rejects(openWorktreeCli(manifest), /storage state/);
+  fs.writeFileSync(storageState, '');
+  await assert.rejects(openWorktreeCli(manifest), /storage state/);
+  assert.equal(fs.readFileSync(logPath, 'utf8'), '');
 });
 
 function request(url, host = url.host) {

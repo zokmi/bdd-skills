@@ -62,7 +62,10 @@ async function readSource(source) {
   if (reportValidation) {
     await reportValidation.verifyReportEvidence(entries, ledger, verification.rounds, smallReport);
   } else if (!scenarios.length && !entries.some(e => /\.feature$/i.test(e.name))) {
-    throw new Error('缺少情境：沒有 .feature 或受測 scenarios');
+    const checks = last?.engineeringChecks;
+    if (!Array.isArray(checks) || !checks.length || checks.some(id => typeof id !== 'string' || !id.trim())) {
+      throw new Error('缺少情境或工程檢查：沒有 .feature、受測 scenarios 或工程檢查編號');
+    }
   }
   const unmasked = evidence.filter(e => isEvidenceImage(e.name) &&
     String(maskRecord(ledger, e.name)?.sha256).toUpperCase() !== e.sha256).map(e => e.name);
@@ -78,14 +81,14 @@ export async function archiveCommand(args) {
   const topic = safePathComponent(path.basename(source));
   const { repo, worktrees } = repository(source);
   const warnings = [];
-  const { entries, ledger, last, scenarios, flattened, legacy, unmasked } = await readSource(source);
-  const fileCount = entries.length;
   const settings = loadBddOutputConfig(source, worktrees[0]);
   const { config } = settings;
   const setting = String(config.webp ?? 'auto').toLowerCase();
   if (!['auto', 'off'].includes(setting)) throw new Error(`.bdd/config.json 的 webp 只能是 auto 或 off：${setting}`);
   const reason = options['allow-unmasked-reason'];
   if (reason !== undefined && !reason.trim()) throw new Error('--allow-unmasked-reason 必須寫明理由');
+  const { entries, ledger, last, scenarios, flattened, legacy, unmasked } = await readSource(source);
+  const fileCount = entries.length;
   const maskRequired = Boolean(config.mask?.required ?? true);
   if (unmasked.length && maskRequired && !reason) {
     throw new Error(`有 ${unmasked.length} 張圖片沒有有效的遮罩紀錄，不能封存：\n  ${unmasked.slice(0, 20).join('\n  ')}\n請以 node bdd.mjs mask-evidence 套用或登記遮罩`);

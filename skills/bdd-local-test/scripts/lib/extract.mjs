@@ -53,7 +53,7 @@ function inspectEntry(file, directory) {
 
 async function boundedBytes(entry, sizeError) {
   let data, size = 0;
-  for await (const bytes of await entry.open()) {
+  for await (const bytes of await (entry.chunks ? entry.chunks() : entry.open())) {
     if (size + bytes.length > entry.size) throw new Error(sizeError);
     if (!bytes.length) continue;
     if (!data) {
@@ -154,6 +154,7 @@ export async function planArchiveInventory(entries, destination, {
       if (item.expectedHash) throw new Error('封存 manifest 的檔案路徑重複：' + name);
       const digest = record?.sha256;
       if (typeof digest !== 'string') throw new Error('封存 SHA-256 無效：' + name);
+      if (Object.hasOwn(record, 'size') && record.size !== item.size) throw new Error('封存 manifest 的檔案大小不符：' + name);
       if (digest !== lastDigest) {
         if (!/^[a-f0-9]{64}$/i.test(digest)) throw new Error('封存 SHA-256 無效：' + name);
         normalizedDigest = digest.toUpperCase();
@@ -169,21 +170,33 @@ export async function planArchiveInventory(entries, destination, {
     }
   }
   const checkedParents = new Set();
+  const rootKey = pathKey(destination);
   let previousParent;
-  for (const [fileKey, item] of files) {
-    if (directories.has(fileKey)) throw new Error('封存檔案與目錄路徑衝突：' + item.file);
-    // The ZIP file map is complete. A checked directory's ancestors are safe too.
-    const parent = path.dirname(item.file);
-    if (parent === previousParent) continue;
+  function checkParents(parent) {
+    if (parent === previousParent) return;
     previousParent = parent;
-    for (let dir = parent; dir !== destination; dir = path.dirname(dir)) {
+    for (let dir = parent; ; dir = path.dirname(dir)) {
       const key = pathKey(dir);
-      if (checkedParents.has(key)) break;
-      if (files.has(key)) throw new Error('封存檔案與目錄路徑衝突：' + dir);
+      if (key === rootKey || checkedParents.has(key)) break;
+      if (files.has(key) || key === headerKey) throw new Error('封存檔案與目錄路徑衝突：' + dir);
       // Always cache direct parents for siblings. Bound extra keys for deep ZIP names.
       if (dir === parent || checkedParents.size < files.size) checkedParents.add(key);
     }
   }
+  for (const item of files.values()) {
+    checkParents(path.dirname(item.file));
+    if (item.original && item.expectedHash) {
+      const source = item.original;
+      const expected = source.expectedHash ?? source.aliasHash;
+      if (expected && item.expectedHash !== expected) throw new Error('還原後內容不符（alias SHA-256）：' + item.file);
+      source.aliasHash = item.expectedHash;
+    }
+  }
+  for (const dir of directories) {
+    if (files.has(dir) || dir === headerKey) throw new Error('封存檔案與目錄路徑衝突：' + dir);
+    checkParents(path.dirname(dir));
+  }
+  if (header) checkParents(path.dirname(headerKey));
   return { files, manifest, folder, verifiedFiles };
 }
 
@@ -265,7 +278,10 @@ export async function expandArchive({
     if (destinationExists) {
       for (const item of files.values()) {
         const payload = item.original ?? item;
-        if (!payload.needsStaging && !inspect(item.file, false)) payload.needsStaging = true;
+        if (payload.needsStaging) continue;
+        const stat = inspect(item.file, false);
+        if (!stat) payload.needsStaging = true;
+        else if (stat.size !== item.size) throw new Error('目的地已有同名但內容不同的檔案，不覆蓋：' + item.file);
       }
     }
     ensureDirectory(destination, createdDirs);
@@ -296,7 +312,7 @@ export async function expandArchive({
         item.staged = stagedPath();
         item.hash = await stageEntry(item.entry, item.staged);
       } else {
-        item.hash = await hashStream(await item.entry.open());
+        item.hash = await hashStream(await item.entry.chunks());
       }
       if (item.expectedHash && item.hash !== item.expectedHash) throw new Error('還原後內容不符：' + item.file);
       item.existing = await identicalExisting(item);

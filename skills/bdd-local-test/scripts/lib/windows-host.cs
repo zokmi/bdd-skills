@@ -231,6 +231,37 @@ internal static class WindowsHost
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern uint WaitForSingleObject(SafeWaitHandle process, uint timeout);
 
+    // Verification only needs the selected PIDs and WMI's microsecond precision.
+    // A PID that cannot be inspected remains in the report with an unknown identity.
+    private static List<object> Identities(string[] args)
+    {
+        const int QueryLimited = 0x1000, NoSuchProcess = 87;
+        var rows = new List<object>();
+        for (int i = 1; i < args.Length; i++)
+        {
+            int pid = Int32.Parse(args[i], Invariant);
+            string created = null;
+            using (var handle = OpenProcess(QueryLimited, false, pid))
+            {
+                if (handle.IsInvalid)
+                {
+                    if (Marshal.GetLastWin32Error() == NoSuchProcess) continue;
+                }
+                else
+                {
+                    long birth, exit, kernel, user;
+                    if (GetProcessTimes(handle, out birth, out exit, out kernel, out user))
+                    {
+                        if (exit != 0) continue;
+                        created = (birth - birth % 10).ToString(Invariant);
+                    }
+                }
+            }
+            rows.Add(new { pid = pid, created = created });
+        }
+        return rows;
+    }
+
     private sealed class PinnedProcess : IDisposable
     {
         public readonly int Pid;
@@ -347,10 +378,11 @@ internal static class WindowsHost
             if (args.Length == 3 && args[0] == "lock") { HoldLocks(args[1], args[2]); return 0; }
             if (args.Length == 1 && args[0] == "listeners") result = Listeners();
             else if (args.Length == 1 && args[0] == "processes") result = Processes(true);
+            else if (args.Length >= 1 && args[0] == "identities") result = Identities(args);
             else if (args.Length >= 1 && args[0] == "names") result = Names(args);
             else if (args.Length == 3 && args[0] == "terminate")
                 result = StopTree(Int32.Parse(args[1], Invariant), Int64.Parse(args[2], Invariant));
-            else throw new ArgumentException("Expected lock, listeners, names, processes or terminate");
+            else throw new ArgumentException("Expected lock, listeners, names, processes, identities or terminate");
             Console.WriteLine(new JavaScriptSerializer { MaxJsonLength = Int32.MaxValue }.Serialize(result));
             return 0;
         }

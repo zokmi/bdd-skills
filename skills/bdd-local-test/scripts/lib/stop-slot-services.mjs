@@ -11,20 +11,25 @@ const launcherName = /^(node|dotnet)(\.exe)?$/i;
 // backslash; an odd final backslash escapes the quote itself.
 function argumentsOf(commandLine) {
   const args = [];
-  let token = '', quoted = false;
+  let token = '', quoted = false, started = false;
   for (const part of (commandLine || '').match(/\\*"|[^ \t"\\]+|\\+|[ \t]+/g) || []) {
     if (part.endsWith('"')) {
+      started = true;
       const slashes = part.length - 1;
       token += '\\'.repeat(Math.floor(slashes / 2));
       if (slashes % 2) token += '"';
       else quoted = !quoted;
     } else if (!quoted && /^[ \t]/.test(part)) {
-      if (token) args.push(token);
+      if (started) args.push(token);
       token = '';
-    } else token += part;
+      started = false;
+    } else {
+      token += part;
+      started = true;
+    }
   }
   if (quoted) return [];
-  if (token) args.push(token);
+  if (started) args.push(token);
   return args;
 }
 
@@ -33,9 +38,12 @@ function inside(root, candidate) {
   return rel !== '' && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
 }
 
-function ownedPath(root, candidate) {
+function ownedPath(root, candidate, directory = false) {
   if (!candidate || !path.isAbsolute(candidate) || !inside(root, candidate)) return false;
-  try { return inside(root, fs.realpathSync.native(candidate)); }
+  try {
+    const real = fs.realpathSync.native(candidate);
+    return inside(root, real) && (!directory || fs.statSync(real).isDirectory());
+  }
   catch { return false; }
 }
 
@@ -55,7 +63,7 @@ function browserProfile(root, proc) {
     if (/^--user-data-dir=/i.test(arg)) profiles.push(arg.slice(arg.indexOf('=') + 1));
     else if (/^--user-data-dir$/i.test(arg)) profiles.push(args[i + 1]);
   }
-  return profiles.length === 1 && ownedPath(root, profiles[0]) ? profiles[0] : null;
+  return profiles.length === 1 && ownedPath(root, profiles[0], true) ? profiles[0] : null;
 }
 
 function identifiable(proc) {
@@ -70,19 +78,21 @@ function protectedTrees(processes, pids) {
     let proc = processes.get(pid);
     while (proc && !blocked.has(proc.pid)) {
       blocked.add(proc.pid);
-      proc = processes.get(proc.parentPid);
+      const parent = processes.get(proc.parentPid);
+      if (identifiable(parent) && identifiable(proc) && BigInt(parent.created) > BigInt(proc.created)) break;
+      proc = parent;
     }
   }
   return blocked;
 }
 
-function launcher(root, proc, processes, protectedPids) {
+function launcher(proc, processes, protectedPids, isOwned) {
   const visited = new Set([proc.pid]);
   let top = proc;
   for (;;) {
     const parent = processes.get(top.parentPid);
     if (!identifiable(parent) || protectedPids.has(parent.pid) || visited.has(parent.pid) || BigInt(parent.created) > BigInt(top.created) ||
-        !launcherName.test(parent.name) || !ownedService(root, parent)) return top;
+        !launcherName.test(parent.name) || !isOwned(parent)) return top;
     visited.add(parent.pid);
     top = parent;
   }
@@ -102,6 +112,12 @@ export async function stopSlotServices(checkout, { ports, dryRun, isolate }, hos
     remainingPids: [], terminationErrors: [] };
   const targets = new Map();
   const processes = new Map((await host.listProcesses()).map(proc => [proc.pid, proc]));
+  const ownership = new Map();
+  function isOwned(proc) {
+    if (!proc) return false;
+    if (!ownership.has(proc)) ownership.set(proc, ownedService(root, proc));
+    return ownership.get(proc);
+  }
   const foreignBrowsers = [];
   const ownedBrowsers = [];
   for (const proc of processes.values()) {
@@ -112,7 +128,7 @@ export async function stopSlotServices(checkout, { ports, dryRun, isolate }, hos
   const listeners = await host.listListeners();
   const localOwners = new Set(listeners.filter(l => l.address === ip).map(l => l.pid));
   const foreign = listeners.filter(l => l.address !== ip);
-  const unownedListeners = listeners.filter(l => l.address !== ip || !ownedService(root, processes.get(l.pid)));
+  const unownedListeners = listeners.filter(l => l.address !== ip || !isOwned(processes.get(l.pid)));
   const protectedServices = protectedTrees(processes, foreignBrowsers.concat(unownedListeners.map(l => l.pid)));
   // A persistent Chromium profile can expose its own debugging endpoint on
   // localhost. A process serving both slot and non-slot addresses is shared.
@@ -134,8 +150,8 @@ export async function stopSlotServices(checkout, { ports, dryRun, isolate }, hos
     const row = { port, address, pid, process: proc?.name ?? null };
     if (address !== ip) {
       if (address === '0.0.0.0' || address === '::') report.skipped.push({ ...row, reason: '綁全部 IP，非本 worktree 專屬' });
-    } else if (identifiable(proc) && ownedService(root, proc) && !protectedServices.has(pid)) {
-      const top = launcher(root, proc, processes, protectedServices);
+    } else if (identifiable(proc) && isOwned(proc) && !protectedServices.has(pid)) {
+      const top = launcher(proc, processes, protectedServices, isOwned);
       targets.set(top.pid, top);
       report.stopped.push({ ...row, killedRootPid: top.pid, killedRoot: top.name });
     } else if (!targets.has(pid)) {
@@ -152,9 +168,11 @@ export async function stopSlotServices(checkout, { ports, dryRun, isolate }, hos
     catch (error) { report.terminationErrors.push({ pid, reason: error.message }); }
   }
   const deadline = Date.now() + 2000;
+  const targetPids = [...targets.keys()];
   for (;;) {
-    const current = await host.listProcesses();
-    report.remainingPids = current.filter(p => targets.has(p.pid) && targets.get(p.pid).created === p.created).map(p => p.pid);
+    const current = host.listProcessIdentities ? await host.listProcessIdentities(targetPids) : await host.listProcesses();
+    report.remainingPids = current.filter(p => targets.has(p.pid) &&
+      (!identifiable(p) || targets.get(p.pid).created === p.created)).map(p => p.pid);
     report.remaining = ports.length ? remainingPorts(await host.listListeners()) : [];
     if (!report.remainingPids.length && !report.remaining.length) break;
     if (report.terminationErrors.length || Date.now() >= deadline) break;

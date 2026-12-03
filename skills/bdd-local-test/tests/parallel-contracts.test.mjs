@@ -48,6 +48,13 @@ test('rejects invalid nested types, extra fields, and conditional result violati
   reject('result', '/scenarios/0/evidence', r => { r.scenarios[0].status = 'passed'; r.scenarios[0].evidence = []; });
   reject('result', '/scenarios/0/reason', r => { r.scenarios[0].status = 'blocked'; r.scenarios[0].reason = null; });
   reject('result', '/scenarios/0/actual', r => { r.scenarios[0].status = 'failed'; r.scenarios[0].actual = null; });
+  reject('result', '/scenarios/0/expected', r => { r.scenarios[0].expected = null; });
+  reject('result', '/scenarios/0/actual', r => { r.scenarios[0].actual = ' \n\t'; });
+  reject('result', '/scenarios/0/reason', r => { Object.assign(r.scenarios[0], { status: 'blocked', reason: '　' }); });
+  const a = structuredClone(examples[0]);
+  a.resources.push({ ...a.resources[0], id: a.resources[0].id.toUpperCase() });
+  writeFileSync(file, JSON.stringify(a));
+  assert.throws(() => readContract(file, 'assignment'), /Duplicate assigned resource ID/);
 });
 
 test('parse errors identify the file without echoing malformed document contents', t => {

@@ -28,14 +28,16 @@ function readSelection(reference, runId) {
     throw new Error('Expected a batch selection for this runId and issue: ' + reference.path);
   }
   const engineering = selection.engineeringChecks === undefined ? [] : validateEngineeringChecks(selection.engineeringChecks, selection.paths);
+  const clear = rows => rows === undefined || (Array.isArray(rows) && rows.length === 0);
   if (selection.bddStatus !== 'PENDING' || !['TARGETED', 'FULL'].includes(selection.level) || selection.staticPassed !== true ||
-      selection.blockers?.length || selection.lint?.length ||
+      !clear(selection.blockers) || !clear(selection.lint) ||
       !Array.isArray(selection.selected) || !(selection.selected.length || engineering.length)) {
     throw new Error('Batch selection is not ready for dispatch: ' + reference.path);
   }
   const { repo, base, head, revision } = selection;
-  if (typeof repo !== 'string' || !path.isAbsolute(repo) || !commitId.test(base) || !commitId.test(head) ||
-      revision?.head !== head || (revision.dirtySha256 !== null && !sha256.test(revision.dirtySha256))) {
+  if (typeof repo !== 'string' || !path.isAbsolute(repo) || typeof base !== 'string' || !commitId.test(base) ||
+      typeof head !== 'string' || !commitId.test(head) || revision?.head !== head ||
+      (revision.dirtySha256 !== null && (typeof revision.dirtySha256 !== 'string' || !sha256.test(revision.dirtySha256)))) {
     throw new Error('Invalid batch selection repo, base or candidate revision: ' + reference.path);
   }
   return { repo, base, revision, issue: selection.issue, selected: selection.selected, engineering };

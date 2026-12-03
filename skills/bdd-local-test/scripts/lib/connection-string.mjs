@@ -31,8 +31,9 @@ function toMssqlConfig(text, { requestTimeout = 120000 } = {}) {
   const values = parseConnectionString(text);
   const bool = { true: true, yes: true, false: false, no: false };
   // Preserve last occurrence even when it uses an alias.
+  const lastKeys = Object.keys(values).reverse();
   function last(...keys) {
-    const key = Object.keys(values).reverse().find((key) => keys.includes(key));
+    const key = lastKeys.find(key => keys.includes(key));
     return key === undefined ? undefined : values[key];
   }
   const windows = last('integrated security', 'integratedsecurity', 'trusted_connection', 'trusted connection');

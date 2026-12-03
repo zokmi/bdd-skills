@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { appendIndexEvents, archiveIssue, previousArchives, readArchiveStates, withIndexLock } from '../scripts/lib/archive-index.mjs';
 import { archiveIndexCommand } from '../scripts/lib/archive-manager.mjs';
+import { archiveCommandJson } from './archive-command-fixture.mjs';
 
 const exec = promisify(execFile);
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
@@ -57,6 +58,21 @@ test('consecutive and interleaved status events resolve each repeated absolute a
   assert.deepEqual(state.attachments, [38]);
   assert.deepEqual(second.attachments, [39]);
   assert.equal(calls, 2);
+});
+
+test('replay rejects malformed UTF-8 and a short snapshot ending at a valid event boundary', async t => {
+  const { root, index } = await fixture(t);
+  await mkdir(root);
+  // A replacement character in an archive path could otherwise merge distinct records.
+  await writeFile(index, Buffer.concat([Buffer.from('{"event":"created","archive":"'), Buffer.from([0xff]), Buffer.from('.zip"}')]));
+  await assert.rejects(readArchiveStates(index), /utf-8/i);
+  const created = '{"event":"created","archive":"first.zip"}\n';
+  const status = '{"event":"status","archive":"first.zip","status":"superseded"}\n';
+  await writeFile(index, created + status);
+  const hook = t.mock.method(fs, 'createReadStream', () => Readable.from([Buffer.from(created)]));
+  syncBuiltinESMExports();
+  try { await assert.rejects(readArchiveStates(index), /索引讀取不完整/); }
+  finally { hook.mock.restore(); syncBuiltinESMExports(); }
 });
 
 test('large filtered index replay hashes only the captured bytes in bounded sequential reads', async t => {
@@ -119,7 +135,7 @@ async function importFixture(t) {
 
 test('replays historical BOM-prefixed events, preserves the first issue hash and retains attachments', async t => {
   const { root, index, run } = await fixture(t);
-  const empty = await run('--list', '--archive-root', 'store');
+  const empty = await archiveCommandJson(t, archiveIndexCommand, ['--list', '--archive-root', path.relative(process.cwd(), root)]);
   assert.deepEqual(empty, { archiveRoot: root, count: 0, archives: [] });
   await assert.rejects(readdir(root), { code: 'ENOENT' });
   const archive = path.join(root, '42', 'legacy', 'one.zip');
@@ -145,7 +161,7 @@ test('replays historical BOM-prefixed events, preserves the first issue hash and
   const marked = await run('--mark', '--archive', archive, '--status', 'uploaded', '--attachment', ' a, b', '--attachment', 'c');
   assert.deepEqual(marked.attachments, ['a', 'b', 'c']);
   assert.equal(marked.previousStatus, 'uploaded-verified');
-  assert.equal((await run('--list', '--archive', archive)).archives[0].status, 'uploaded');
+  assert.equal((await archiveCommandJson(t, archiveIndexCommand, ['--list', '--archive', archive])).archives[0].status, 'uploaded');
 });
 
 test('resolves literal home paths for an archive root and a repository', async t => {
@@ -174,7 +190,8 @@ test('brief listings round-trip root-relative and external archive paths to indi
   ];
   await writeFile(index, events.map(event => JSON.stringify(event)).join('\n'));
   const list = ['--list', '--archive', inside];
-  const full = await run(...list);
+  const query = (...args) => archiveCommandJson(t, archiveIndexCommand, args);
+  const full = await query(...list);
   assert.deepEqual(full.archives.map(row => row.archive), [inside, outside]);
   const brief = await run(...list, '--brief', '--issue', '42', '--topic', 'orders');
   assert.deepEqual(brief, { archiveRoot: root, count: 2, archives: [
@@ -182,13 +199,6 @@ test('brief listings round-trip root-relative and external archive paths to indi
       attachments: ['att-1'], legacy: true, recompressed: true },
     { archive: outside, issue: '42', topic: 'Orders', status: 'local-only', exists: false, attachments: [] },
   ] });
-  let printed;
-  t.mock.method(console, 'log', value => { printed = JSON.parse(value); });
-  async function query(...args) {
-    printed = undefined;
-    await archiveIndexCommand(args);
-    return printed;
-  }
   for (const [i, row] of brief.archives.entries()) {
     assert.deepEqual(await query('--list', '--archive-root', root, '--entry', row.archive),
       { archiveRoot: root, count: 1, archives: [full.archives[i]] });
@@ -239,10 +249,32 @@ test('issue and topic replay preserves first creation order and handles re-regis
   assert.deepEqual(eligible.map(s => s.archive), [first, second, newer]);
 });
 
+test('archive listings distinguish files from directories and reject blank filters and locations', async t => {
+  const { root, index } = await fixture(t);
+  const directory = path.join(root, 'old.zip');
+  await mkdir(directory, { recursive: true });
+  const alias = path.join(root, 'archive-link.zip');
+  await symlink(directory, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  await writeFile(index, [directory, alias].map(archive => JSON.stringify({ event: 'created', archive })).join('\n'));
+  const list = ['--list', '--archive-root', root];
+  const result = await archiveCommandJson(t, archiveIndexCommand, [...list, '--brief']);
+  assert.deepEqual(result.archives.map(row => row.exists), [false, false]);
+  for (const key of ['repo', 'archive', 'archive-root', 'entry', 'issue', 'topic']) {
+    await assert.rejects(archiveIndexCommand([...list, '--' + key, '  ']), new RegExp('--' + key));
+  }
+});
+
 test('archive list options reject writes and surface index errors without partial output', async t => {
   const { index, root, importArgs, run } = await importFixture(t);
   await assert.rejects(archiveIndexCommand([...importArgs, '--brief']), /--list/);
   await assert.rejects(archiveIndexCommand([...importArgs, '--entry', 'older.zip']), /--list/);
+  for (const [mode, ...flags] of [
+    ['--list', '--status', 'superseded'], ['--list', '--note', 'unused'], ['--list', '--move'],
+    ['--mark', '--issue', '42'], ['--mark', '--topic', '42-test'], ['--mark', '--commit', 'abc'],
+    ['--import', '--attachment', '42'],
+  ]) {
+    await assert.rejects(archiveIndexCommand([mode, '--archive-root', root, ...flags]), error => error.message.includes(flags[0]));
+  }
   await assert.rejects(readdir(root), { code: 'ENOENT' });
   await mkdir(root);
   const row = JSON.stringify({ event: 'created', archive: path.join(root, 'older.zip') });
@@ -451,6 +483,12 @@ test('mark reads only registered files and replays an unchanged index once', asy
     assert.equal(stats.mock.calls.filter(({ arguments: [file] }) => file === index).length, 3);
     assert.deepEqual(reads, [index, archive, index]);
     assert.equal(createdEvents, 1);
+    reads.length = 0;
+    const invalid = JSON.stringify({ event: 'created', archive, sha256: 'unknown' });
+    await writeFile(index, invalid);
+    await assert.rejects(mark(archive), /索引的 SHA-256 無效/);
+    assert.deepEqual(reads, [index]);
+    assert.equal(await readFile(index, 'utf8'), invalid);
   } finally {
     output.mock.restore();
     hook.mock.restore();
@@ -551,6 +589,39 @@ test('concurrent imports publish one event and retain the source until a request
   await assert.rejects(readFile(next), { code: 'ENOENT' });
 });
 
+test('legacy imports skip all content reads for size conflicts or an archive-store alias, and adopt matching files without staging', async t => {
+  const { dir, root, index, source } = await importFixture(t);
+  const args = ['--import', '--archive-root', root, '--issue', '42', '--topic', 't'];
+  const target = path.join(root, '42', 'legacy', path.basename(source));
+  await mkdir(path.dirname(target), { recursive: true });
+  await writeFile(target, 'longer original');
+  const alias = path.join(dir, 'alias');
+  await symlink(root, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  const reads = t.mock.method(fs, 'createReadStream');
+  const copies = t.mock.method(fs.promises, 'copyFile');
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(archiveIndexCommand([...args, '--archive', source]), /同名但內容不同/);
+    await assert.rejects(archiveIndexCommand([...args, '--issue', 'new', '--archive', path.join(alias, '42', 'legacy', path.basename(source))]), /已在封存庫內/);
+    assert.equal(fs.existsSync(path.join(root, 'new')), false);
+    assert.equal(reads.mock.callCount(), 0);
+    assert.equal(copies.mock.callCount(), 0);
+    await writeFile(target, 'replaced');
+    await assert.rejects(archiveIndexCommand([...args, '--archive', source]), /同名但內容不同/);
+    assert.equal(fs.existsSync(index), false);
+    await writeFile(target, 'original');
+    const result = await archiveCommandJson(t, archiveIndexCommand, [...args, '--archive', source]);
+    assert.equal(result.archive, target);
+    assert.equal(copies.mock.callCount(), 0);
+    assert.deepEqual(await readdir(path.dirname(target)), [path.basename(source)]);
+    assert.equal((await readArchiveStates(index)).length, 1);
+  } finally {
+    reads.mock.restore();
+    copies.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
 test('legacy original hashes require a linked recompression event and are excluded from public listings', async t => {
   const { root, index, run } = await fixture(t);
   await mkdir(root);
@@ -613,6 +684,10 @@ test('failed imports never move the source, overwrite existing archives, or publ
     '--issue', '42', '--topic', '42-test', '--move']);
   await assert.rejects(archiveIndexCommand(['--import', '--archive', source, '--archive-root', root,
     '--issue', '..', '--topic', 't', '--move']), /不安全/);
+  for (const issue of ['index.jsonl', 'index.jsonl.lock']) {
+    await assert.rejects(archiveIndexCommand(['--import', '--archive', source, '--archive-root', root,
+      '--issue', issue, '--topic', 't', '--move']), /索引/);
+  }
   await mkdir(root);
   const outside = path.join(dir, 'separate');
   await mkdir(outside);

@@ -7,12 +7,12 @@ import { commit, fullCommitId, repoRoot } from './git-changes.mjs';
 import { readGitBlobs } from './git-blobs.mjs';
 import { checkScenarioIds, readDeclaredScenarioIds } from './module-index.mjs';
 import { git, repoIdentity, treeEntriesAt } from './verification-git.mjs';
-import { readContract } from './parallel-contracts.mjs';
+import { parseContractJson, readContract } from './parallel-contracts.mjs';
 import {
-  approvedRepoKey, approvedScenarioKey as scenarioKey, compareApprovedPlan,
+  approvedRepoKey, approvedScenarioKey as scenarioKey, checkPlanBeforePublication, compareApprovedPlan,
   loadApprovedPlan, matchesApprovedTarget, matchesPlanReference, sameApprovedScenario,
 } from './parallel-plan.mjs';
-import { artifact, checkModifiedPaths, checkSeparateDirectories, groupEvidenceChecker, pathKey, readJson } from './summary-evidence.mjs';
+import { artifact, checkModifiedPaths, checkSeparateDirectories, groupEvidenceChecker, pathKey } from './summary-evidence.mjs';
 
 const statusFields = { passed: 'passed', failed: 'failed', blocked: 'blocked', 'not-run': 'notRun' };
 const counts = () => ({ passed: 0, failed: 0, blocked: 0, 'not-run': 0 });
@@ -86,7 +86,8 @@ function summaryGitQueries() {
 
 function verificationRound(root, a, r, repo, approvedRevision, queries) {
   if (!r.verification) throw new Error('Missing verification reference');
-  const verification = readJson(artifact(root, r.verification.path));
+  const verificationFile = artifact(root, r.verification.path);
+  const verification = parseContractJson(fs.readFileSync(verificationFile), verificationFile);
   if (!Array.isArray(verification?.rounds)) throw new Error('Invalid verification roundIndex');
   const round = verification.rounds[r.verification.roundIndex];
   if (!round) throw new Error('Invalid verification roundIndex');
@@ -252,21 +253,28 @@ function checkResults(a, { root, result: r, repo, round, recorded }, historicalF
       checkScenarioIds(historicalFeatures(repo, round.head, s.feature), [s.id], s.feature);
     }
     for (const reference of s.evidence) checkEvidence(reference, s.status === 'passed');
-    if (s.status === 'passed' && (!s.expected || !s.actual)) throw new Error('Passed scenario lacks expected/actual: ' + label(s));
     total[s.status]++;
   }
   const engineering = engineeringResults(a.engineeringChecks ?? [], r.engineeringChecks ?? [], round, checkEvidence, total);
   for (const [status, field] of Object.entries(statusFields)) {
     if (round.result[field] !== total[status]) throw new Error('Verification count mismatch: ' + status);
   }
-  const states = new Map();
-  for (const { id } of r.resourceStates) states.set(id.toLowerCase(), (states.get(id.toLowerCase()) || 0) + 1);
-  for (const { id } of a.resources) {
-    if (states.get(id.toLowerCase()) !== 1) throw new Error('Missing or duplicate resource state: ' + id);
-  }
-  if (r.pendingRerun) throw new Error('Pending rerun scenarios');
   recheck();
   return { scenarios: results, engineering };
+}
+
+function checkSubmissionState(assignment, result) {
+  if (result.rerunScenarios.length) throw new Error('Pending rerun scenarios');
+  const states = new Map();
+  for (const { id } of result.resourceStates) {
+    const key = id.toLowerCase();
+    if (states.has(key)) throw new Error('Missing or duplicate resource state: ' + id);
+    states.set(key, id);
+  }
+  for (const { id } of assignment.resources) {
+    if (!states.delete(id.toLowerCase())) throw new Error('Missing or duplicate resource state: ' + id);
+  }
+  if (states.size) throw new Error('Unexpected resource state: ' + states.values().next().value);
 }
 
 function prepareGroupResults(root, a, group, issues, versions, { repo, repoId }, approvedRevision, queries) {
@@ -285,15 +293,15 @@ function prepareGroupResults(root, a, group, issues, versions, { repo, repoId },
   }
   const complete = result.taskStatus === 'completed' && !result.blockers.length;
   if (!complete) issues.push(a.groupId + ': Task incomplete or unresolved blockers');
-  const { scenarios, engineeringChecks, resourceStates } = result;
-  const prepared = { root, repo, complete,
-    result: { scenarios, engineeringChecks, resourceStates, pendingRerun: result.rerunScenarios.length > 0 } };
+  const { scenarios, engineeringChecks } = result;
+  const prepared = { root, repo, complete, result: { scenarios, engineeringChecks } };
   try {
     const round = verificationRound(root, a, result, repo, approvedRevision, queries);
     group.version = { repo: round.repo, head: round.head, serviceVersion: result.execution.serviceVersion };
     const candidate = JSON.stringify([repoId, round.head]);
     if (!versions.has(candidate)) versions.set(candidate, new Set());
     if (result.execution.serviceVersion) versions.get(candidate).add(result.execution.serviceVersion);
+    checkSubmissionState(a, result);
     artifact(root, result.artifacts.report);
     if (result.artifacts.masking) artifact(root, result.artifacts.masking);
     checkModifiedPaths(result.modifiedPaths, a.permissions.editablePaths);
@@ -384,8 +392,8 @@ function collectSummary(assignments, destination, planFile, queries) {
     const bound = approved?.submissions === 1 && a.runId === runId && matchesPlanReference(plan, a) &&
       approved.repo === approvedRepoKey(a.target.repo) && matchesApprovedTarget(approved.revision, a.target);
     // Permissions, environment and version details are only needed during preparation.
-    const { groupId, scenarios, engineeringChecks, resources } = a;
-    const assignment = { groupId, repo: a.target.repo, scenarios, engineeringChecks, resources };
+    const { groupId, scenarios, engineeringChecks } = a;
+    const assignment = { groupId, repo: a.target.repo, scenarios, engineeringChecks };
     return { a: assignment, checkout, approved, bound, prepared, groupIssues };
   });
   const historicalFeatures = historicalFeatureReader(submissions);
@@ -440,7 +448,7 @@ function collectSummary(assignments, destination, planFile, queries) {
     for (const row of rows) total[row.status]++;
   }
   const rowCount = scenarios.length + engineeringChecks.length;
-  return {
+  const summary = {
     contractVersion: 1, runId, eligibleForReview: rowCount > 0 && !issues.length && total.passed === rowCount,
     ...(plan && { approvedPlan: plan.reference }), counts: total, issues, groups, scenarios,
     ...(engineeringChecks.length && { engineeringChecks }),
@@ -448,19 +456,21 @@ function collectSummary(assignments, destination, planFile, queries) {
       (plan?.contractVersion === 1 ? ' The historical v1 plan did not record the reviewed candidate revision.' : '') +
       (plan?.contractVersion === 2 ? ' The historical v2 plan did not bind a batch selection.' : ''),
   };
+  return { summary, plan };
 }
 
 export function summarize(assignments, destination, planFile) {
   const queries = summaryGitQueries();
-  const summary = collectSummary(assignments, destination, planFile, queries);
+  let { summary, plan } = collectSummary(assignments, destination, planFile, queries);
   const changes = queries.recheck();
-  if (!changes.length) return summary;
-  // A shared observation was stale. Rebuild row statuses and counts with fresh
-  // per-group reads, keeping the concurrent change visible even if it settles.
-  const fresh = collectSummary(assignments, destination, planFile, { workDir: repoRoot, head: commit, identity: repoIdentity });
-  fresh.issues.push(...changes);
-  fresh.eligibleForReview = false;
-  return fresh;
+  if (changes.length) {
+    // Rebuild stale row counts, keeping the concurrent change visible even if it settles.
+    ({ summary, plan } = collectSummary(assignments, destination, planFile, { workDir: repoRoot, head: commit, identity: repoIdentity }));
+    summary.issues.push(...changes);
+    summary.eligibleForReview = false;
+  }
+  if (plan) checkPlanBeforePublication(plan);
+  return summary;
 }
 
 function writeSummary(dir, summary) {

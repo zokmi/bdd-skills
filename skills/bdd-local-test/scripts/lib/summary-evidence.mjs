@@ -6,10 +6,6 @@ import { evidenceFolder, evidencePathKey, isEvidenceImage, maskRecord, readMaskL
 
 export const pathKey = name => process.platform === 'win32' ? name.toLowerCase() : name;
 
-export function readJson(file) {
-  return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
-}
-
 function below(parent, child) {
   return withinRoot(path.relative(parent, child));
 }
@@ -43,27 +39,27 @@ class MissingArtifact extends Error {
   }
 }
 
-export function artifact(root, reference, literal = false) {
+export function artifact(root, reference, literal = false, requireContent = false) {
   const name = literal ? reference : reference?.split('#', 1)[0];
   if (!name || path.win32.isAbsolute(name) || name.includes(':')) throw new Error('Unsafe artifact path: ' + reference);
   const relativeName = name.replaceAll('\\', '/');
   const folder = relativeName.split('/', 1)[0];
-  if (folder.toLowerCase() !== 'evidence') return checkedArtifact(root, relativeName, reference);
+  if (folder.toLowerCase() !== 'evidence') return checkedArtifact(root, relativeName, reference, requireContent);
   const requested = path.join(root, folder);
   // Backtracking may remove the first folder from the resolved path entirely.
   if (/\/\.\.(?:\/|$)/.test(relativeName)) {
-    if (fs.lstatSync(requested, { throwIfNoEntry: false })) return checkedArtifact(root, relativeName, reference);
+    if (fs.lstatSync(requested, { throwIfNoEntry: false })) return checkedArtifact(root, relativeName, reference, requireContent);
   } else {
-    try { return checkedArtifact(root, relativeName, reference); }
+    try { return checkedArtifact(root, relativeName, reference, requireContent); }
     catch (error) {
       if (!(error instanceof MissingArtifact) || (error.file !== requested && error.file !== path.normalize(root))) throw error;
     }
   }
   const actual = evidenceFolder(root) ?? folder;
-  return checkedArtifact(root, actual + relativeName.slice(folder.length), reference);
+  return checkedArtifact(root, actual + relativeName.slice(folder.length), reference, requireContent);
 }
 
-function checkedArtifact(root, relativeName, reference) {
+function checkedArtifact(root, relativeName, reference, requireContent) {
   const file = path.resolve(root, relativeName);
   const relative = path.relative(root, file);
   if (!withinRoot(relative) || file === root) throw new Error('Artifact escapes outputDir: ' + reference);
@@ -76,6 +72,7 @@ function checkedArtifact(root, relativeName, reference) {
     if (stat.isSymbolicLink()) throw new Error('Linked artifact not accepted: ' + reference);
     if (index === parts.length) {
       if (!stat.isFile()) throw new Error('Missing artifact: ' + reference);
+      if (requireContent && !stat.size) throw new Error('Empty passing evidence: ' + reference);
       return file;
     }
     current = absoluteRoot && index + 1 === parts.length ? file : path.join(current, parts[index]);
@@ -136,7 +133,7 @@ export function groupEvidenceChecker(root, rows) {
     const name = shared.size && hash !== -1 ? reference.slice(0, hash) : null;
     let file = shared.get(name), converted = false;
     if (!file) {
-      try { file = artifact(root, reference); }
+      try { file = artifact(root, reference, false, passed); }
       catch (error) {
         if (!(error instanceof MissingArtifact)) throw error;
         const original = path.posix.normalize(reference.split('#', 1)[0].replaceAll('\\', '/'));
@@ -144,7 +141,7 @@ export function groupEvidenceChecker(root, rows) {
         ledger ??= readMaskLedger(root);
         const mapped = archivedImage(ledger, original);
         if (!mapped) throw error;
-        file = artifact(root, mapped, true);
+        file = artifact(root, mapped, true, passed);
         converted = true;
       }
       // The exact spelling has passed artifact's scope, link and file checks.
@@ -156,7 +153,10 @@ export function groupEvidenceChecker(root, rows) {
       catch { throw new Error('Invalid Markdown evidence fragment: ' + reference); }
       if (!sections.has(file)) {
         const bytes = fs.readFileSync(file);
-        sections.set(file, { anchors: markdownAnchors(bytes.toString('utf8')),
+        let markdown;
+        try { markdown = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+        catch { throw new Error('Invalid UTF-8 Markdown evidence: ' + file); }
+        sections.set(file, { anchors: markdownAnchors(markdown),
           sha256: sharedFiles.size && sharedFiles.has(relativeKey(file))
             ? createHash('sha256').update(bytes).digest('hex').toUpperCase() : null });
       }

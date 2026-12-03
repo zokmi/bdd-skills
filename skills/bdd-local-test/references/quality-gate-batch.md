@@ -15,4 +15,4 @@ node "<skill 目錄>/scripts/bdd.mjs" quality-plan --repo <工作區> --previous
 - 映射缺漏、外溢未確認或靜態檢查失敗時，依 `bddStatus: BLOCKED` 的 `blockers` 補正後重建。預設 MEDIUM；高風險用 `--review-risk HIGH` 與 `--review-reason` 說明。
 - 例如前批驗列表排序，本批修下載欄位，先驗下載及匯出；本次若改到共用排序才加列表回歸。前批失敗或阻塞項目在本批修正、解除相關阻塞、涉及同路徑或指定複測時重開，其餘保留原輪與狀態。四項結果只計本批核准清單。
 
-整單要求用 `--issue <單號> --issue-scope issue` 找候選，逐條核對原單及後續有效要求。HIGH、PR、Release 或明確全套要求適用 FULL；要求全套用 `--full`，記錄擴大理由與實際範圍。
+整單驗收改用 `--issue-scope issue`，逐條核對原單及後續有效要求。HIGH、PR、Release 或明確全套要求適用 FULL，要求全套時傳 `--full` 並記錄擴大理由。[整單選測](quality-gate-issue.md)

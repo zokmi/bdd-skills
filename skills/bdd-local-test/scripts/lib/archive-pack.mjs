@@ -78,7 +78,11 @@ export async function addSnapshots(entries, repo, commit, scenarios, staging, op
       if (prior.sha256 !== snapshot.sha256 || prior.name !== name) {
         throw new Error(`輸出資料夾已有 ${name}，但內容與受測 commit 的情境不同`);
       }
-      prior.extra = snapshot.extra;
+      const previousRole = prior.extra?.role;
+      const roles = prior.extra?.roles ?? (previousRole == null ? [] : [previousRole]);
+      if (extra.role != null && !roles.includes(extra.role)) roles.push(extra.role);
+      // Keep the historical last role while retaining every distinct recorded role.
+      prior.extra = roles.length > 1 || (roles.length && extra.role == null) ? { ...extra, roles } : extra;
     } else {
       entries.push(snapshot);
       existing.set(key, snapshot);

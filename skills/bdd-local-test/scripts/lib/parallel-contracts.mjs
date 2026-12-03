@@ -4,20 +4,30 @@ import { assignment, result } from './parallel-validators.mjs';
 const validators = new Map([['assignment', assignment], ['result', result]]);
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 
+export function parseContractJson(bytes, file) {
+  try { return JSON.parse(utf8.decode(bytes)); }
+  catch { throw new Error('Invalid JSON in ' + file); }
+}
+
+export function checkResourceIds(resources) {
+  if (resources.length < 2) return;
+  const ids = new Set();
+  for (const { id } of resources) {
+    const key = id.toLowerCase();
+    if (ids.has(key)) throw new Error('Duplicate assigned resource ID: ' + id);
+    ids.add(key);
+  }
+}
+
 export function readContract(file, kind) {
   const validate = validators.get(kind);
   if (!validate) throw new TypeError('Unknown parallel BDD contract: ' + kind);
 
-  const bytes = readFileSync(file);
-  let record;
-  try {
-    record = JSON.parse(utf8.decode(bytes));
-  } catch {
-    throw new Error('Invalid JSON in ' + file);
-  }
+  const record = parseContractJson(readFileSync(file), file);
   if (!validate(record)) {
     const error = validate.errors[0];
     throw new Error('Invalid ' + kind + ' schema: ' + file + ' (' + (error.instancePath || '/') + ' ' + error.message + ')');
   }
+  if (kind === 'assignment') checkResourceIds(record.resources);
   return record;
 }

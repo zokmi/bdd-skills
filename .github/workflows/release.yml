@@ -69,12 +69,13 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Check plugin versions
-        run: node tools/check-release.mjs
-
-      - name: Check tag and main ancestry
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-        run: node tools/check-release.mjs --tag "$GITHUB_REF_NAME"
+      - name: Check plugin manifests and release tag
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            node tools/check-release.mjs --tag "$GITHUB_REF_NAME"
+          else
+            node tools/check-release.mjs
+          fi
 
       - name: Verify live worktree routing in six named Playwright CLI sessions
         run: |

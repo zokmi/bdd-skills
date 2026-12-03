@@ -22,6 +22,14 @@ async function hostJson(args) {
 
 export const listListeners = () => hostJson(['listeners']);
 export const listProcesses = () => hostJson(['processes']);
+export async function listProcessIdentities(pids) {
+  const rows = [];
+  // Keep each batch of decimal Windows PIDs below the native command-line limit.
+  for (let start = 0; start < pids.length; start += 1024) {
+    rows.push(...await hostJson(['identities', ...pids.slice(start, start + 1024).map(String)]));
+  }
+  return rows;
+}
 export const terminateTree = (pid, created) => hostJson(['terminate', String(pid), String(created)]);
 export async function processNames(pids) {
   if (!pids.length) return new Map();

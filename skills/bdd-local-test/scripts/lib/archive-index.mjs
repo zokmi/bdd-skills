@@ -1,7 +1,6 @@
 import { createReadStream } from 'node:fs';
 import { lstat, mkdir, open, unlink } from 'node:fs/promises';
 import path from 'node:path';
-import { StringDecoder } from 'node:string_decoder';
 import { setTimeout as delay } from 'node:timers/promises';
 import { sequentialReadOptions } from './archive-limits.mjs';
 import { isCliEntry } from './cli-entry.mjs';
@@ -81,8 +80,9 @@ function replayKeys() {
 async function replayIndex(index, stat, priorIssue, keyFor, visit, digest) {
   if (!stat?.size) return;
   const input = createReadStream(index, { ...sequentialReadOptions(stat.size), end: Number(stat.size) - 1 });
-  const decoder = new StringDecoder('utf8');
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
   const fragments = [];
+  let bytesRead = 0;
   let replacement, replacementIssue;
   function processLine(line) {
     if (!line || (line[0] !== '{' && !line.trim())) return;
@@ -105,7 +105,8 @@ async function replayIndex(index, stat, priorIssue, keyFor, visit, digest) {
   // Only unfinished rows survive across reads. Work within each chunk is synchronous.
   for await (const chunk of input) {
     digest?.update(chunk);
-    const block = decoder.write(chunk);
+    bytesRead += chunk.length;
+    const block = decoder.decode(chunk, { stream: true });
     let start = 0, lf = block.indexOf('\n'), cr = block.indexOf('\r');
     while (lf >= 0 || cr >= 0) {
       const end = cr < 0 || (lf >= 0 && lf < cr) ? lf : cr;
@@ -122,7 +123,8 @@ async function replayIndex(index, stat, priorIssue, keyFor, visit, digest) {
     }
     if (start < block.length) fragments.push(block.slice(start));
   }
-  fragments.push(decoder.end());
+  if (bytesRead !== Number(stat.size)) throw new Error('封存索引讀取不完整：' + index);
+  fragments.push(decoder.decode());
   processLine(fragments.join(''));
 }
 

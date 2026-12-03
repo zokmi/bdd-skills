@@ -124,6 +124,10 @@ test('both legacy FileShare.None locks exclude old writers and allocation preser
   await assert.rejects(allocate(), /不一致/);
   assert.equal(fs.readFileSync(file, 'utf8'), stable);
   assert.equal(fs.readFileSync(marker, 'utf8'), '2');
+  const corrupt = Buffer.concat([Buffer.from('{"version":1,"leases":[],"metadata":"'), Buffer.from([0xff]), Buffer.from('"}')]);
+  fs.writeFileSync(file, corrupt);
+  await assert.rejects(allocate(), /UTF-8/);
+  assert.deepEqual(fs.readFileSync(file), corrupt);
 });
 
 test('concurrent worktrees in two repositories reserve and reuse distinct slots before listening', {
