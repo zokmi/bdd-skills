@@ -99,10 +99,12 @@ function sharedMarkdownPaths(rows) {
       const hash = reference.indexOf('#');
       if (hash < 0) continue;
       const name = reference.slice(0, hash);
-      if (!/\.(?:md|markdown)$/i.test(name)) continue;
+      if (shared.has(name) || !/\.(?:md|markdown)$/i.test(name)) continue;
       const count = (counts.get(name) ?? 0) + 1;
-      counts.set(name, count);
-      if (count === minSharedFragments) shared.set(name, null);
+      if (count === minSharedFragments) {
+        counts.delete(name);
+        shared.set(name, null);
+      } else counts.set(name, count);
     }
   }
   return shared;

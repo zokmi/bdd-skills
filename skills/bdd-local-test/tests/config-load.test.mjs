@@ -9,17 +9,23 @@ import { fileURLToPath } from 'node:url';
 
 const schema = JSON.parse(fs.readFileSync(new URL('../schemas/config.schema.json', import.meta.url), 'utf8'));
 
+function writeConfig(root, config) {
+  fs.writeFileSync(path.join(root, '.bdd/config.json'), '\uFEFF' + JSON.stringify(config));
+}
+
 function fixture(t, config) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-config-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.mkdirSync(path.join(root, '.bdd'));
-  fs.writeFileSync(path.join(root, '.bdd/config.json'), '\uFEFF' + JSON.stringify(config));
+  if (config !== undefined) writeConfig(root, config);
   return root;
 }
 
 test('loads schema examples and preserves unrelated legacy config', t => {
+  const root = fixture(t);
   for (const config of [...schema.examples, {}, { archive: { custom: true } }, { kit: {} }]) {
-    assert.deepEqual(loadKitConfig(fixture(t, config)), config.kit ?? {});
+    writeConfig(root, config);
+    assert.deepEqual(loadKitConfig(root), config.kit ?? {});
   }
 });
 

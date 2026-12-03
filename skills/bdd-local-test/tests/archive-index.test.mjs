@@ -177,7 +177,7 @@ test('brief listings round-trip root-relative and external archive paths to indi
     { archiveRoot: root, count: 0, byStatus: {} });
   await assert.rejects(archiveIndexCommand(['--import', '--count-by-status']), /--list/);
   assert.deepEqual(await query(...list, '--entry', relative, '--brief', '--issue', '24'), empty);
-  assert.deepEqual(await run(...list, '--entry', 'missing.zip'), empty);
+  assert.deepEqual(await query(...list, '--entry', 'missing.zip'), empty);
   assert.deepEqual(await query(...list, '--only-status', 'UPLOADED-VERIFIED', '--brief'),
     { archiveRoot: root, count: 1, archives: [brief.archives[0]] });
   assert.deepEqual(await query(...list, '--only-status', 'uploaded'), empty);

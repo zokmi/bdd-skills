@@ -279,8 +279,10 @@ async function readCandidates(index, main, accepted, topics, version, requestedT
 
 function sameProof(previous, current) {
   if (!current || previous.sha256 !== current.sha256 || previous.legacy !== current.legacy) return false;
+  // The locked replay can reuse the assessed state when the exact index bytes match.
+  if (previous === current || !previous.verifiedOriginalSha256?.length) return true;
   const verified = new Set(current.verifiedOriginalSha256);
-  return (previous.verifiedOriginalSha256 ?? []).every(hash => verified.has(hash));
+  return previous.verifiedOriginalSha256.every(hash => verified.has(hash));
 }
 
 async function assess(item, roots, context, preflight) {
