@@ -120,6 +120,8 @@ test('prune keeps evidence without opening an archive whose index lacks a valid 
   t.mock.method(console, 'log', text => { report = JSON.parse(text); });
   await pruneCommand(f.args);
   assert.equal(report.items[0].action, 'keep');
+  assert.ok(report.items[0].reason.includes(f.zip));
+  assert.match(report.items[0].reason, /SHA-256/);
   assert.equal(reads.mock.calls.filter(({ arguments: [file] }) => file === f.zip).length, 0);
   assert.deepEqual(fs.readFileSync(path.join(f.evidence, 'a.txt')), payload);
 });

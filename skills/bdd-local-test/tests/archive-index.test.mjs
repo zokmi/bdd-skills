@@ -59,6 +59,21 @@ test('consecutive and interleaved status events resolve each repeated absolute a
   assert.equal(calls, 2);
 });
 
+test('replay rejects malformed UTF-8 and a short snapshot ending at a valid event boundary', async t => {
+  const { root, index } = await fixture(t);
+  await mkdir(root);
+  // A replacement character in an archive path could otherwise merge distinct records.
+  await writeFile(index, Buffer.concat([Buffer.from('{"event":"created","archive":"'), Buffer.from([0xff]), Buffer.from('.zip"}')]));
+  await assert.rejects(readArchiveStates(index), /utf-8/i);
+  const created = '{"event":"created","archive":"first.zip"}\n';
+  const status = '{"event":"status","archive":"first.zip","status":"superseded"}\n';
+  await writeFile(index, created + status);
+  const hook = t.mock.method(fs, 'createReadStream', () => Readable.from([Buffer.from(created)]));
+  syncBuiltinESMExports();
+  try { await assert.rejects(readArchiveStates(index), /索引讀取不完整/); }
+  finally { hook.mock.restore(); syncBuiltinESMExports(); }
+});
+
 test('large filtered index replay hashes only the captured bytes in bounded sequential reads', async t => {
   const { root, index } = await fixture(t);
   await mkdir(root);
@@ -243,6 +258,13 @@ test('archive list options reject writes and surface index errors without partia
   const { index, root, importArgs, run } = await importFixture(t);
   await assert.rejects(archiveIndexCommand([...importArgs, '--brief']), /--list/);
   await assert.rejects(archiveIndexCommand([...importArgs, '--entry', 'older.zip']), /--list/);
+  for (const [mode, ...flags] of [
+    ['--list', '--status', 'superseded'], ['--list', '--note', 'unused'], ['--list', '--move'],
+    ['--mark', '--issue', '42'], ['--mark', '--topic', '42-test'], ['--mark', '--commit', 'abc'],
+    ['--import', '--attachment', '42'],
+  ]) {
+    await assert.rejects(archiveIndexCommand([mode, '--archive-root', root, ...flags]), error => error.message.includes(flags[0]));
+  }
   await assert.rejects(readdir(root), { code: 'ENOENT' });
   await mkdir(root);
   const row = JSON.stringify({ event: 'created', archive: path.join(root, 'older.zip') });
@@ -451,6 +473,12 @@ test('mark reads only registered files and replays an unchanged index once', asy
     assert.equal(stats.mock.calls.filter(({ arguments: [file] }) => file === index).length, 3);
     assert.deepEqual(reads, [index, archive, index]);
     assert.equal(createdEvents, 1);
+    reads.length = 0;
+    const invalid = JSON.stringify({ event: 'created', archive, sha256: 'unknown' });
+    await writeFile(index, invalid);
+    await assert.rejects(mark(archive), /索引的 SHA-256 無效/);
+    assert.deepEqual(reads, [index]);
+    assert.equal(await readFile(index, 'utf8'), invalid);
   } finally {
     output.mock.restore();
     hook.mock.restore();

@@ -98,6 +98,9 @@ async function markArchive(index, opts) {
   const registeredState = async (version, digest) => {
     const [state] = await readArchiveStates(index, { archive, digest, markOnly: true }, version);
     if (!state) throw new Error(`索引裡沒有這個封存檔：${archive}`);
+    if (typeof state.sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(state.sha256)) {
+      throw new Error('封存索引的 SHA-256 無效：' + archive);
+    }
     return state;
   };
   const initial = await withIndexLock(index, async version => {
@@ -252,6 +255,12 @@ export async function archiveIndexCommand(args) {
   if (!opts.list && (opts.brief || opts.entry !== undefined)) throw new Error('--brief 與 --entry 僅適用於 --list');
   if (!opts.list && opts['count-by-status']) throw new Error('--count-by-status 僅適用於 --list');
   if (!opts.list && opts['only-status'] !== undefined) throw new Error('--only-status 僅適用於 --list');
+  if (!opts.mark && (opts.status !== undefined || opts.attachment)) {
+    throw new Error('--status 與 --attachment 僅適用於 --mark；清單依狀態篩選請用 --only-status');
+  }
+  if (!opts.import && (opts.move || opts.commit !== undefined)) throw new Error('--move 與 --commit 僅適用於 --import');
+  if (opts.mark && (opts.issue !== undefined || opts.topic !== undefined)) throw new Error('--issue 與 --topic 適用於 --import 或 --list');
+  if (opts.list && opts.note !== undefined) throw new Error('--note 適用於 --import 或 --mark');
   if (opts.entry === '') throw new Error('--entry 需要指定封存路徑');
   for (const key of ['repo', 'archive', 'archive-root']) {
     if (opts[key]) opts[key] = path.resolve(opts[key].replace(/^~(?=[\\/]|$)/, () => os.homedir()));
