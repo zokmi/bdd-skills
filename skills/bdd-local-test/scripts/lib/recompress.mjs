@@ -88,8 +88,12 @@ export async function stageArchiveEntries(snapshot, staging, indexedTopic, { ski
         if (skipped === null) {
           item.staged = path.join(staging, 'payload-' + count++);
           item.hash = await stageEntry(item.entry, item.staged);
-        } else {
+        } else if (manifest?.files) {
           item.hash = await hashStream(await item.entry.open());
+        } else {
+          // Legacy ZIPs can have no per-file digests to compare. Drain every entry
+          // to validate its complete size and CRC even when no conversion is possible.
+          for await (const _ of await item.entry.open()) { /* consume */ }
         }
       }
       // The inventory lists physical ZIP entries first. Aliases reuse their bytes while retaining individual metadata.

@@ -196,13 +196,14 @@ test('existing WebP destinations keep all-conflict recompression read-only and p
 
 test('verification without source images rejects corrupt payloads and mismatched alias hashes', async t => {
   const data = Buffer.from('unique uncompressed fixture payload');
-  for (const failure of ['CRC32', 'alias']) {
+  for (const failure of ['CRC32', 'legacy-CRC32', 'alias']) {
     const files = { 'a.webp': { sha256: sha(data) }, 'copy.webp': { sha256: failure === 'alias' ? sha('other') : sha(data) } };
     const manifest = { schema: 2, topic: 'old', files, aliases: { 'copy.webp': 'a.webp' } };
-    const f = await fixture(t, [{ name: 'old/a.webp', data, compress: false },
-      { name: 'old/bdd-manifest.json', data: Buffer.from(JSON.stringify(manifest)) }]);
+    const entries = [{ name: 'old/a.webp', data, compress: false }];
+    if (failure !== 'legacy-CRC32') entries.push({ name: 'old/bdd-manifest.json', data: Buffer.from(JSON.stringify(manifest)) });
+    const f = await fixture(t, entries);
     const expected = Buffer.from(f.original);
-    if (failure === 'CRC32') {
+    if (failure !== 'alias') {
       const at = expected.indexOf(data);
       assert.notEqual(at, -1);
       expected[at] ^= 1;
@@ -211,7 +212,7 @@ test('verification without source images rejects corrupt payloads and mismatched
       await writeFile(f.index, events);
     }
     const index = await readFile(f.index);
-    await assert.rejects(recompressCommand(['--archive', f.archive]), failure === 'CRC32' ? /CRC32/ : /內容不符.*copy.webp/);
+    await assert.rejects(recompressCommand(['--archive', f.archive]), failure === 'alias' ? /內容不符.*copy.webp/ : /CRC32/);
     assert.deepEqual(await readFile(f.index), index);
     assert.deepEqual(await readFile(f.archive), expected);
   }

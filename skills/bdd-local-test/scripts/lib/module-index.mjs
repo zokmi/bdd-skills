@@ -243,12 +243,21 @@ function impactMatcher(modules, fileCount) {
   }
 
   const byDirectory = new Map();
+  const byGlob = new Map();
   const general = [];
   for (const [index, module] of modules.entries()) {
     for (const glob of module.paths) {
+      const existing = byGlob.get(glob);
+      if (existing) {
+        if (existing.index !== index && existing.also?.at(-1) !== index) {
+          (existing.also ??= []).push(index);
+        }
+        continue;
+      }
       const literal = glob.replaceAll('\\', '/').split(/[?*]/, 1)[0];
       const directory = literal.slice(0, literal.lastIndexOf('/') + 1);
       const rule = { index, glob, regex: null };
+      byGlob.set(glob, rule);
       // Unicode RegExp /i folding can differ from toLowerCase (e.g. Greek sigma).
       if (directory && /^[\x00-\x7f]+$/.test(directory)) {
         const key = directory.toLowerCase();
@@ -264,10 +273,13 @@ function impactMatcher(modules, fileCount) {
     const found = new Set();
     function check(rules) {
       for (const rule of rules) {
-        if (found.has(rule.index)) continue;
+        if (!rule.also && found.has(rule.index)) continue;
         // Most directory buckets never match a changed path.
         rule.regex ??= globRegex(rule.glob);
-        if (rule.regex.test(file)) found.add(rule.index);
+        if (rule.regex.test(file)) {
+          found.add(rule.index);
+          if (rule.also) for (const index of rule.also) found.add(index);
+        }
       }
     }
     check(general);

@@ -457,23 +457,38 @@ test('criss-cross coverage uses the same common ancestor as a standalone merge-b
   }
 });
 
+// Describe the actual Git trees and parents without checking out every intermediate commit.
+function checkoutGraph(repo, base, commits) {
+  const marks = new Map([['base', base]]);
+  const commands = [];
+  for (const [name, parents, files = {}, subject = name] of commits) {
+    const mark = ':' + marks.size;
+    commands.push('commit refs/heads/' + name, 'mark ' + mark, 'committer Fixture <fixture@example.invalid> 1700000000 +0000',
+      'data ' + Buffer.byteLength(subject), subject);
+    parents.forEach((parent, i) => {
+      assert.ok(marks.has(parent), 'Unknown fixture parent ' + parent);
+      commands.push((i === 0 ? 'from ' : 'merge ') + marks.get(parent));
+    });
+    for (const [file, contents] of Object.entries(files)) {
+      if (contents === null) commands.push('D ' + file);
+      else commands.push('M 100644 inline ' + file, 'data ' + Buffer.byteLength(contents), contents);
+    }
+    commands.push('');
+    marks.set(name, mark);
+  }
+  execFileSync('git', ['fast-import', '--quiet'], { cwd: repo, input: [...commands, 'done', ''].join('\n') });
+  execFileSync('git', ['switch', '--quiet', commits.at(-1)[0]], { cwd: repo });
+}
+
 test('base coverage includes a parent resolution in the net diff from the common ancestor', t => {
-  const { repo, git, run } = fixture(t);
-  git('switch', '-qc', 'upstream');
-  fs.writeFileSync(path.join(repo, 'upstream-policy'), 'incoming');
-  git('add', '.');
-  git('commit', '-qm', 'upstream policy');
-  git('switch', 'main');
-  fs.writeFileSync(path.join(repo, 'feature'), 'feature');
-  git('add', '.');
-  git('commit', '-qm', 'feature');
-  // Keep the first parent's tree, excluding the policy that exists in the incoming base.
-  git('merge', '-q', '-s', 'ours', 'upstream', '-m', 'integrate');
-  git('switch', 'upstream');
-  fs.writeFileSync(path.join(repo, 'unrelated-upstream'), 'later');
-  git('add', '.');
-  git('commit', '-qm', 'unrelated');
-  git('switch', 'main');
+  const { repo, base, run } = fixture(t);
+  // The integration uses the feature parent's tree, omitting the incoming policy.
+  checkoutGraph(repo, base, [
+    ['policy', ['base'], { 'upstream-policy': 'incoming' }],
+    ['feature-tip', ['base'], { feature: 'feature' }],
+    ['upstream', ['policy'], { 'unrelated-upstream': 'later' }],
+    ['integrated', ['feature-tip', 'policy']],
+  ]);
   const round = run(0, '--record', '--base', 'upstream');
   assert.deepEqual(Object.keys(round.files).sort(), ['feature', 'upstream-policy']);
   assert.equal(round.files['upstream-policy'], null);

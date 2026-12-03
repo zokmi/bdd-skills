@@ -480,10 +480,16 @@ test('brief checks retain the recorded outcome and return full diagnostics when 
   const absent = check(2, '--brief');
   assert.equal(absent.verdict, 'no-record');
   assert.ok(absent.reasons[0].includes(verificationPath));
-  assert.deepEqual(check(2, '--brief-rerun'), absent);
-  assert.deepEqual(check(2, '--compact-rerun'), absent);
+  const logged = t.mock.method(console, 'log', () => {});
+  try {
+    for (const flag of ['--brief-rerun', '--compact-rerun']) {
+      logged.mock.resetCalls();
+      assert.equal(await verificationCommand(['--dir', output, '--check', flag]), 2);
+      assert.deepEqual(logged.mock.calls.map(call => JSON.parse(call.arguments[0])), [absent]);
+    }
+  } finally { logged.mock.restore(); }
   await assert.rejects(verificationCommand(['--dir', output, '--record', '--compact-rerun']), /--compact-rerun.*--check/);
-  assert.equal(run(2, '--record', '--brief-rerun'), '');
+  await assert.rejects(verificationCommand(['--dir', output, '--record', '--brief-rerun']), /--brief-rerun.*--check/);
   const source = path.join(repo, 'amount');
   fs.writeFileSync(source, 'first');
   git('add', 'amount');
