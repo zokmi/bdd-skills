@@ -4,8 +4,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isAncestor, reachableCommits, repoIdentity, testedChanges } from '../scripts/lib/verification-git.mjs';
-import { verificationCommand } from '../scripts/lib/verification.mjs';
-import { fixture } from './verification-fixture.mjs';
+import { fixture, localVerification } from './verification-fixture.mjs';
 
 test('repository identity follows Git remote selection and fetch URL semantics', t => {
   const { git, repo } = fixture(t);
@@ -77,18 +76,19 @@ test('records stable Git patch IDs, detects cherry-picks, rewrites, missing comm
   assert.equal(run(1, '--check').commits[0].status, 'subject');
 });
 
-test('empty-range records do not validate diverged histories, including repositories with the same remote', t => {
-  const { run, git, base, repo } = fixture(t);
+test('empty-range records do not validate diverged histories, including repositories with the same remote', async t => {
+  const { run, git, base, repo, output } = fixture(t);
+  const verify = localVerification(t, repo, output);
   run(0, '--record', '--base', base);
   checkoutGraph(repo, base, [
     ['main-change', ['base'], { change: 'main' }],
     ['diverged', ['base'], { change: 'other' }],
     ['unrelated', [], { new: 'new' }],
   ]);
-  assert.equal(run(1, '--check').verdict, 'rerun');
+  assert.equal((await verify(1, '--check')).verdict, 'rerun');
   git('remote', 'add', 'origin', 'https://example.invalid/fixture');
   git('switch', '--quiet', 'main-change');
-  run(0, '--record', '--base', 'HEAD');
+  await verify(0, '--record', '--base', 'HEAD');
   git('switch', '--quiet', 'diverged');
   assert.equal(run(1, '--check').verdict, 'rerun');
 });
@@ -388,22 +388,6 @@ test('records touched paths and ordered subjects in one Git query across explici
     assert.deepEqual(fs.readFileSync(record), published);
   }
 });
-
-function localVerification(t, repo, output) {
-  return async (code, ...options) => {
-    const cwd = process.cwd();
-    const log = t.mock.method(console, 'log', () => {});
-    try {
-      process.chdir(repo);
-      assert.equal(await verificationCommand(['--dir', output, ...options]), code);
-      assert.equal(log.mock.callCount(), 1);
-      return JSON.parse(log.mock.calls[0].arguments[0]);
-    } finally {
-      process.chdir(cwd);
-      log.mock.restore();
-    }
-  };
-}
 
 test('explicit merge selections track rename endpoints and recheck incomplete historical rounds', async t => {
   const { repo, git, output, base, run } = fixture(t);

@@ -5,8 +5,25 @@ import os from 'node:os';
 import path from 'node:path';
 import { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { verificationCommand } from '../scripts/lib/verification.mjs';
 
 export const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
+
+export function localVerification(t, repo, output) {
+  return async (code, ...options) => {
+    const cwd = process.cwd();
+    const log = t.mock.method(console, 'log', () => {});
+    try {
+      process.chdir(repo);
+      assert.equal(await verificationCommand(['--dir', output, ...options]), code);
+      assert.equal(log.mock.callCount(), 1);
+      return JSON.parse(log.mock.calls[0].arguments[0]);
+    } finally {
+      process.chdir(cwd);
+      log.mock.restore();
+    }
+  };
+}
 
 function removeDirectory(dir) {
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
