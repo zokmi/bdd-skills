@@ -504,17 +504,14 @@ test('base coverage includes a parent resolution in the net diff from the common
 
 test('two merges that adopt and restore a parent version keep the intermediate path in scope', t => {
   const { repo, git, base, run } = fixture(t);
-  git('switch', '-qc', 'upstream');
-  fs.writeFileSync(path.join(repo, 'readme'), 'upstream\n');
-  git('commit', '-qam', 'change upstream');
-  git('restore', '--source', base, '--', 'readme');
-  git('commit', '-qam', 'restore upstream');
-  const [firstUpstream, secondUpstream, restoredBlob] = git('rev-parse', 'HEAD^', 'HEAD', 'HEAD:readme').split(/\r?\n/);
-
-  git('switch', 'main');
-  git('commit', '-q', '--allow-empty', '-m', 'feature');
-  git('merge', '--no-ff', '-qm', 'adopt upstream change', firstUpstream);
-  git('merge', '--no-ff', '-qm', 'adopt upstream restoration', secondUpstream);
+  checkoutGraph(repo, base, [
+    ['change', ['base'], { readme: 'upstream\n' }],
+    ['restore', ['change'], { readme: 'base\n' }],
+    ['feature', ['base']],
+    ['adopt', ['feature', 'change'], { readme: 'upstream\n' }],
+    ['restored', ['adopt', 'restore'], { readme: 'base\n' }],
+  ]);
+  const [secondUpstream, restoredBlob] = git('rev-parse', 'restore', 'restore:readme').split(/\r?\n/);
   assert.equal(git('diff', '--name-only', secondUpstream + '...HEAD'), '');
   const round = run(0, '--record', '--base', secondUpstream);
   assert.deepEqual(round.commits.map(c => c.subject), ['feature']);

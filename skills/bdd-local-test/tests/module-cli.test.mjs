@@ -1232,6 +1232,9 @@ test('grouped unmatched module paths round-trip base and explicit path queries i
     return output;
   };
   assert.deepEqual(query('--base', 'HEAD', '--group-unmatched'), { repo, modules: [], unmatchedCount: 0, unmatchedGroups: [] });
+  assert.deepEqual(query('--base', 'HEAD', '--count-unmatched'), { repo, modules: [], unmatchedCount: 0 });
+  assert.throws(() => query('--lint', '--count-unmatched'), /--count-unmatched.*--base.*--path/);
+  assert.throws(() => query('--base', 'HEAD', '--count-unmatched', '--group-unmatched'), /--count-unmatched.*--group-unmatched/);
   assert.throws(() => query('--lint', '--group-unmatched'), /--group-unmatched.*--base.*--path/);
   const directory = 'reports/歷史資料/十二月/';
   const files = ['a.txt', 'z.txt', 'archive/同名.txt', directory + '同名.txt', 'src/match.js',
@@ -1243,6 +1246,9 @@ test('grouped unmatched module paths round-trip base and explicit path queries i
   for (const options of [['--base', 'HEAD', '--brief'], files.flatMap(file => ['--path', file])]) {
     const flat = query(...options);
     const grouped = query(...options, '--group-unmatched');
+    const counted = query(...options, '--count-unmatched');
+    assert.deepEqual(counted, { repo, modules: flat.modules, unmatchedCount: flat.unmatched.length });
+    assert.ok(JSON.stringify(counted).length < JSON.stringify(flat).length / 2);
     assert.deepEqual(grouped.modules, flat.modules);
     assert.equal(grouped.unmatched, undefined);
     assert.equal(grouped.unmatchedCount, files.length - 1);

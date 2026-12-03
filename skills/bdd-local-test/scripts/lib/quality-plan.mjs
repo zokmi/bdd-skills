@@ -363,8 +363,9 @@ function feedbackPlan(repo, opts, index, result, currentSources) {
   const requestedIds = new Set([...entries].map(entry => entry.slice(entry.lastIndexOf('=') + 1)));
   const prefixes = new Set([...requestedIds].map(id => id.split('-')[0]));
   const directories = new Set(result.paths.filter(p => /\.feature$/i.test(p)).map(p => path.posix.dirname(p)));
-  for (const mod of index.modules) {
-    if (!prefixes.has(mod.prefix) && !directories.has(path.posix.join('.bdd/modules', mod.name))) continue;
+  const candidates = prefixes.size || directories.size ? index.modules : [];
+  for (const mod of candidates) {
+    if (!prefixes.has(mod.prefix) && (!directories.size || !directories.has(path.posix.join('.bdd/modules', mod.name)))) continue;
     for (const f of mod.features()) {
       if (!entries.size && !changed.has(f.feature)) continue;
       const scenarios = reviewableScenarios(f);

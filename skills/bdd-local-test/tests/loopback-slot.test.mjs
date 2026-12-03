@@ -135,11 +135,17 @@ test('worktree preparation rejects invalid inputs before creating output', async
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const output = path.join(dir, 'output');
   const manifest = path.join(dir, 'existing.json');
+  const empty = path.join(dir, 'empty.json');
+  fs.writeFileSync(empty, '');
   const original = JSON.stringify({ isolationId: 'previous' });
   fs.writeFileSync(manifest, original);
   for (const [args, message] of [
     [['--storage-state', path.join(dir, 'missing.json')], /StorageState must be an existing, nonempty file/],
     [['--cli-path', path.join(dir, 'missing.js')], /CliPath must be an existing, nonempty file/],
+    [['--storage-state', empty], /StorageState must be an existing, nonempty file/],
+    [['--storage-state', dir], /StorageState must be an existing, nonempty file/],
+    [['--cli-path', empty], /CliPath must be an existing, nonempty file/],
+    [['--cli-path', dir], /CliPath must be an existing, nonempty file/],
     [['--ports', '0'], /1\.\.65535/],
     [['--brief'], /--brief requires --manifest/],
     [['--manifest', manifest], /Manifest already exists/],

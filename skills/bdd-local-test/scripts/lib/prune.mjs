@@ -293,11 +293,13 @@ async function assess(item, roots, context, preflight) {
   checkTracked(repo, item.path, roots, preflight);
   const matches = candidates(item.topic);
   if (!matches.length) throw new Error('沒有符合 ' + accepted.join('／') + ' 清理條件的同 repo 同主題封存');
-  const covered = [], known = new Set();
+  const covered = [];
+  let known;
   for (const state of matches) {
     try {
       const proof = await archiveCoverage(state, worktrees);
-      for (const hash of proof.hashes) known.add(hash);
+      if (!known) known = proof.hashes;
+      else for (const hash of proof.hashes) known.add(hash);
       covered.push({ state, version: proof.version });
     } catch { /* Other verified archives for this topic may still cover the evidence. */ }
   }

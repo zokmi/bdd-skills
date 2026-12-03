@@ -59,10 +59,12 @@ function moduleChanges(repo, ref, head, pinnedBase) {
 export function modulesCommand(args) {
   const { values: v } = parseArgs({ args, options: {
     repo: repoOption, lint: boolean, compact: boolean, 'focus-module': string, 'next-id': boolean, module: string,
-    path: { type: 'string', multiple: true }, base: string, brief: boolean, 'group-unmatched': boolean,
+    path: { type: 'string', multiple: true }, base: string, brief: boolean, 'group-unmatched': boolean, 'count-unmatched': boolean,
   } });
   const impact = v.path !== undefined || v.base !== undefined;
   if (v.brief && !impact) throw new Error('--brief 須搭配 --base 或 --path');
+  if (v['count-unmatched'] && !impact) throw new Error('--count-unmatched 須搭配 --base 或 --path');
+  if (v['count-unmatched'] && v['group-unmatched']) throw new Error('--count-unmatched 與 --group-unmatched 請擇一使用');
   if (v['group-unmatched'] && !impact) throw new Error('--group-unmatched 須搭配 --base 或 --path');
   if (v.compact && !v.lint) throw new Error('--compact 須搭配 --lint');
   if (v['focus-module'] !== undefined && !v.lint) throw new Error('--focus-module 須搭配 --lint');
@@ -87,7 +89,9 @@ export function modulesCommand(args) {
   } else {
     const paths = (v.path || []).concat(v.base ? moduleChanges(repo, v.base, checkout?.head, checkout?.base) : []);
     const { modules, unmatched } = repositoryImpact(repo, paths, { brief: v.brief });
-    const details = v['group-unmatched'] ? groupUnmatched(unmatched) : { unmatched };
+    let details = { unmatched };
+    if (v['group-unmatched']) details = groupUnmatched(unmatched);
+    if (v['count-unmatched']) details = { unmatchedCount: unmatched.length };
     console.log(JSON.stringify({ repo, modules, ...details }));
   }
   return 0;
