@@ -7,14 +7,23 @@ import { git } from './verification-git.mjs';
 import { listListeners, processNames, withAllocationLocks } from './windows-host.mjs';
 
 export function parsePorts(values = []) {
-  const tokens = [values].flat().flatMap(value => String(value).split(/[,\s]+/)).filter(Boolean);
-  return tokens.map(token => {
-    const port = Number(token);
-    if (!/^\d+$/.test(token) || !Number.isInteger(port) || port < 1 || port > 65535) {
-      throw new Error('Ports 必須是專案原有埠號（1..65535）');
+  const invalid = () => new Error('Ports 必須是專案原有埠號（1..65535）');
+  const ports = [];
+  const input = Array.isArray(values) ? values : [values];
+  input.forEach(value => {
+    if (typeof value === 'number') {
+      if (!Number.isInteger(value) || value < 1 || value > 65535) throw invalid();
+      ports.push(value);
+      return;
     }
-    return port;
+    for (const token of String(value).split(/[,\s]+/)) {
+      if (!token) continue;
+      const port = Number(token);
+      if (!/^\d+$/.test(token) || port < 1 || port > 65535) throw invalid();
+      ports.push(port);
+    }
   });
+  return ports;
 }
 
 export function worktreeInfo() {
@@ -52,6 +61,7 @@ function readRegistry(file) {
   const live = [];
   const owners = new Set();
   const slotOwners = new Map();
+  const registered = new Map();
   for (const lease of data.leases) {
     if (!lease || !validSlot(lease.slot) || typeof lease.gitDir !== 'string' || !path.isAbsolute(lease.gitDir)) {
       throw new Error('無效的跨 repo slot 登記，停止分配');
@@ -63,9 +73,10 @@ function readRegistry(file) {
     if (slotOwners.has(lease.slot) || owners.has(owner)) throw new Error('跨 repo slot 登記重複，停止分配');
     owners.add(owner);
     slotOwners.set(lease.slot, owner);
+    registered.set(lease.gitDir, lease.slot);
     live.push(lease);
   }
-  return { data, live, owners, slotOwners };
+  return { data, live, owners, slotOwners, registered };
 }
 
 function registeredSiblings(commonDir, own, slotAt) {
@@ -87,19 +98,18 @@ function registeredSiblings(commonDir, own, slotAt) {
 async function reserve(info, registry, listeners) {
   const { commonDir, gitDir } = info;
   const directory = path.dirname(registry);
-  fs.mkdirSync(directory, { recursive: true });
-  return withAllocationLocks(directory, commonDir, async publish => {
-    const { data, live, owners, slotOwners } = readRegistry(registry);
+  return withAllocationLocks(directory, commonDir, async (publish, readListeners) => {
+    const { data, live, owners, slotOwners, registered } = readRegistry(registry);
     // Both allocation locks are held. Only reuse validated live markers at
     // their exact directory spelling; legacy or missing leases need a fresh read.
-    const registered = new Map(live.map(lease => [lease.gitDir, lease.slot]));
     const slotAt = dir => registered.get(dir) ?? readSlot(dir);
     const own = dirKey(gitDir);
     const siblings = registeredSiblings(commonDir, own, slotAt);
     const existing = slotAt(gitDir);
     let slot = existing;
     if (slot === null) {
-      const addresses = new Set((await listeners()).map(l => l.address));
+      const addresses = new Set();
+      for (const row of await listeners(readListeners)) addresses.add(row.address);
       for (let n = 2; n <= 254; n++) {
         if (!slotOwners.has(n) && !siblings.has(n) && !addresses.has('127.0.0.' + n)) { slot = n; break; }
       }
@@ -115,7 +125,7 @@ async function reserve(info, registry, listeners) {
     const registryJson = !alreadyReserved || live.length !== count
       ? JSON.stringify({ ...data, leases: live }, null, 2) : null;
     // Only the owner of both OS locks may publish the reservation and marker.
-    await publish({ gitDir, registryJson, slot: existing === null ? slot : null });
+    if (registryJson !== null || existing === null) await publish({ gitDir, registryJson, slot: existing === null ? slot : null });
     return slot;
   });
 }
@@ -173,7 +183,7 @@ export async function allocateSlot({ ports = [], isolate = false, keepOriginalPo
   const info = worktreeInfo();
   const isolated = info.isWorktree || isolate;
   let snapshot;
-  const listeners = () => snapshot ??= listListeners();
+  const listeners = (read = listListeners) => snapshot ??= read();
   let registryPath = null;
   let slot = 1;
   if (isolated) {

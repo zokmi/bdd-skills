@@ -46,13 +46,20 @@ export async function withAllocationLocks(registryDir, commonDir, callback) {
     });
   });
   const inputError = new Promise((_, reject) => child.stdin.on('error', reject));
-  function expectLine(expected) {
+  function readLine(expected) {
     return Promise.race([
-      new Promise((resolve, reject) => lines.once('line', line =>
-        line === expected ? resolve() : reject(new Error('Invalid slot lock helper response.')))),
+      new Promise(resolve => lines.once('line', resolve)),
       closed.then(() => { throw new Error('Slot lock helper exited before ' + expected); }),
       inputError,
     ]);
+  }
+  async function expectLine(expected) {
+    if (await readLine(expected) !== expected) throw new Error('Invalid slot lock helper response.');
+  }
+  async function readListeners() {
+    const response = readLine('listeners');
+    child.stdin.write('listeners\n');
+    return JSON.parse(await response);
   }
   async function publish(changes) {
     // Delegate *both* writes to the process holding the OS locks. If it dies,
@@ -63,7 +70,7 @@ export async function withAllocationLocks(registryDir, commonDir, callback) {
   }
   try {
     await expectLine('ready');
-    return await callback(publish);
+    return await callback(publish, readListeners);
   } finally {
     child.stdin.end();
     lines.close();

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
+import { ChildProcess, execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import { prepareWorktreeCli } from '../scripts/lib/prepare-worktree-cli.mjs';
-import { worktreeInfo } from '../scripts/lib/loopback-slot.mjs';
+import { allocateSlot, parsePorts, worktreeInfo } from '../scripts/lib/loopback-slot.mjs';
 import { listProcesses, withAllocationLocks } from '../scripts/lib/windows-host.mjs';
 import { copyEmptyGitDir } from './empty-git-fixture.mjs';
 import { worktreeFixture } from './worktree-fixture.mjs';
@@ -34,6 +34,8 @@ function fixture(t) {
 
 test('ordinary checkout keeps default localhost and port validation happens before allocation', async t => {
   const { repo, registry, allocate } = fixture(t);
+  assert.deepEqual(parsePorts([80, , ' 00443,80', ['4200', ' 5000']]), [80, 443, 80, 4200, 5000]);
+  for (const value of [0, 65536, 80.5, NaN, '1e3', [undefined]]) assert.throws(() => parsePorts(value), /Ports/);
   const cwd = process.cwd();
   const native = t.mock.method(fs.realpathSync, 'native');
   try {
@@ -78,7 +80,20 @@ test('a writer that lost its native lock cannot publish a stale reservation', { 
 test('both legacy FileShare.None locks exclude old writers and allocation preserves v1 reservations', {
   skip: process.platform !== 'win32',
 }, async t => {
-  const { tmp, repo, registry, allocate } = fixture(t);
+  const { tmp, repo, registry } = fixture(t);
+  async function allocate() {
+    const previous = process.env.BDD_LOOPBACK_REGISTRY_DIR;
+    const cwd = process.cwd();
+    try {
+      process.env.BDD_LOOPBACK_REGISTRY_DIR = registry;
+      process.chdir(repo);
+      return await allocateSlot({ isolate: true });
+    } finally {
+      process.chdir(cwd);
+      if (previous === undefined) delete process.env.BDD_LOOPBACK_REGISTRY_DIR;
+      else process.env.BDD_LOOPBACK_REGISTRY_DIR = previous;
+    }
+  }
   const legacy = path.join(tmp, 'another-repo.git');
   fs.mkdirSync(legacy);
   const marker = path.join(legacy, 'bdd-loopback-slot');
@@ -93,13 +108,20 @@ test('both legacy FileShare.None locks exclude old writers and allocation preser
       assert.throws(() => fs.closeSync(fs.openSync(lock, 'r+')), { code: 'EBUSY' });
     }
   });
-  const selected = await allocate('--isolate');
+  const hostCommands = [];
+  const spawn = ChildProcess.prototype.spawn;
+  t.mock.method(ChildProcess.prototype, 'spawn', function(options) {
+    if (path.basename(options.file).toLowerCase() === 'windows-host.exe') hostCommands.push(options.args[1]);
+    return spawn.call(this, options);
+  });
+  const selected = await allocate();
+  assert.deepEqual(hostCommands, ['lock']);
   assert.ok(selected.slot > 2);
   const stable = fs.readFileSync(file, 'utf8');
-  assert.equal((await allocate('--isolate')).slot, selected.slot);
+  assert.equal((await allocate()).slot, selected.slot);
   assert.equal(fs.readFileSync(file, 'utf8'), stable);
   fs.writeFileSync(path.join(repo, '.git', 'bdd-loopback-slot'), '2');
-  await assert.rejects(allocate('--isolate'));
+  await assert.rejects(allocate(), /不一致/);
   assert.equal(fs.readFileSync(file, 'utf8'), stable);
   assert.equal(fs.readFileSync(marker, 'utf8'), '2');
 });

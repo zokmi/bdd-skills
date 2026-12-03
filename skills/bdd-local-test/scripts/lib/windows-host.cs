@@ -47,6 +47,13 @@ internal static class WindowsHost
             string line = Console.ReadLine();
             if (String.IsNullOrEmpty(line)) return; // Release without publishing, including on parent EOF.
             var serializer = new JavaScriptSerializer { MaxJsonLength = Int32.MaxValue };
+            while (line == "listeners")
+            {
+                Console.WriteLine(serializer.Serialize(Listeners()));
+                Console.Out.Flush();
+                line = Console.ReadLine();
+                if (String.IsNullOrEmpty(line)) return;
+            }
             var request = serializer.Deserialize<Publication>(line);
             if (request == null || String.IsNullOrEmpty(request.gitDir) || !Path.IsPathRooted(request.gitDir))
                 throw new InvalidDataException("Missing slot publication directory");
@@ -142,6 +149,14 @@ internal static class WindowsHost
             throw new IOException("TCP listener table changed repeatedly during enumeration");
         }
         finally { if (table != IntPtr.Zero) Marshal.FreeHGlobal(table); }
+    }
+
+    private static List<object> Listeners()
+    {
+        var listeners = new List<object>();
+        AddListeners(listeners, false);
+        AddListeners(listeners, true);
+        return listeners;
     }
 
     // DMTF timestamps have six fractional digits and a signed offset in minutes.
@@ -330,13 +345,7 @@ internal static class WindowsHost
             Console.InputEncoding = new UTF8Encoding(false, true);
             object result;
             if (args.Length == 3 && args[0] == "lock") { HoldLocks(args[1], args[2]); return 0; }
-            if (args.Length == 1 && args[0] == "listeners")
-            {
-                var listeners = new List<object>();
-                AddListeners(listeners, false);
-                AddListeners(listeners, true);
-                result = listeners;
-            }
+            if (args.Length == 1 && args[0] == "listeners") result = Listeners();
             else if (args.Length == 1 && args[0] == "processes") result = Processes(true);
             else if (args.Length >= 1 && args[0] == "names") result = Names(args);
             else if (args.Length == 3 && args[0] == "terminate")
