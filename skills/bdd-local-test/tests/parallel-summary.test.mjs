@@ -108,6 +108,13 @@ test('parallel summary checks masking hashes and verification rounds, deduplicat
   }
   const resultPath = path.join(coord, 'result.json');
   const roundFile = path.join(group, 'verification.json');
+  const original = fs.readFileSync(roundFile);
+  fs.writeFileSync(roundFile, Buffer.concat([Buffer.from('{"ignored":"'), Buffer.from([0xff]),
+    Buffer.from('","rounds":' + JSON.stringify([round]) + '}')]));
+  const malformed = summarize([assignment], path.join(temp, 'malformed-record'));
+  assert.equal(malformed.counts.passed, 0);
+  assert.ok(malformed.issues.some(issue => issue.includes('Invalid JSON in ' + roundFile)));
+  fs.writeFileSync(roundFile, original);
   const unused = Array.from({ length: 256 }, (_, i) => 'UNREQUESTED-' + i);
   const [recorded] = round.scenarios;
   json(roundFile, { rounds: [{ ...round, scenarios: [

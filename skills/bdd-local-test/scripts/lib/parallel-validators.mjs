@@ -1930,10 +1930,10 @@ return errors === 0;
 validate20.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
 
 export const result = validate21;
-const schema42 = {"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://bdd-local-test.local/schemas/result.schema.json","title":"Parallel BDD result contract v1","type":"object","properties":{"contractVersion":{"type":"integer","const":1},"runId":{"type":"string","minLength":1},"approvedPlanSha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"groupId":{"type":"string","minLength":1},"attempt":{"type":"integer","minimum":1},"taskStatus":{"type":"string","enum":["completed","blocked","interrupted"]},"verification":{"anyOf":[{"type":"object","properties":{"path":{"type":"string","minLength":1},"roundIndex":{"type":"integer","minimum":0}},"required":["path","roundIndex"],"additionalProperties":false},{"type":"null"}]},"execution":{"type":"object","properties":{"tool":{"type":["string","null"],"minLength":1},"uiUrl":{"type":["string","null"],"minLength":1},"apiUrl":{"type":["string","null"],"minLength":1},"serviceVersion":{"type":["string","null"],"minLength":1}},"required":["tool","uiUrl","apiUrl","serviceVersion"],"additionalProperties":false},"scenarios":{"type":"array","items":{"type":"object","properties":{"feature":{"type":"string","minLength":1},"id":{"type":"string","minLength":1},"kind":{"type":"string","enum":["changed","regression"]},"status":{"type":"string","enum":["passed","failed","blocked","not-run"]},"expected":{"type":["string","null"],"minLength":1},"actual":{"type":["string","null"],"minLength":1},"reason":{"type":["string","null"],"minLength":1},"evidence":{"type":"array","items":{"type":"string","minLength":1}}},"required":["feature","id","kind","status","expected","actual","reason","evidence"],"additionalProperties":false,"allOf":[{"if":{"properties":{"status":{"const":"passed"}}},"then":{"properties":{"evidence":{"minItems":1}}}},{"if":{"properties":{"status":{"enum":["blocked","not-run"]}}},"then":{"properties":{"reason":{"type":"string","minLength":1}}}},{"if":{"properties":{"status":{"const":"failed"}}},"then":{"properties":{"expected":{"type":"string","minLength":1},"actual":{"type":"string","minLength":1}}}}]}},"engineeringChecks":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string","pattern":"^\\S(?:[\\s\\S]*\\S)?$"},"status":{"$ref":"#/properties/scenarios/items/properties/status"},"expected":{"type":["string","null"],"pattern":"\\S"},"actual":{"type":["string","null"],"pattern":"\\S"},"reason":{"type":["string","null"],"pattern":"\\S"},"evidence":{"$ref":"#/properties/scenarios/items/properties/evidence"}},"required":["id","status","expected","actual","reason","evidence"],"additionalProperties":false,"allOf":[{"if":{"properties":{"status":{"enum":["passed","failed"]}}},"then":{"properties":{"expected":{"type":"string"},"actual":{"type":"string"}}}},{"if":{"properties":{"status":{"const":"passed"}}},"then":{"properties":{"evidence":{"minItems":1}}}},{"if":{"properties":{"status":{"enum":["blocked","not-run"]}}},"then":{"properties":{"reason":{"type":"string"}}}}]}},"artifacts":{"type":"object","properties":{"report":{"type":["string","null"],"minLength":1},"masking":{"type":["string","null"],"minLength":1}},"required":["report","masking"],"additionalProperties":false},"modifiedPaths":{"type":"array","items":{"type":"string","minLength":1}},"blockers":{"type":"array","items":{"type":"object","properties":{"reason":{"type":"string","minLength":1},"scenarioIds":{"type":"array","items":{"type":"string","minLength":1}},"resolution":{"type":["string","null"],"minLength":1}},"required":["reason","scenarioIds","resolution"],"additionalProperties":false}},"rerunScenarios":{"type":"array","items":{"type":"object","properties":{"feature":{"type":"string","minLength":1},"id":{"type":"string","minLength":1},"reason":{"type":"string","minLength":1}},"required":["feature","id","reason"],"additionalProperties":false}},"resourceStates":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string","minLength":1},"released":{"type":"boolean"}},"required":["id","released"],"additionalProperties":false}}},"required":["contractVersion","runId","groupId","attempt","taskStatus","verification","execution","scenarios","artifacts","modifiedPaths","blockers","rerunScenarios","resourceStates"],"additionalProperties":false,"allOf":[{"if":{"properties":{"verification":{"type":"null"}}},"then":{"properties":{"blockers":{"minItems":1}}}}]};
+const schema42 = {"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://bdd-local-test.local/schemas/result.schema.json","title":"Parallel BDD result contract v1","type":"object","properties":{"contractVersion":{"type":"integer","const":1},"runId":{"type":"string","minLength":1},"approvedPlanSha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"groupId":{"type":"string","minLength":1},"attempt":{"type":"integer","minimum":1},"taskStatus":{"type":"string","enum":["completed","blocked","interrupted"]},"verification":{"anyOf":[{"type":"object","properties":{"path":{"type":"string","minLength":1},"roundIndex":{"type":"integer","minimum":0}},"required":["path","roundIndex"],"additionalProperties":false},{"type":"null"}]},"execution":{"type":"object","properties":{"tool":{"type":["string","null"],"minLength":1},"uiUrl":{"type":["string","null"],"minLength":1},"apiUrl":{"type":["string","null"],"minLength":1},"serviceVersion":{"type":["string","null"],"minLength":1}},"required":["tool","uiUrl","apiUrl","serviceVersion"],"additionalProperties":false},"scenarios":{"type":"array","items":{"type":"object","properties":{"feature":{"type":"string","minLength":1},"id":{"type":"string","minLength":1},"kind":{"type":"string","enum":["changed","regression"]},"status":{"type":"string","enum":["passed","failed","blocked","not-run"]},"expected":{"type":["string","null"],"pattern":"\\S"},"actual":{"type":["string","null"],"pattern":"\\S"},"reason":{"type":["string","null"],"pattern":"\\S"},"evidence":{"type":"array","items":{"type":"string","minLength":1}}},"required":["feature","id","kind","status","expected","actual","reason","evidence"],"additionalProperties":false,"allOf":[{"if":{"properties":{"status":{"const":"passed"}}},"then":{"properties":{"evidence":{"minItems":1}}}},{"if":{"properties":{"status":{"enum":["blocked","not-run"]}}},"then":{"properties":{"reason":{"type":"string","minLength":1}}}},{"if":{"properties":{"status":{"enum":["passed","failed"]}}},"then":{"properties":{"expected":{"type":"string","minLength":1},"actual":{"type":"string","minLength":1}}}}]}},"engineeringChecks":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string","pattern":"^\\S(?:[\\s\\S]*\\S)?$"},"status":{"$ref":"#/properties/scenarios/items/properties/status"},"expected":{"type":["string","null"],"pattern":"\\S"},"actual":{"type":["string","null"],"pattern":"\\S"},"reason":{"type":["string","null"],"pattern":"\\S"},"evidence":{"$ref":"#/properties/scenarios/items/properties/evidence"}},"required":["id","status","expected","actual","reason","evidence"],"additionalProperties":false,"allOf":[{"if":{"properties":{"status":{"enum":["passed","failed"]}}},"then":{"properties":{"expected":{"type":"string"},"actual":{"type":"string"}}}},{"if":{"properties":{"status":{"const":"passed"}}},"then":{"properties":{"evidence":{"minItems":1}}}},{"if":{"properties":{"status":{"enum":["blocked","not-run"]}}},"then":{"properties":{"reason":{"type":"string"}}}}]}},"artifacts":{"type":"object","properties":{"report":{"type":["string","null"],"minLength":1},"masking":{"type":["string","null"],"minLength":1}},"required":["report","masking"],"additionalProperties":false},"modifiedPaths":{"type":"array","items":{"type":"string","minLength":1}},"blockers":{"type":"array","items":{"type":"object","properties":{"reason":{"type":"string","minLength":1},"scenarioIds":{"type":"array","items":{"type":"string","minLength":1}},"resolution":{"type":["string","null"],"minLength":1}},"required":["reason","scenarioIds","resolution"],"additionalProperties":false}},"rerunScenarios":{"type":"array","items":{"type":"object","properties":{"feature":{"type":"string","minLength":1},"id":{"type":"string","minLength":1},"reason":{"type":"string","minLength":1}},"required":["feature","id","reason"],"additionalProperties":false}},"resourceStates":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string","minLength":1},"released":{"type":"boolean"}},"required":["id","released"],"additionalProperties":false}}},"required":["contractVersion","runId","groupId","attempt","taskStatus","verification","execution","scenarios","artifacts","modifiedPaths","blockers","rerunScenarios","resourceStates"],"additionalProperties":false,"allOf":[{"if":{"properties":{"verification":{"type":"null"}}},"then":{"properties":{"blockers":{"minItems":1}}}}]};
 const schema43 = {"type":"string","enum":["passed","failed","blocked","not-run"]};
 const schema44 = {"type":"array","items":{"type":"string","minLength":1}};
-const pattern17 = new RegExp("^\\S(?:[\\s\\S]*\\S)?$", "u");
+const pattern20 = new RegExp("^\\S(?:[\\s\\S]*\\S)?$", "u");
 
 function validate21(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
 /*# sourceURL="https://bdd-local-test.local/schemas/result.schema.json" */;
@@ -2579,7 +2579,8 @@ let valid16 = true;
 const _errs62 = errors;
 if(data17 && typeof data17 == "object" && !Array.isArray(data17)){
 if(data17.status !== undefined){
-if("failed" !== data17.status){
+let data22 = data17.status;
+if(!((data22 === "passed") || (data22 === "failed"))){
 const err15 = {};
 if(vErrors === null){
 vErrors = [err15];
@@ -2784,8 +2785,8 @@ return false;
 }
 if(errors === _errs78){
 if(typeof data29 === "string"){
-if(func2(data29) < 1){
-validate21.errors = [{instancePath:instancePath+"/scenarios/" + i0+"/expected",schemaPath:"#/properties/scenarios/items/properties/expected/minLength",keyword:"minLength",params:{limit: 1},message:"must NOT have fewer than 1 characters"}];
+if(!pattern4.test(data29)){
+validate21.errors = [{instancePath:instancePath+"/scenarios/" + i0+"/expected",schemaPath:"#/properties/scenarios/items/properties/expected/pattern",keyword:"pattern",params:{pattern: "\\S"},message:"must match pattern \""+"\\S"+"\""}];
 return false;
 }
 }
@@ -2805,8 +2806,8 @@ return false;
 }
 if(errors === _errs80){
 if(typeof data30 === "string"){
-if(func2(data30) < 1){
-validate21.errors = [{instancePath:instancePath+"/scenarios/" + i0+"/actual",schemaPath:"#/properties/scenarios/items/properties/actual/minLength",keyword:"minLength",params:{limit: 1},message:"must NOT have fewer than 1 characters"}];
+if(!pattern4.test(data30)){
+validate21.errors = [{instancePath:instancePath+"/scenarios/" + i0+"/actual",schemaPath:"#/properties/scenarios/items/properties/actual/pattern",keyword:"pattern",params:{pattern: "\\S"},message:"must match pattern \""+"\\S"+"\""}];
 return false;
 }
 }
@@ -2826,8 +2827,8 @@ return false;
 }
 if(errors === _errs82){
 if(typeof data31 === "string"){
-if(func2(data31) < 1){
-validate21.errors = [{instancePath:instancePath+"/scenarios/" + i0+"/reason",schemaPath:"#/properties/scenarios/items/properties/reason/minLength",keyword:"minLength",params:{limit: 1},message:"must NOT have fewer than 1 characters"}];
+if(!pattern4.test(data31)){
+validate21.errors = [{instancePath:instancePath+"/scenarios/" + i0+"/reason",schemaPath:"#/properties/scenarios/items/properties/reason/pattern",keyword:"pattern",params:{pattern: "\\S"},message:"must match pattern \""+"\\S"+"\""}];
 return false;
 }
 }
@@ -3165,7 +3166,7 @@ let data43 = data35.id;
 const _errs115 = errors;
 if(errors === _errs115){
 if(typeof data43 === "string"){
-if(!pattern17.test(data43)){
+if(!pattern20.test(data43)){
 validate21.errors = [{instancePath:instancePath+"/engineeringChecks/" + i2+"/id",schemaPath:"#/properties/engineeringChecks/items/properties/id/pattern",keyword:"pattern",params:{pattern: "^\\S(?:[\\s\\S]*\\S)?$"},message:"must match pattern \""+"^\\S(?:[\\s\\S]*\\S)?$"+"\""}];
 return false;
 }
@@ -3808,7 +3809,7 @@ validate21.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
 
 export const approvedPlan = validate22;
 const schema45 = {"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://bdd-local-test.local/schemas/approved-plan.schema.json","title":"Approved parallel BDD plan","type":"object","properties":{"contractVersion":{"enum":[1,2,3]},"runId":{"type":"string","pattern":"\\S"},"scope":{"enum":["batch","non-batch"]},"selections":{"type":"array","minItems":1,"items":{"type":"object","properties":{"path":{"type":"string","pattern":"\\S"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}},"required":["path","sha256"],"additionalProperties":false}},"groups":{"type":"array","minItems":1,"items":{"type":"object","properties":{"groupId":{"type":"string","pattern":"\\S"},"repo":{"type":"string","pattern":"\\S"},"revision":{"type":"object","properties":{"head":{"type":"string","pattern":"^(?:[0-9a-f]{40}|[0-9a-f]{64})$"},"dirtySha256":{"type":["string","null"],"pattern":"^[0-9a-f]{64}$"}},"required":["head","dirtySha256"],"additionalProperties":false},"engineeringChecks":{"$ref":"https://bdd-local-test.local/schemas/assignment.schema.json#/properties/engineeringChecks"},"scenarios":{"type":"array","items":{"$ref":"https://bdd-local-test.local/schemas/assignment.schema.json#/properties/scenarios/items","properties":{"feature":{"pattern":"\\S"},"id":{"pattern":"\\S"}},"required":["assertions"]}}},"required":["groupId","repo","scenarios"],"anyOf":[{"required":["engineeringChecks"]},{"properties":{"scenarios":{"minItems":1}}}],"additionalProperties":false}}},"required":["contractVersion","runId","groups"],"additionalProperties":false,"allOf":[{"if":{"properties":{"contractVersion":{"const":1}}},"then":{"properties":{"groups":{"items":{"not":{"required":["revision"]}}}}},"else":{"properties":{"groups":{"items":{"required":["revision"]}}}}},{"if":{"properties":{"contractVersion":{"const":3}}},"then":{"required":["scope"]},"else":{"not":{"anyOf":[{"required":["scope"]},{"required":["selections"]}]}}},{"if":{"required":["scope"],"properties":{"scope":{"const":"batch"}}},"then":{"required":["selections"]},"else":{"not":{"required":["selections"]},"properties":{"groups":{"items":{"not":{"required":["engineeringChecks"]}}}}}}]};
-const pattern26 = new RegExp("^(?:[0-9a-f]{40}|[0-9a-f]{64})$", "u");
+const pattern29 = new RegExp("^(?:[0-9a-f]{40}|[0-9a-f]{64})$", "u");
 const schema46 = {"type":"array","minItems":1,"items":{"type":"object","properties":{"id":{"$ref":"#/$defs/assertionText"},"path":{"$ref":"#/$defs/assertionText"},"action":{"$ref":"#/$defs/assertionText"},"expected":{"$ref":"#/$defs/assertionText"},"evidence":{"$ref":"#/$defs/assertionText"}},"required":["id","path","action","expected","evidence"],"additionalProperties":false}};
 
 function validate23(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
@@ -5052,7 +5053,7 @@ let data22 = data21.head;
 const _errs66 = errors;
 if(errors === _errs66){
 if(typeof data22 === "string"){
-if(!pattern26.test(data22)){
+if(!pattern29.test(data22)){
 validate22.errors = [{instancePath:instancePath+"/groups/" + i4+"/revision/head",schemaPath:"#/properties/groups/items/properties/revision/properties/head/pattern",keyword:"pattern",params:{pattern: "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"},message:"must match pattern \""+"^(?:[0-9a-f]{40}|[0-9a-f]{64})$"+"\""}];
 return false;
 }

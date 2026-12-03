@@ -7,12 +7,12 @@ import { commit, fullCommitId, repoRoot } from './git-changes.mjs';
 import { readGitBlobs } from './git-blobs.mjs';
 import { checkScenarioIds, readDeclaredScenarioIds } from './module-index.mjs';
 import { git, repoIdentity, treeEntriesAt } from './verification-git.mjs';
-import { readContract } from './parallel-contracts.mjs';
+import { parseContractJson, readContract } from './parallel-contracts.mjs';
 import {
   approvedRepoKey, approvedScenarioKey as scenarioKey, compareApprovedPlan,
   loadApprovedPlan, matchesApprovedTarget, matchesPlanReference, sameApprovedScenario,
 } from './parallel-plan.mjs';
-import { artifact, checkModifiedPaths, checkSeparateDirectories, groupEvidenceChecker, pathKey, readJson } from './summary-evidence.mjs';
+import { artifact, checkModifiedPaths, checkSeparateDirectories, groupEvidenceChecker, pathKey } from './summary-evidence.mjs';
 
 const statusFields = { passed: 'passed', failed: 'failed', blocked: 'blocked', 'not-run': 'notRun' };
 const counts = () => ({ passed: 0, failed: 0, blocked: 0, 'not-run': 0 });
@@ -86,7 +86,8 @@ function summaryGitQueries() {
 
 function verificationRound(root, a, r, repo, approvedRevision, queries) {
   if (!r.verification) throw new Error('Missing verification reference');
-  const verification = readJson(artifact(root, r.verification.path));
+  const verificationFile = artifact(root, r.verification.path);
+  const verification = parseContractJson(fs.readFileSync(verificationFile), verificationFile);
   if (!Array.isArray(verification?.rounds)) throw new Error('Invalid verification roundIndex');
   const round = verification.rounds[r.verification.roundIndex];
   if (!round) throw new Error('Invalid verification roundIndex');
@@ -252,7 +253,6 @@ function checkResults(a, { root, result: r, repo, round, recorded }, historicalF
       checkScenarioIds(historicalFeatures(repo, round.head, s.feature), [s.id], s.feature);
     }
     for (const reference of s.evidence) checkEvidence(reference, s.status === 'passed');
-    if (s.status === 'passed' && (!s.expected || !s.actual)) throw new Error('Passed scenario lacks expected/actual: ' + label(s));
     total[s.status]++;
   }
   const engineering = engineeringResults(a.engineeringChecks ?? [], r.engineeringChecks ?? [], round, checkEvidence, total);

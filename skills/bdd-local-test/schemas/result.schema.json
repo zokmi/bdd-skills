@@ -131,21 +131,21 @@
               "string",
               "null"
             ],
-            "minLength": 1
+            "pattern": "\\S"
           },
           "actual": {
             "type": [
               "string",
               "null"
             ],
-            "minLength": 1
+            "pattern": "\\S"
           },
           "reason": {
             "type": [
               "string",
               "null"
             ],
-            "minLength": 1
+            "pattern": "\\S"
           },
           "evidence": {
             "type": "array",
@@ -207,7 +207,7 @@
             "if": {
               "properties": {
                 "status": {
-                  "const": "failed"
+                  "enum": ["passed", "failed"]
                 }
               }
             },

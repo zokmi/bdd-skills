@@ -212,6 +212,46 @@ function prepareTemplates(f, destination) {
   return { manifest, files, args: ['--templates', manifest, '--output-dir', destination] };
 }
 
+test('single dispatch preserves the reviewed checkout and checks the plan before publishing', t => {
+  const f = fixture(t);
+  const template = path.join(f.dir, 'group.json');
+  writeJson(template, f.template);
+  const run = (...args) => f.run('--template', template, ...args);
+  const visible = path.join(f.repo, 'assignment.json');
+  assert.match(run('--output', visible).stderr, /被 Git 忽略/);
+  assert.equal(fs.existsSync(visible), false);
+  fs.appendFileSync(path.join(f.repo, '.git/info/exclude'), '\n/assignment.json\n');
+  assert.equal(run('--output', visible).status, 0);
+  assert.equal(f.git('status', '--porcelain'), '');
+  const other = fixture(t);
+  f.plan.groups[1].repo = other.repo;
+  writeJson(f.file, f.plan);
+  const otherVisible = path.join(other.repo, 'assignment.json');
+  assert.match(run('--output', otherVisible).stderr, /被 Git 忽略/);
+  assert.equal(fs.existsSync(otherVisible), false);
+  f.plan.groups[1].repo = path.join(f.dir, 'offline');
+  writeJson(f.file, f.plan);
+  assert.equal(run('--output', path.join(f.dir, 'independent.json')).status, 0);
+
+  writeJson(template, { ...f.template, resources: [...f.template.resources, f.template.resources[0]] });
+  assert.match(run().stderr, /Duplicate assigned resource ID/);
+  writeJson(template, f.template);
+  const read = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', function (file, ...args) {
+    const bytes = read.call(this, file, ...args);
+    if (file === template) fs.appendFileSync(f.file, ' ');
+    return bytes;
+  });
+  const stale = path.join(f.dir, 'stale.json');
+  for (const args of [[], ['--output', stale]]) {
+    const response = run(...args);
+    assert.equal(response.status, 2);
+    assert.equal(response.stdout, '');
+    assert.match(response.stderr, /changed before publication/);
+  }
+  assert.equal(fs.existsSync(stale), false);
+});
+
 test('multi-template batch publishes complete assignments with bounded revision and feature reads', t => {
   const f = fixture(t);
   const destination = path.join(f.dir, 'dispatch');

@@ -6,10 +6,6 @@ import { evidenceFolder, evidencePathKey, isEvidenceImage, maskRecord, readMaskL
 
 export const pathKey = name => process.platform === 'win32' ? name.toLowerCase() : name;
 
-export function readJson(file) {
-  return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
-}
-
 function below(parent, child) {
   return withinRoot(path.relative(parent, child));
 }

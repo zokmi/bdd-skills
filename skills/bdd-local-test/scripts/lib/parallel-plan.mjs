@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
-import { readContract } from './parallel-contracts.mjs';
+import { checkResourceIds, parseContractJson, readContract } from './parallel-contracts.mjs';
 import { approvedPlan, assignment } from './parallel-validators.mjs';
 import { captureApprovedRevision } from './approved-revision.mjs';
 import { validateBatchScope } from './approved-batch.mjs';
@@ -44,11 +44,6 @@ export function matchesApprovedTarget(revision, target) {
   // Historical v1 plans only bound the scenario list and its assertions.
   return !revision || (target.head === revision.head && Array.isArray(target.dirtyPaths) &&
     Boolean(target.dirtyPaths.length) === (revision.dirtySha256 !== null));
-}
-
-function parseJson(bytes, file) {
-  try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }
-  catch { throw new Error('Invalid JSON in ' + file); }
 }
 
 function validate(validateSchema, value, description) {
@@ -125,7 +120,7 @@ function validateScope(groups, commonDir) {
 
 export function loadApprovedPlan(file) {
   const bytes = fs.readFileSync(file);
-  const plan = parseJson(bytes, file);
+  const plan = parseContractJson(bytes, file);
   validate(approvedPlan, plan, 'approved plan schema');
   const commonDir = checkoutFamilies();
   validateScope(plan.groups, commonDir);
@@ -252,7 +247,7 @@ function liveRevisionIssues(groups, assignments = [], checkFeatures = true, issu
 }
 
 function readTemplate(plan, groups, file) {
-  const template = parseJson(fs.readFileSync(file), file);
+  const template = parseContractJson(fs.readFileSync(file), file);
   if (!template || typeof template !== 'object' || Array.isArray(template)) throw new Error('Expected an assignment template object');
   if (['scenarios', 'approvedPlan', 'engineeringChecks'].some(key => Object.hasOwn(template, key))) {
     throw new Error('Omit scenarios, engineeringChecks and approvedPlan from the assignment template');
@@ -262,6 +257,7 @@ function readTemplate(plan, groups, file) {
   const result = { ...template, scenarios: group.scenarios,
     ...(group.engineeringChecks && { engineeringChecks: group.engineeringChecks }), approvedPlan: plan.reference };
   validate(assignment, result, 'assignment schema');
+  checkResourceIds(result.resources);
   return result;
 }
 
@@ -290,7 +286,7 @@ function checkPlanBeforePublication(plan) {
 }
 
 function publishAssignments(plan, manifest, outputDir, relativeAssignments) {
-  const templates = parseJson(fs.readFileSync(manifest), manifest);
+  const templates = parseContractJson(fs.readFileSync(manifest), manifest);
   if (!Array.isArray(templates) || !templates.length || templates.some(file => typeof file !== 'string' || !file.trim())) {
     throw new Error('Expected a nonempty JSON array of template file paths');
   }
@@ -420,7 +416,15 @@ export function parallelPlan(args) {
     if (values.template) {
       const [record] = generateAssignments(plan, [values.template], false);
       const json = JSON.stringify(record, null, 2);
-      if (values.output) writeNewFile(values.output, json + '\n');
+      let destination;
+      if (values.output) {
+        // Publishing one group must not dirty another group's checkout. An offline
+        // non-batch group can still be dispatched separately when it becomes available.
+        const repos = [...new Set(plan.groups.map(group => group.repo))].filter(repo => fs.existsSync(repo));
+        destination = resolveNewOutput(repos, values.output, '--output');
+      }
+      checkPlanBeforePublication(plan);
+      if (destination) writeNewFile(destination.file, json + '\n', 0o600, destination.staged);
       else console.log(json);
     } else if (values.templates) {
       console.log(JSON.stringify(publishAssignments(plan, values.templates, values['output-dir'], values['relative-assignments'])));
