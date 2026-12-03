@@ -95,16 +95,28 @@ test('only output verification skips decoding entry modification times', async t
 test('detects a corrupted payload even when the ZIP still declares its original size', async t => {
   const { zip } = await fixture(t);
   const content = Buffer.from('fixture CRC payload');
-  await writeZip(zip, [{ name: 'report.md', data: content, compress: false }]);
+  const deflated = 'compressed.md';
+  await writeZip(zip, [
+    { name: 'report.md', data: content, compress: false },
+    { name: deflated, data: content, compress: true },
+  ]);
   const bytes = await fs.readFile(zip);
   const offset = bytes.indexOf(content);
   assert.notEqual(offset, -1);
   bytes[offset] ^= 1;
+  // Corrupt the declared CRC only; the Deflate stream still decodes to its original bytes.
+  const header = bytes.lastIndexOf(Buffer.from(deflated)) - 46;
+  assert.equal(bytes.readUInt32LE(header), 0x02014b50);
+  assert.equal(bytes.readUInt16LE(header + 10), 8);
+  bytes[header + 16] ^= 1;
   await fs.writeFile(zip, bytes);
   for (const readTimestamps of [true, false]) {
     const reader = await openZip(zip, { readTimestamps });
     try {
-      await assert.rejects(async () => buffer(await reader.entries[0].open()), /CRC32/);
+      assert.deepEqual(reader.entries.map(entry => entry.name), ['report.md', deflated]);
+      for (const entry of reader.entries) {
+        await assert.rejects(async () => buffer(await entry.open()), /CRC32/, entry.name);
+      }
     } finally { await reader.close(); }
   }
 });

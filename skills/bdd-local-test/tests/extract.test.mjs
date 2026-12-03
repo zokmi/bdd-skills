@@ -96,7 +96,7 @@ test('one-chunk manifests decode the original payload after validating the decla
   assert.equal(concat.mock.callCount(), 0);
   const chunks = [header.subarray(0, split), header.subarray(split)];
   assert.equal((await inventory(chunks)).manifest.note, note);
-  assert.equal(concat.mock.callCount(), 1);
+  assert.equal(concat.mock.callCount(), 0);
   await assert.rejects(inventory([header], header.length - 1), /實際大小/);
   await assert.rejects(inventory(chunks, header.length + 1), /實際大小/);
 });

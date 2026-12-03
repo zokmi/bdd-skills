@@ -574,7 +574,7 @@ test('a linked evidence directory preserves the linked target', async t => {
   const detached = path.join(f.base, 'detached');
   fs.renameSync(f.evidence, detached);
   fs.symlinkSync(detached, f.evidence, process.platform === 'win32' ? 'junction' : 'dir');
-  assert.equal((await f.command('--apply')).items[0].action, 'keep');
+  assert.equal((await f.pruneInProcess('--apply')).items[0].action, 'keep');
   assert.deepEqual(fs.readFileSync(path.join(detached, 'a.txt')), payload);
 });
 
@@ -584,7 +584,7 @@ test('selecting a linked prune topic keeps its evidence outside the worktree', a
   const detached = path.join(f.base, 'outside-topic');
   fs.renameSync(f.output, detached);
   fs.symlinkSync(detached, f.output, process.platform === 'win32' ? 'junction' : 'dir');
-  const full = await f.command();
+  const full = await f.pruneInProcess();
   assert.equal(full.items[0].action, 'keep');
   assert.deepEqual((await f.command('--topic', topic, '--apply')).items, full.items);
   assert.deepEqual(fs.readFileSync(path.join(detached, 'evidence', 'a.txt')), payload);

@@ -128,23 +128,25 @@ function engineeringResults(assigned, submitted, round, checkEvidence, total) {
   const recorded = round.engineeringChecks ?? [];
   if (!hasEngineeringCoverage(round)) throw new Error('Incomplete engineering source coverage. Record with --engineering-assignment.');
   const planned = new Map(assigned.map(check => [check.id, check]));
-  const remaining = new Set(recorded);
-  if (remaining.size !== recorded.length || remaining.size !== planned.size ||
+  if (recorded.length !== planned.size ||
       recorded.some(id => !planned.has(id))) throw new Error('Engineering checks differ from verification round');
   if (round.engineeringSources?.some(source => source.path !== planned.get(source.id).path)) {
     throw new Error('Engineering source paths differ from the assignment');
   }
   const results = new Map();
   for (const check of submitted) {
-    if (!remaining.delete(check.id)) throw new Error('Unexpected or duplicate engineering result: ' + check.id);
-    if (check.expected !== null && check.expected !== planned.get(check.id).expected) {
+    const item = planned.get(check.id);
+    if (!item || results.has(check.id)) throw new Error('Unexpected or duplicate engineering result: ' + check.id);
+    if (check.expected !== null && check.expected !== item.expected) {
       throw new Error('Engineering result differs from approved expectation: ' + check.id);
     }
     for (const ref of check.evidence) checkEvidence(ref, check.status === 'passed');
     results.set(check.id, check);
     total[check.status]++;
   }
-  if (remaining.size) throw new Error('Missing engineering results: ' + [...remaining].join(', '));
+  if (results.size !== recorded.length) {
+    throw new Error('Missing engineering results: ' + recorded.filter(id => !results.has(id)).join(', '));
+  }
   return results;
 }
 

@@ -36,15 +36,19 @@ function inspectEntry(file, directory) {
 
 async function readManifest(entry) {
   if (entry.size > manifestLimit) throw new Error('封存 manifest 超出 8 MiB 上限');
-  const chunks = [];
-  let size = 0;
+  let data, size = 0;
   for await (const bytes of await entry.open()) {
+    if (size + bytes.length > entry.size) throw new Error('封存 manifest 實際大小與宣告不符');
+    if (!bytes.length) continue;
+    if (!data) {
+      // A complete frame can be decoded in place. For split frames retain just the bounded destination.
+      data = bytes.length === entry.size ? bytes : Buffer.allocUnsafeSlow(entry.size);
+    }
+    if (data !== bytes) data.set(bytes, size);
     size += bytes.length;
-    if (size > entry.size) throw new Error('封存 manifest 實際大小與宣告不符');
-    chunks.push(bytes);
   }
   if (size !== entry.size) throw new Error('封存 manifest 實際大小與宣告不符');
-  const data = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, size);
+  data ??= Buffer.alloc(0);
   return JSON.parse(decodeArchiveText(data));
 }
 
