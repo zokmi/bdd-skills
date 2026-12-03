@@ -402,9 +402,10 @@ function feedbackPlan(repo, opts, index, result, currentSources) {
   const changedFeatures = result.paths.filter(p => features.has(p));
   const requiredMappings = new Set(result.paths.filter(p => !isDocumentation(p) && (result.batchPaths !== undefined || !features.has(p))));
   if (!result.batchPaths && changedFeatures.length) {
-    const { blobs, modes, sizes } = treeEntriesAt(repo, result.base, changedFeatures, { includeSizes: true });
+    const comparable = new Set(changedFeatures.filter(file => !features.get(file).feature.requiresFullFeature));
+    const { blobs, modes, sizes } = treeEntriesAt(repo, result.base, changedFeatures, { includeSizes: comparable });
     const regular = new Set(['100644', '100755']);
-    const oldFiles = changedFeatures.filter(file => regular.has(modes[file]) && !features.get(file).feature.requiresFullFeature);
+    const oldFiles = changedFeatures.filter(file => regular.has(modes[file]) && comparable.has(file));
     const oldBlobs = readGitBlobs(repo, oldFiles.map(file => ({ oid: blobs[file], size: sizes[file] })));
     for (const file of changedFeatures) {
       if (modes[file] && (!regular.has(modes[file]) || features.get(file).feature.requiresFullFeature)) {

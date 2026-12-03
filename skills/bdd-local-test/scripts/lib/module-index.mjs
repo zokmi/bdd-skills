@@ -7,10 +7,9 @@ const relative = (root, file) => path.relative(root, file).split(path.sep).join(
 const compare = (a, b) => a.localeCompare(b);
 const compareEntries = (a, b) => compare(a.name, b.name);
 
-function* metadataLines(file) {
+function* metadataLines(file, buffer) {
   const fd = fs.openSync(file, 'r');
   try {
-    const buffer = Buffer.allocUnsafe(8192);
     const decoder = new StringDecoder('utf8');
     const fragments = [];
     let afterCR = false;
@@ -37,11 +36,11 @@ function* metadataLines(file) {
   }
 }
 
-function metadata(file) {
+function metadata(file, buffer) {
   const data = Object.create(null);
   let key, lineNumber = 0;
   // The prose following the closing delimiter can be much larger than the manifest.
-  for (const line of metadataLines(file)) {
+  for (const line of metadataLines(file, buffer)) {
     lineNumber++;
     if (lineNumber === 1) {
       if (line.trim() !== '---') throw new Error('MODULE.md 缺少開頭的 --- front matter：' + file);
@@ -172,6 +171,7 @@ function moduleIndex(root, { hashFeatures = false, moduleName, retainedSources, 
   const base = path.join(root, '.bdd', 'modules');
   const modules = [];
   const orphans = [];
+  let manifestBuffer;
   function visit(dir, remaining) {
     const entries = fs.readdirSync(dir, { withFileTypes: true });
     if (remaining?.length) {
@@ -197,7 +197,7 @@ function moduleIndex(root, { hashFeatures = false, moduleName, retainedSources, 
     if (file) {
       let fields = {};
       let error;
-      try { fields = metadata(file); } catch (err) { error = err.message; }
+      try { fields = metadata(file, manifestBuffer ??= Buffer.allocUnsafe(8192)); } catch (err) { error = err.message; }
       let parsed;
       function* readFeatures() {
         for (const feature of features) yield readFeature(feature, root, hashFeatures, retainedSources);
@@ -206,8 +206,27 @@ function moduleIndex(root, { hashFeatures = false, moduleName, retainedSources, 
         name: relative(base, dir), file, error, prefix: (fields.prefix || []).join(' '),
         paths: fields.paths || [], removed: (fields.removed || []).map(s => s.split(/\s+/)[0]),
         features() { return parsed ??= [...readFeatures()]; },
-        // A standalone number query needs only the running maximum across files.
         iterateFeatures() { return parsed ?? readFeatures(); },
+        *reservedIds() {
+          if (parsed) {
+            yield* indexedIds(parsed);
+            return;
+          }
+          // All ID tags outside doc strings reserve numbers, even those without a heading.
+          for (const feature of features) {
+            const source = fs.readFileSync(feature, 'utf8');
+            const markers = /(?:^|[\r\n])[^\S\r\n]*(@[^\r\n]*|"""|```)/g;
+            let delimiter;
+            for (const [, marker] of source.matchAll(markers)) {
+              if (marker[0] !== '@') {
+                if (!delimiter) delimiter = marker;
+                else if (delimiter === marker) delimiter = undefined;
+              } else if (!delimiter) {
+                for (const tag of marker.split(/\s+/)) if (scenarioIdTag.test(tag)) yield tag.slice(1);
+              }
+            }
+          }
+        },
       });
     } else {
       for (const feature of features) orphans.push(relative(root, feature));
@@ -219,7 +238,14 @@ function moduleIndex(root, { hashFeatures = false, moduleName, retainedSources, 
   return { modules: modules.sort((a, b) => compare(a.file, b.file)), orphans };
 }
 
-function nextId(m, features = m.features()) {
+function* indexedIds(features) {
+  for (const feature of features) {
+    for (const row of feature.scenarios) yield* row.ids;
+    if (feature.unindexedScenarios) for (const row of feature.unindexedScenarios) yield* row.ids;
+  }
+}
+
+function nextId(m, features) {
   let max = '0';
   function consider(id) {
     const match = /^(.*)-(\d+)$/.exec(id);
@@ -227,14 +253,9 @@ function nextId(m, features = m.features()) {
     const digits = match[2].replace(/^0+(?=\d)/, '');
     if (digits.length > max.length || (digits.length === max.length && digits > max)) max = digits;
   }
-  function considerRows(rows) {
-    for (const row of rows) for (const id of row.ids) consider(id);
-  }
   for (const id of m.removed) consider(id);
-  for (const f of features) {
-    considerRows(f.scenarios);
-    if (f.unindexedScenarios) considerRows(f.unindexedScenarios);
-  }
+  const ids = !features && m.reservedIds ? m.reservedIds() : indexedIds(features ?? m.features());
+  for (const id of ids) consider(id);
   return m.prefix + '-' + String(BigInt(max) + 1n).padStart(2, '0');
 }
 

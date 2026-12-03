@@ -50,7 +50,10 @@ export function* readGitBlobs(repo, entries) {
     // Count payload bytes once per request, but charge a header for every occurrence
     // to bound the batch's metadata even when an iterable repeats the same blob.
     const overhead = header.length + 1;
-    if (batch.length && budget + overhead + (request ? 0 : size) > batchBytes) {
+    // A single large payload can occupy a batch by itself. Its repeated OIDs
+    // add only headers and must not launch another process for the same bytes.
+    const used = request && requests.size === 1 ? budget - request.size : budget;
+    if (batch.length && used + overhead + (request ? 0 : size) > batchBytes) {
       yield* readBatch(repo, batch, requests, outputBytes);
       batch = [];
       requests.clear();

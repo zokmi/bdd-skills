@@ -65,12 +65,16 @@ test('batched Git reads preserve empty, repeated and individually large blobs', 
       count++;
     }
     assert.equal(count, 12);
+    const oversized = readGitBlobs(repo, [largeEntry, largeEntry, largeEntry]);
+    oversized.next().value.bytes.fill(0);
+    assert.ok(oversized.next().value.bytes.equals(large));
+    assert.ok(oversized.next().value.bytes.equals(large));
   } finally {
     if (previousTrace === undefined) delete process.env.GIT_TRACE2_EVENT;
     else process.env.GIT_TRACE2_EVENT = previousTrace;
   }
   const commands = fs.readFileSync(trace, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line));
-  assert.equal(commands.filter(e => e.event === 'start' && e.argv.includes('cat-file')).length, 1);
+  assert.equal(commands.filter(e => e.event === 'start' && e.argv.includes('cat-file')).length, 2);
 
   const small = Buffer.from('shared feature');
   const oid = execFileSync('git', ['-C', repo, 'hash-object', '-w', '--stdin'], { input: small, encoding: 'utf8' }).trim();
@@ -114,8 +118,9 @@ test('feedback selection reads old Feature blobs in one process and preserves ma
   });
   assert.equal(partial.status, 0, partial.stderr);
   assert.ok(JSON.parse(partial.stdout).blockers[0].includes('stable.feature'));
-  assert.ok(!fs.readFileSync(trace, 'utf8').trim().split('\n').map(JSON.parse)
-    .some(event => event.event === 'start' && event.argv.includes('cat-file')));
+  const starts = fs.readFileSync(trace, 'utf8').trim().split('\n').map(JSON.parse).filter(e => e.event === 'start');
+  assert.ok(!starts.some(e => e.argv.includes('cat-file')));
+  assert.deepEqual(starts.filter(e => e.argv.includes('ls-tree')).map(e => e.argv.includes('-lz')), [false]);
   write('stable.feature', content('07', '既有回歸'));
   git('rm', '--cached', '--quiet', '--', oldPath);
   fs.unlinkSync(path.join(repo, dir, 'deleted.feature'));
@@ -735,8 +740,10 @@ test('mapped plans retain English aliases and flag partially indexed feature fil
   assert.notEqual(exportFull('incomplete.json').status, 0);
   assert.equal(fs.existsSync(path.join(artifacts, 'incomplete.json')), false);
   fs.writeFileSync(path.join(repo, legacyFile), savedFeature);
+  const standalone = moduleIndex(repo);
+  assert.deepEqual(lint(standalone, { retainFeatures: false }), []);
   fs.appendFileSync(path.join(repo, legacyFile), '\n@OR-06 @#6\nScenario Template: alias without a method');
-  assert.deepEqual(lint(moduleIndex(repo)).map(problem => problem.rule), ['missing-method-tag']);
+  assert.deepEqual(lint(standalone).map(problem => problem.rule), ['missing-method-tag']);
 });
 
 test('compact quality plans round-trip and previews keep the full plan and blocked diagnostics', t => {
@@ -1304,6 +1311,16 @@ test('module metadata reads a bounded prefix and preserves long UTF-8 headers', 
   assert.equal(result.prefix, 'SH');
   assert.deepEqual(result.paths, [split]);
   assert.ok(bytes <= 3 * 8192);
+  const sibling = path.join(repo, '.bdd', 'modules', 'other');
+  fs.mkdirSync(sibling);
+  fs.writeFileSync(path.join(sibling, 'MODULE.md'), '---\nprefix: OT\n---');
+  const buffers = new Set();
+  t.mock.method(fs, 'readSync', (fd, buffer, ...args) => {
+    buffers.add(buffer);
+    return read(fd, buffer, ...args);
+  });
+  assert.equal(moduleIndex(repo).modules.length, 2);
+  assert.equal(buffers.size, 1);
 });
 
 test('next-id reads only the requested module and preserves removed and reserved IDs', t => {
@@ -1316,7 +1333,10 @@ test('next-id reads only the requested module and preserves removed and reserved
   for (const dir of [root, selected, path.join(selected, 'Nested'), path.join(root, 'Other', 'Orders')]) {
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'module.MD'), manifest);
-    fs.writeFileSync(path.join(dir, 'orders.feature'), dir === selected ? '@OR-15' : '@OR-02');
+    fs.writeFileSync(path.join(dir, 'orders.feature'), dir === selected
+      ? ['@OR-13 @#7', 'Scénario: valid', '  """text', '@OR-99', '  """', 'Given @OR-88',
+        '  ```', '@OR-77', '  ```', '# @OR-66', ' @OR-15 unrelated', 'background: stray'].join('\r')
+      : '@OR-02');
   }
   const reads = [], visits = [], output = [];
   const read = fs.readFileSync, open = fs.openSync, list = fs.readdirSync;

@@ -76,7 +76,7 @@ export function modulesCommand(args) {
   if (v['next-id'] && !v.module) throw new Error('--next-id 需要 --module');
   if (v.lint) {
     const index = moduleIndex(repo);
-    const problems = lint(index);
+    const problems = lint(index, { retainFeatures: false });
     const result = lintOutput(index, problems, v.compact, v['focus-module']);
     console.log(JSON.stringify({ repo, modules: index.modules.length, ...result }));
     return problems.length ? 1 : 0;
@@ -85,7 +85,7 @@ export function modulesCommand(args) {
     const [m] = moduleIndex(repo, { moduleName: v.module }).modules;
     if (!m) throw new Error('找不到模組：' + v.module);
     if (m.error) throw new Error('模組的 MODULE.md 有錯誤：' + m.error);
-    console.log(JSON.stringify({ module: m.name, prefix: m.prefix, next: nextId(m, m.iterateFeatures()) }));
+    console.log(JSON.stringify({ module: m.name, prefix: m.prefix, next: nextId(m) }));
   } else {
     const paths = (v.path || []).concat(v.base ? moduleChanges(repo, v.base, checkout?.head, checkout?.base) : []);
     const { modules, ...details } = repositoryImpact(repo, paths, { brief: v.brief, countUnmatched: v['count-unmatched'] });

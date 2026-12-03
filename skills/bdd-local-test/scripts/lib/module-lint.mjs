@@ -1,6 +1,6 @@
 import { reviewableScenarios } from './module-index.mjs';
 
-export function lint({ modules, orphans }) {
+export function lint({ modules, orphans }, { retainFeatures = true } = {}) {
   const problems = [];
   const add = (rule, module, file, line, message) => problems.push({ rule, module, file, line, message });
   const prefixes = new Map();
@@ -25,7 +25,7 @@ export function lint({ modules, orphans }) {
   for (const m of modules) {
     const seen = new Map();
     const removedIds = new Set(m.removed.map(id => id.toUpperCase()));
-    for (const file of m.features()) {
+    for (const file of retainFeatures ? m.features() : m.iterateFeatures()) {
       const feature = file.feature;
       for (const { line, title, ids, tags, methods } of reviewableScenarios(file)) {
         const report = (rule, message) => add(rule, m.name, feature, line, message);
