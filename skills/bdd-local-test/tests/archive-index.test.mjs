@@ -249,6 +249,21 @@ test('issue and topic replay preserves first creation order and handles re-regis
   assert.deepEqual(eligible.map(s => s.archive), [first, second, newer]);
 });
 
+test('archive listings distinguish files from directories and reject blank filters and locations', async t => {
+  const { root, index } = await fixture(t);
+  const directory = path.join(root, 'old.zip');
+  await mkdir(directory, { recursive: true });
+  const alias = path.join(root, 'archive-link.zip');
+  await symlink(directory, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  await writeFile(index, [directory, alias].map(archive => JSON.stringify({ event: 'created', archive })).join('\n'));
+  const list = ['--list', '--archive-root', root];
+  const result = await archiveCommandJson(t, archiveIndexCommand, [...list, '--brief']);
+  assert.deepEqual(result.archives.map(row => row.exists), [false, false]);
+  for (const key of ['repo', 'archive', 'archive-root', 'entry', 'issue', 'topic']) {
+    await assert.rejects(archiveIndexCommand([...list, '--' + key, '  ']), new RegExp('--' + key));
+  }
+});
+
 test('archive list options reject writes and surface index errors without partial output', async t => {
   const { index, root, importArgs, run } = await importFixture(t);
   await assert.rejects(archiveIndexCommand([...importArgs, '--brief']), /--list/);
@@ -572,6 +587,39 @@ test('concurrent imports publish one event and retain the source until a request
   assert.equal(moved.movedSource, true);
   assert.equal(await readFile(moved.archive, 'utf8'), 'another');
   await assert.rejects(readFile(next), { code: 'ENOENT' });
+});
+
+test('legacy imports skip all content reads for size conflicts or an archive-store alias, and adopt matching files without staging', async t => {
+  const { dir, root, index, source } = await importFixture(t);
+  const args = ['--import', '--archive-root', root, '--issue', '42', '--topic', 't'];
+  const target = path.join(root, '42', 'legacy', path.basename(source));
+  await mkdir(path.dirname(target), { recursive: true });
+  await writeFile(target, 'longer original');
+  const alias = path.join(dir, 'alias');
+  await symlink(root, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  const reads = t.mock.method(fs, 'createReadStream');
+  const copies = t.mock.method(fs.promises, 'copyFile');
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(archiveIndexCommand([...args, '--archive', source]), /同名但內容不同/);
+    await assert.rejects(archiveIndexCommand([...args, '--issue', 'new', '--archive', path.join(alias, '42', 'legacy', path.basename(source))]), /已在封存庫內/);
+    assert.equal(fs.existsSync(path.join(root, 'new')), false);
+    assert.equal(reads.mock.callCount(), 0);
+    assert.equal(copies.mock.callCount(), 0);
+    await writeFile(target, 'replaced');
+    await assert.rejects(archiveIndexCommand([...args, '--archive', source]), /同名但內容不同/);
+    assert.equal(fs.existsSync(index), false);
+    await writeFile(target, 'original');
+    const result = await archiveCommandJson(t, archiveIndexCommand, [...args, '--archive', source]);
+    assert.equal(result.archive, target);
+    assert.equal(copies.mock.callCount(), 0);
+    assert.deepEqual(await readdir(path.dirname(target)), [path.basename(source)]);
+    assert.equal((await readArchiveStates(index)).length, 1);
+  } finally {
+    reads.mock.restore();
+    copies.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 
 test('legacy original hashes require a linked recompression event and are excluded from public listings', async t => {

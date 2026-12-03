@@ -44,7 +44,7 @@ async function listArchives(index, opts) {
   for (let start = 0; start < archives.length; start += 32) {
     const batch = archives.slice(start, start + 32);
     await Promise.all(batch.map(async (state, i) => {
-      state.exists = await exists(state.archive);
+      state.exists = Boolean((await optionalArchiveStat(state.archive))?.isFile());
       if (opts.brief) archives[start + i] = briefArchive(root, state);
     }));
   }
@@ -52,6 +52,11 @@ async function listArchives(index, opts) {
 }
 
 const archiveStat = file => lstat(file, { bigint: true });
+
+async function optionalArchiveStat(file) {
+  try { return await archiveStat(file); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; return null; }
+}
 
 function sameFile(a, b) {
   return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeNs === b.mtimeNs;
@@ -71,7 +76,7 @@ async function checkedHash(file, beforeRead) {
   const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
     assertArchiveVersion(file, before, await handle.stat({ bigint: true }));
-    if (beforeRead) await beforeRead();
+    if (beforeRead) await beforeRead(before);
     const options = sequentialReadOptions(Number(before.size));
     const sha256 = await hashStream(createReadStream(file, { ...options, fd: handle.fd, autoClose: false }));
     const after = await archiveStat(file);
@@ -203,31 +208,42 @@ async function importArchive(root, index, opts, repoInfo) {
     const [state] = await readArchiveStates(index, { archive: target, statusOnly: true }, stat);
     if (state) throw new Error('索引已有這個封存檔：' + target);
   }
-  const verified = await checkedHash(source, async () => {
-    if (await exists(target)) {
+  let existing;
+  const verified = await checkedHash(source, async sourceStat => {
+    if (await exists(root)) {
       if (within(await realpath(root), await realpath(source))) throw new Error('來源已在封存庫內，不需要匯入：' + source);
+    }
+    existing = await optionalArchiveStat(target);
+    if (existing) {
       await withIndexLock(index, requireUnregistered);
+      if (!existing.isFile() || existing.size !== sourceStat.size) throw new Error('封存庫已有同名但內容不同的檔案：' + target);
     }
   });
   const dir = await legacyDirectory(root, issue);
   if (within(await realpath(root), await realpath(source))) throw new Error('來源已在封存庫內，不需要匯入：' + source);
-  const stageDir = await mkdtemp(path.join(dir, '.bdd-import-'));
-  const staged = path.join(stageDir, 'archive');
-  let movedSource = false;
-  try {
+  let stageDir, staged, stagedHash, movedSource = false;
+  async function stageSource() {
+    stageDir = await mkdtemp(path.join(dir, '.bdd-import-'));
+    staged = path.join(stageDir, 'archive');
     await copyFile(source, staged, constants.COPYFILE_EXCL);
-    const stagedHash = await checkedHash(staged);
+    stagedHash = await checkedHash(staged);
     if (stagedHash.sha256 !== verified.sha256) throw new Error('複製後 SHA-256 不符，保留來源：' + source);
+  }
+  try {
+    if (!existing) await stageSource();
     await withIndexLock(index, async stat => {
       await requireUnregistered(stat);
       let published;
       try {
         let linked = false;
-        try {
-          linked = await linkOrCopy(staged, target);
-          published = linked ? stagedHash.stat : await archiveStat(target);
+        // Adopt an existing copy only after verifying its actual bytes under the lock.
+        if (!staged && !await optionalArchiveStat(target)) await stageSource();
+        if (staged) {
+          try {
+            linked = await linkOrCopy(staged, target);
+            published = linked ? stagedHash.stat : await archiveStat(target);
+          } catch (error) { if (error.code !== 'EEXIST') throw error; }
         }
-        catch (error) { if (error.code !== 'EEXIST') throw error; }
         const saved = linked && sameFile(stagedHash.stat, await archiveStat(target)) ? stagedHash : await checkedHash(target);
         if (saved.sha256 !== verified.sha256) throw new Error('封存庫已有同名但內容不同的檔案：' + target);
         await appendIndexEvents(index, stat, [{ event: 'created', archive: target, name, issue, topic: opts.topic,
@@ -240,8 +256,10 @@ async function importArchive(root, index, opts, repoInfo) {
       if (opts.move) movedSource = await removeImportedSource(source, verified, target, warnings);
     });
   } finally {
-    await unlink(staged).catch(error => { if (error.code !== 'ENOENT') throw error; });
-    await rmdir(stageDir);
+    if (stageDir) {
+      await unlink(staged).catch(error => { if (error.code !== 'ENOENT') throw error; });
+      await rmdir(stageDir);
+    }
   }
   return { archive: target, sha256: verified.sha256, movedSource, warnings };
 }
@@ -262,7 +280,9 @@ export async function archiveIndexCommand(args) {
   if (!opts.import && (opts.move || opts.commit !== undefined)) throw new Error('--move 與 --commit 僅適用於 --import');
   if (opts.mark && (opts.issue !== undefined || opts.topic !== undefined)) throw new Error('--issue 與 --topic 適用於 --import 或 --list');
   if (opts.list && opts.note !== undefined) throw new Error('--note 適用於 --import 或 --mark');
-  if (opts.entry === '') throw new Error('--entry 需要指定封存路徑');
+  for (const key of ['repo', 'archive', 'archive-root', 'entry', 'issue', 'topic']) {
+    if (opts[key] !== undefined && !opts[key].trim()) throw new Error('--' + key + ' 需要指定非空值');
+  }
   for (const key of ['repo', 'archive', 'archive-root']) {
     if (opts[key]) opts[key] = path.resolve(opts[key].replace(/^~(?=[\\/]|$)/, () => os.homedir()));
   }
