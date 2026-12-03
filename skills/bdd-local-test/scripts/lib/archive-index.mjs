@@ -108,7 +108,7 @@ export function archiveIssue({ issue, sourceDir, topic }, { includeBatchDirector
   return topic?.match(/^(\d+)-/)?.[1] ?? '';
 }
 
-export async function readArchiveStates(index, { archive, issue, topic, topics, includeVerifiedOriginals = false, digest } = {}, lockedStat) {
+export async function readArchiveStates(index, { archive, issue, topic, topics, statusOnly = false, includeVerifiedOriginals = false, digest } = {}, lockedStat) {
   const states = new Map();
   const wanted = archive && archiveKey(archive);
   const wantedIssue = issue?.toLowerCase(), wantedTopic = topic?.toLowerCase();
@@ -126,6 +126,11 @@ export async function readArchiveStates(index, { archive, issue, topic, topics, 
         states.set(key, null);
         continue;
       }
+      if (statusOnly) {
+        // Historical cross-issue replacement checks need the issue as well as the final status.
+        states.set(key, { issue: eventIssue, status: 'local-only' });
+        continue;
+      }
       states.set(key, {
         archive: event.archive, name: event.name ?? null, issue: eventIssue, topic: event.topic ?? null,
         commit: event.commit ?? null, sha256: event.sha256, bytes: event.bytes, repo: event.repo ?? null,
@@ -139,9 +144,10 @@ export async function readArchiveStates(index, { archive, issue, topic, topics, 
     if (!state) continue;
     if (event.event === 'status') {
       state.status = event.status;
+      if (statusOnly) continue;
       state.statusAt = event.at;
       if (event.attachments?.length) state.attachments = [].concat(event.attachments);
-    } else if (event.event === 'recompressed') {
+    } else if (event.event === 'recompressed' && !statusOnly) {
       if (state.verifiedOriginalSha256) {
         const linked = isDigest(event.sha256) && isDigest(event.previousSha256) &&
           event.previousSha256.toUpperCase() === String(state.sha256).toUpperCase();

@@ -37,7 +37,9 @@ async function listArchives(index, opts) {
   const root = path.dirname(index);
   const archive = opts.entry && path.resolve(root, opts.entry);
   const status = opts['only-status'] === undefined ? undefined : archiveStatus(opts['only-status']);
-  const states = await readArchiveStates(index, { archive, issue: opts.issue, topic: opts.topic });
+  const states = await readArchiveStates(index, {
+    archive, issue: opts.issue, topic: opts.topic, statusOnly: opts['count-by-status'],
+  });
   const archives = status ? states.filter(state => state.status === status) : states;
   if (opts['count-by-status']) {
     const byStatus = Object.create(null);

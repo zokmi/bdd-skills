@@ -474,7 +474,8 @@ function selectPlan(v, { repo, head, pinnedBase, issueScope, risk, staticPassed,
   const currentSources = compareFeatures ? new Map(paths.filter(p => /\.feature$/i.test(p)).map(p => [p, null])) : undefined;
   const index = moduleIndex(repo, { hashFeatures: true, retainedSources: currentSources });
   const problems = lint(index);
-  const impact = findImpact(index.modules, paths);
+  const reviewMappings = !problems.length && issueScope !== 'batch' && v['impact-scenario']?.length;
+  const impact = findImpact(index.modules, paths, { brief: !reviewMappings });
   const result = { head, base, ...(snapshot && { baseHead: snapshot.baseHead }), paths, risk: v['review-risk'] ?? risk, reviewReason: v['review-reason'],
     staticPassed, unmatched: impact.unmatched, lint: problems, ...(issueScope && { issue: v.issue, issueScope }),
     ...(batchPaths && { batchPaths, allChangedPaths: allPaths }), ...(checks && { engineeringChecks: checks }) };
@@ -484,7 +485,7 @@ function selectPlan(v, { repo, head, pinnedBase, issueScope, risk, staticPassed,
     return feedbackPlan(repo, v, index, result, currentSources);
   }
   const affected = new Set(impact.modules.map(m => m.name));
-  const scope = problems.length || issueScope === 'batch' ? [] : scenarioImpact(v['impact-scenario'], impact.modules, index, paths);
+  const scope = reviewMappings ? scenarioImpact(v['impact-scenario'], impact.modules, index, paths) : [];
   const unreviewed = new Set(paths.filter(p => p.startsWith('.bdd/')));
   if (unreviewed.size) {
     for (const item of scope) {

@@ -553,7 +553,9 @@ test('a changed destination after the index append prevents deletion of the only
 });
 
 test('failed imports never move the source, overwrite existing archives, or publish through a linked issue directory', async t => {
-  const { dir, root, source, importArgs, run } = await importFixture(t);
+  const { dir, root, source } = await importFixture(t);
+  const move = () => archiveIndexCommand(['--import', '--archive', source, '--archive-root', root,
+    '--issue', '42', '--topic', '42-test', '--move']);
   await assert.rejects(archiveIndexCommand(['--import', '--archive', source, '--archive-root', root,
     '--issue', '..', '--topic', 't', '--move']), /不安全/);
   await mkdir(root);
@@ -561,14 +563,14 @@ test('failed imports never move the source, overwrite existing archives, or publ
   await mkdir(outside);
   const issue = path.join(root, '42');
   await symlink(outside, issue, process.platform === 'win32' ? 'junction' : 'dir');
-  await assert.rejects(run(...importArgs, '--move'), /獨立目錄/);
+  await assert.rejects(move(), /獨立目錄/);
   assert.deepEqual(await readdir(outside), []);
   await rm(issue);
   const legacy = path.join(issue, 'legacy');
   await mkdir(legacy, { recursive: true });
   const target = path.join(legacy, path.basename(source));
   await writeFile(target, 'preserve');
-  await assert.rejects(run(...importArgs, '--move'), /同名但內容不同/);
+  await assert.rejects(move(), /同名但內容不同/);
   assert.equal(await readFile(target, 'utf8'), 'preserve');
   assert.equal(await readFile(source, 'utf8'), 'original');
   assert.deepEqual(await readdir(legacy), [path.basename(source)]);

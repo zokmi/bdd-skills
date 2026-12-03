@@ -318,8 +318,8 @@ function matchImpact(modules, files, brief = false) {
   return { modules: [...hits.values()].sort((a, b) => compare(a.name, b.name)), unmatched };
 }
 
-function findImpact(modules, paths) {
-  return matchImpact(modules, impactPaths(paths));
+function findImpact(modules, paths, { brief = false } = {}) {
+  return matchImpact(modules, impactPaths(paths), brief);
 }
 
 export function repositoryImpact(repo, paths, { brief = false } = {}) {

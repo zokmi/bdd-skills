@@ -356,8 +356,7 @@ test('recorded worktrees retain rollback, untracked and scenario deltas across s
     Buffer.from([0, 1, 9, 255]));
   const excluded = ['private.env', '.bdd/42-topic/evidence/private.txt', '.bdd/old-result', record, 'src/obsolete.js'];
   assert.equal(git('ls-tree', '-r', '--name-only', snapshot.tree, '--', ...excluded), '');
-  assert.equal(git('rev-parse', 'HEAD'), head);
-  assert.equal(stat(), staged);
+  assert.deepEqual(git('rev-parse', 'HEAD', ':src/prior.js').split(/\r?\n/), [head, staged]);
   git('update-index', '--assume-unchanged', 'src/current.js');
   assert.match(command('verification', '--record', '--dir', 'src', '--base', head).stderr, /assume-unchanged/);
   git('update-index', '--no-assume-unchanged', 'src/current.js');
@@ -365,9 +364,9 @@ test('recorded worktrees retain rollback, untracked and scenario deltas across s
   const args = ['quality-plan', '--issue', '42', '--previous-verification', record, ...review];
   const printed = [];
   t.mock.method(console, 'log', value => printed.push(value));
-  function previousPlan(planRepo = repo, issue = '42') {
+  function previousPlan(planRepo = repo, issue = '42', ...flags) {
     assert.equal(qualityPlan(['--repo', planRepo, '--issue', issue,
-      '--previous-verification', path.join(repo, record), ...review]), 0);
+      '--previous-verification', path.join(repo, record), ...review, ...flags]), 0);
     assert.equal(printed.length, 1);
     return JSON.parse(printed.pop());
   }
@@ -394,13 +393,12 @@ test('recorded worktrees retain rollback, untracked and scenario deltas across s
   assert.deepEqual([noMappings.base, noMappings.baseHead, noMappings.head], [snapshot.tree, head, head]);
   assert.equal(noMappings.bddStatus, 'BLOCKED');
   assert.deepEqual(noMappings.selected.flatMap(f => f.scenarios.flatMap(s => s.ids)).sort(), ['OR-01', 'OR-02']);
-  const selected = ok(...args, '--impact-scenario', 'src/prior.js=OR-01',
+  const selected = previousPlan(repo, '42', '--impact-scenario', 'src/prior.js=OR-01',
     '--impact-scenario', 'src/removed.js=OR-01', '--impact-scenario', 'src/current.js=OR-02');
   assert.equal(selected.bddStatus, 'PENDING');
-  assert.equal(stat(), staged);
-  assert.equal(git('rev-parse', 'HEAD'), head);
+  assert.deepEqual(git('rev-parse', 'HEAD', ':src/prior.js').split(/\r?\n/), [head, staged]);
 
-  assert.match(command(...args, '--base', head).stderr, /--base/);
+  assert.throws(() => previousPlan(repo, '42', '--base', head), /--base/);
   assert.throws(() => previousPlan(repo, '41'), /單號/);
   const other = path.join(path.dirname(repo), 'other');
   git('clone', '-q', repo, other);
