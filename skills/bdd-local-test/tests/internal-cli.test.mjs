@@ -16,6 +16,42 @@ import { copyEmptyGitDir } from './empty-git-fixture.mjs';
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
 const compatibilityCli = fileURLToPath(new URL('../scripts/bdd.cjs', import.meta.url));
 
+test('release checks verify the installed names and the commit behind the actual tag', t => {
+  const root = new URL('../../../', import.meta.url);
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-release-check-'));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true, maxRetries: 3 }));
+  const version = JSON.parse(fs.readFileSync(new URL('plugin.json', root))).version;
+  const tag = 'v' + version;
+  for (const file of ['plugin.json', '.claude-plugin/plugin.json', '.codex-plugin/plugin.json',
+    '.claude-plugin/marketplace.json', '.agents/plugins/marketplace.json']) {
+    const dest = path.join(repo, file);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.copyFileSync(new URL(file, root), dest);
+  }
+  const check = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL('tools/check-release.mjs', root)), ...args],
+    { cwd: repo, encoding: 'utf8', windowsHide: true });
+  const git = (...args) => execFileSync('git', ['-C', repo, '-c', 'user.name=BDD', '-c', 'user.email=bdd@example.invalid',
+    '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...args], { windowsHide: true });
+  copyEmptyGitDir(repo);
+  git('commit', '--allow-empty', '-qm', 'first');
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  assert.notEqual(check('--tag', tag).status, 0, 'missing tag');
+  git('tag', '-a', tag, '-m', 'release');
+  assert.equal(check('--tag', tag).status, 0);
+  git('commit', '--allow-empty', '-qm', 'second');
+  assert.match(check('--tag', tag).stderr, /but HEAD is/);
+  git('tag', '-f', tag);
+  assert.match(check('--tag', tag).stderr, /not on origin\/main/);
+  assert.equal(check().status, 0, 'ordinary PR check does not require a release tag');
+  const clientFile = path.join(repo, '.claude-plugin/plugin.json');
+  const original = fs.readFileSync(clientFile);
+  fs.writeFileSync(clientFile, JSON.stringify({ ...JSON.parse(original), name: 'different' }));
+  assert.match(check().stderr, /name and version must match/);
+  fs.writeFileSync(clientFile, original);
+  fs.writeFileSync(path.join(repo, '.agents/plugins/marketplace.json'), '{"plugins":[]}');
+  assert.match(check().stderr, /must list/);
+});
+
 test('documented Playwright CLI install commands select the release-tested version', () => {
   const root = new URL('../../../', import.meta.url);
   const workflow = fs.readFileSync(new URL('.github/workflows/release.yml', root), 'utf8');
