@@ -27,8 +27,13 @@ function isSource(file) {
   return file === '.bdd/config.json' || /^\.bdd\/modules\/(?:[\s\S]*\/)?(?:[^/]+\.feature|MODULE\.md)$/.test(file);
 }
 
-function listPaths(repo, ...args) {
-  return git(repo, ['ls-files', '-z', ...args, '--', '.bdd/']).stdout.split('\0').filter(Boolean);
+function* listPaths(repo, ...args) {
+  const output = git(repo, ['ls-files', '-z', ...args, '--', '.bdd/']).stdout;
+  let start = 0;
+  for (let end = output.indexOf('\0'); end >= 0; end = output.indexOf('\0', start)) {
+    if (end > start) yield output.slice(start, end);
+    start = end + 1;
+  }
 }
 
 export function isIgnoredPath(repo, relative) {
@@ -64,7 +69,7 @@ function* ignoreFieldBatches(repo, files) {
       maxPaths = Math.ceil((end - start) / 2);
       continue;
     }
-    yield output.split('\0');
+    yield output;
     start = end;
   }
 }
@@ -86,58 +91,72 @@ function fillQuotedRules(repo, rows) {
     } catch (error) {
       if (error.code !== 'ENOBUFS') throw error;
     }
+    // Keep the other rows batched when one rule spans lines or the output overflows.
+    const middle = Math.ceil(rows.length / 2);
+    fillQuotedRules(repo, rows.slice(0, middle));
+    fillQuotedRules(repo, rows.slice(middle));
+    return;
   }
-  // Preserve the complete diagnostic if a rule source spans lines or the expanded output was too large.
-  for (const row of rows) {
-    const detail = git(repo, [...args, '--', row.path], [0, 1]).stdout.trimEnd();
-    if (detail) row.rule.push(detail);
-  }
+  const detail = git(repo, [...args, '--', rows[0].path], [0, 1]).stdout.trimEnd();
+  if (detail) rows[0].rule.push(detail);
 }
 
-function findFailures(repo, paths = listPaths(repo, '--cached', '--others')) {
-  const files = [...new Set([...probes, ...paths])].sort();
-  const failures = [];
-  for (const fields of ignoreFieldBatches(repo, files)) {
+function* findFailures(repo, paths, firstOnly = false) {
+  const files = [...paths].sort();
+  for (const output of ignoreFieldBatches(repo, files)) {
+    const failures = [];
     const quoted = [];
-    for (let i = 0; i + 3 < fields.length; i += 4) {
-      const source = fields[i], pattern = fields[i + 2], file = fields[i + 3];
+    let start = 0;
+    while (start < output.length) {
+      const sourceEnd = output.indexOf('\0', start);
+      const lineEnd = output.indexOf('\0', sourceEnd + 1);
+      const patternEnd = output.indexOf('\0', lineEnd + 1);
+      const fileEnd = output.indexOf('\0', patternEnd + 1);
+      if (sourceEnd < 0 || lineEnd < 0 || patternEnd < 0 || fileEnd < 0) throw new Error('Incomplete git check-ignore response.');
+      const sourceStart = start;
+      start = fileEnd + 1;
+      const file = output.slice(patternEnd + 1, fileEnd);
       const expectedIgnored = !isSource(file);
-      const ignored = Boolean(source) && !pattern.startsWith('!');
+      const ignored = sourceEnd !== sourceStart && output[lineEnd + 1] !== '!';
       if (ignored === expectedIgnored) continue;
       const row = { path: file, expectedIgnored, rule: [] };
+      if (firstOnly) { yield row; return; }
       failures.push(row);
-      if (source) {
+      if (sourceStart !== sourceEnd) {
+        const source = output.slice(sourceStart, sourceEnd);
         if (/[\x00-\x1f\x7f"\\]/.test(file + source)) quoted.push(row);
-        else row.rule.push((source + ':' + fields[i + 1] + ':' + pattern + '\t' + file).trimEnd());
+        else row.rule.push((source + ':' + output.slice(sourceEnd + 1, lineEnd) + ':' +
+          output.slice(lineEnd + 1, patternEnd) + '\t' + file).trimEnd());
       }
     }
     if (quoted.length) fillQuotedRules(repo, quoted);
+    yield* failures;
   }
-  return failures;
 }
 
 function preflight(repo) {
-  let rows;
+  const paths = new Set(probes);
+  const trackedOutputs = [];
   try {
-    rows = listPaths(repo, '-t', '--cached', '--others');
+    for (const row of listPaths(repo, '-t', '--cached', '--others')) {
+      const file = row.slice(2);
+      paths.add(file);
+      if (row[0] !== '?' && !isSource(file)) trackedOutputs.push(file);
+    }
   } catch (error) {
     // Status tags can push a formerly readable inventory past Git's output buffer.
     if (error.code !== 'ENOBUFS') throw error;
-    return { trackedOutputs: listPaths(repo).filter(file => !isSource(file)), failures: findFailures(repo) };
+    for (const file of listPaths(repo)) if (!isSource(file)) trackedOutputs.push(file);
+    for (const file of listPaths(repo, '--cached', '--others')) paths.add(file);
   }
-  const paths = [];
-  const trackedOutputs = [];
-  for (const row of rows) {
-    const file = row.slice(2);
-    paths.push(file);
-    if (row[0] !== '?' && !isSource(file)) trackedOutputs.push(file);
-  }
-  return { trackedOutputs, failures: findFailures(repo, paths) };
+  return { trackedOutputs, paths };
 }
 
 export function compactGitignoreResult({ failures, ...result }) {
   const groups = [];
+  let failureCount = 0;
   for (const failure of failures) {
+    failureCount++;
     const { path, expectedIgnored, rule } = failure;
     const suffix = '\t' + path;
     // Git may quote or trim the displayed path. Keep the row if its exact text cannot be reconstructed.
@@ -153,15 +172,20 @@ export function compactGitignoreResult({ failures, ...result }) {
       groups.push({ expectedIgnored, rulePrefix, paths: [path] });
     }
   }
-  return { ...result, failureCount: failures.length, failureGroups: groups };
+  return { ...result, failureCount, failureGroups: groups };
 }
 
-export function ensureGitignore(repo, check) {
+export function ensureGitignore(repo, check, compact = false) {
   const top = git(repo, ['rev-parse', '--show-toplevel'], [0, 128]);
   if (top.status !== 0) throw new Error('Repo must be a Git working tree.');
   const root = top.stdout.replace(/\r?\n$/, '');
-  const { trackedOutputs, failures } = preflight(root);
-  if (check || !failures.length) return { repo: root, updated: false, failures, trackedOutputs };
+  const { trackedOutputs, paths } = preflight(root);
+  if (check) {
+    const failures = findFailures(root, paths);
+    return compact ? compactGitignoreResult({ repo: root, updated: false, failures, trackedOutputs })
+      : { repo: root, updated: false, failures: [...failures], trackedOutputs };
+  }
+  if (findFailures(root, paths, true).next().done) return { repo: root, updated: false, failures: [], trackedOutputs };
 
   const ignore = path.join(root, '.gitignore');
   const originalStat = fs.lstatSync(ignore, { throwIfNoEntry: false });
@@ -185,7 +209,9 @@ export function ensureGitignore(repo, check) {
         opened.nlink !== 1 || !fs.readFileSync(handle).equals(original)) throw new Error('.gitignore changed during preflight; retry.');
     try {
       fs.writeFileSync(handle, addition);
-      if (findFailures(root).length) throw new Error('Conflicting nested ignore rules; automatic changes rolled back.');
+      const currentPaths = new Set(probes);
+      for (const file of listPaths(root, '--cached', '--others')) currentPaths.add(file);
+      if (!findFailures(root, currentPaths, true).next().done) throw new Error('Conflicting nested ignore rules; automatic changes rolled back.');
     } catch (error) {
       const current = fs.lstatSync(ignore, { throwIfNoEntry: false });
       if (current && current.dev === opened.dev && current.ino === opened.ino && current.nlink === 1) {

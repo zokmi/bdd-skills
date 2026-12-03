@@ -219,7 +219,9 @@ test('gitignore batches quoted failure details without changing Git display text
     if (args.includes('ls-files')) return { status: 0, stdout: files.map(file => 'H ' + file + '\0').join('') };
     if (args.includes('check-ignore') && !args.includes('-z')) {
       displayQueries++;
-      if (simulateOverflow && args.includes('--stdin')) return { error: Object.assign(new Error(), { code: 'ENOBUFS' }) };
+      if (simulateOverflow && args.includes('--stdin') && options.input.trimEnd().split('\n').length > 3) {
+        return { error: Object.assign(new Error(), { code: 'ENOBUFS' }) };
+      }
     }
     return nativeSpawn(command, args, options);
   });
@@ -229,7 +231,32 @@ test('gitignore batches quoted failure details without changing Git display text
     assert.deepEqual(details(), expected);
     assert.equal(displayQueries, 1);
     simulateOverflow = true;
+    displayQueries = 0;
     assert.deepEqual(details(), expected);
+    assert.equal(displayQueries, 3, 'one overflowing query and two successful batches');
+  } finally {
+    spy.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test('gitignore apply stops at the first mismatch and verifies every path after writing', t => {
+  const { repo } = fixture(t);
+  const files = Array.from({ length: 8300 }, (_, i) => '.bdd/run/' + i + '.txt');
+  const queries = [0, 0];
+  const original = childProcess.spawnSync;
+  const spy = t.mock.method(childProcess, 'spawnSync', (command, args, options) => {
+    if (args.includes('ls-files')) {
+      const tag = args.includes('-t') ? '? ' : '';
+      return { status: 0, stdout: files.map(file => tag + file + '\0').join('') };
+    }
+    if (args.includes('check-ignore')) queries[Number(fs.existsSync(path.join(repo, '.gitignore')))]++;
+    return original(command, args, options);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.equal(ensureGitignore(repo, false).updated, true);
+    assert.deepEqual(queries, [1, 3]);
   } finally {
     spy.mock.restore();
     syncBuiltinESMExports();
