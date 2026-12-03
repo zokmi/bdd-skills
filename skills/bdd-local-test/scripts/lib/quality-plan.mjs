@@ -129,72 +129,83 @@ function previewFeatures(selected, paths, compact, ids) {
 
 function readPreview(v) {
   const allowed = ['read-preview', 'sha256', 'feature', 'scenario', 'section', 'check', 'compact', 'group-unmatched'];
+  const sections = new Set(v.section);
   if (v.scenario && (v.feature?.length !== 1 || v.scenario.some(id => !id.trim()))) {
     throw new Error('--scenario <ID> 須搭配單一 --feature <路徑>');
   }
-  if (v.check && (v.section !== 'engineering-checks' || v.check.some(id => !id.trim()))) {
+  if (v.check && (!sections.has('engineering-checks') || sections.has('engineering') || v.check.some(id => !id.trim()))) {
     throw new Error('--check <ID> 須搭配 --section engineering-checks');
   }
   const diagnosticSections = ['lint', 'blockers', 'unmatched'];
   if (v.compact && !v.feature) throw new Error('--read-preview 的 --compact 須搭配 --feature');
   if (!v['read-preview']?.trim() || !/^[a-f\d]{64}$/i.test(v.sha256 ?? '') ||
-      v.feature?.some(name => !name.trim()) || (v.section !== undefined && (!['engineering', 'engineering-checks', 'features', 'requires-full-feature', 'paths', ...diagnosticSections].includes(v.section) || v.feature)) ||
+      v.feature?.some(name => !name.trim()) || (sections.size && v.feature) ||
+      [...sections].some(section => !['engineering', 'engineering-checks', 'features', 'requires-full-feature', 'paths', 'mappings', ...diagnosticSections].includes(section)) ||
       Object.keys(v).some(key => !allowed.includes(key))) {
-    throw new Error('請單獨使用 --read-preview <檔案> --sha256 <回執雜湊>，可重複指定 --feature <路徑> 或用 --section engineering、engineering-checks、features、requires-full-feature、paths、lint、blockers、unmatched');
+    throw new Error('請單獨使用 --read-preview <檔案> --sha256 <回執雜湊>，可重複指定 --feature <路徑> 或 --section engineering、engineering-checks、features、requires-full-feature、paths、mappings、lint、blockers、unmatched');
   }
   const bytes = fs.readFileSync(v['read-preview']);
   if (sha256Of(bytes) !== v.sha256.toLowerCase()) throw new Error('預覽檔 SHA-256 與回執不同');
   const plan = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
-  if (!Array.isArray(plan?.selected) || !Array.isArray(plan.lint) || !Array.isArray(plan.unmatched) ||
+  if (!Array.isArray(plan?.selected) || !Array.isArray(plan.lint) || !Array.isArray(plan.unmatched) || typeof plan.staticPassed !== 'boolean' ||
+      (plan.blockers !== undefined && !Array.isArray(plan.blockers)) ||
       !['BLOCKED', 'SKIPPED', 'PENDING'].includes(plan.bddStatus)) throw new Error('無效的選測預覽檔');
   if (v.feature) return previewFeatures(plan.selected, v.feature, v.compact, v.scenario);
-  if (v.section === 'features' || v.section === 'requires-full-feature') return previewFeaturePaths(plan.selected, v.section);
   const { bddStatus, staticPassed, lint, unmatched, blockers = [] } = plan;
-  if (v.section === 'paths') {
+  const details = {};
+  if (sections.has('features') || sections.has('requires-full-feature')) {
+    Object.assign(details, previewFeaturePaths(plan.selected, sections.has('features') ? 'features' : 'requires-full-feature'));
+    sections.delete('features');
+    sections.delete('requires-full-feature');
+    if (!sections.size) return details;
+  }
+  Object.assign(details, { bddStatus, staticPassed });
+  if (sections.has('paths')) {
     if (!Array.isArray(plan.paths) || !plan.paths.every(file => typeof file === 'string' && file.length > 0)) {
       throw new Error('無效的選測預覽檔：paths 須為檔案路徑陣列');
     }
-    return { bddStatus, staticPassed, paths: plan.paths };
+    details.paths = plan.paths;
   }
-  let { engineeringChecks = [] } = plan;
-  if ((v.section === 'engineering' || v.section === 'engineering-checks') && !Array.isArray(engineeringChecks)) {
-    throw new Error('無效的選測預覽檔：engineeringChecks 須為陣列');
+  if (sections.has('mappings')) {
+    const { batchMappings = [], scenarioImpact = [] } = plan;
+    if (!Array.isArray(batchMappings) || !Array.isArray(scenarioImpact)) throw new Error('無效的選測預覽檔：來源映射須為陣列');
+    Object.assign(details, { batchMappings, scenarioImpact });
   }
-  if (v.check) {
-    const requested = new Set(v.check);
-    const found = new Set();
-    engineeringChecks = engineeringChecks.filter(row => {
-      if (!requested.has(row?.id)) return false;
-      found.add(row.id);
-      return true;
-    });
-    for (const id of requested) {
-      if (!found.has(id)) throw new Error('預覽檔找不到工程檢查：' + id);
+  if (sections.has('engineering') || sections.has('engineering-checks')) {
+    let { engineeringChecks = [] } = plan;
+    if (!Array.isArray(engineeringChecks)) throw new Error('無效的選測預覽檔：engineeringChecks 須為陣列');
+    if (v.check) {
+      const requested = new Set(v.check), missing = new Set(requested);
+      engineeringChecks = engineeringChecks.filter(row => {
+        if (!requested.has(row?.id)) return false;
+        missing.delete(row.id);
+        return true;
+      });
+      if (missing.size) throw new Error('預覽檔找不到工程檢查：' + missing.values().next().value);
     }
+    details.engineeringChecks = engineeringChecks;
   }
-  if (diagnosticSections.includes(v.section) || v.section === 'engineering-checks') {
-    if (!Array.isArray(blockers)) throw new Error('無效的選測預覽檔：blockers 須為陣列');
-    const key = v.section === 'engineering-checks' ? 'engineeringChecks' : v.section;
-    const details = v['group-unmatched'] ? groupUnmatched(unmatched) : { [key]: { lint, unmatched, blockers, engineeringChecks }[key] };
-    return { bddStatus, staticPassed, counts: { lint: lint.length, unmatched: unmatched.length, blockers: blockers.length }, ...details };
+  if (sections.has('engineering-checks') || diagnosticSections.some(key => sections.has(key))) {
+    details.counts = { lint: lint.length, unmatched: unmatched.length, blockers: blockers.length };
   }
-  const paths = v['group-unmatched'] ? groupUnmatched(unmatched) : { unmatched };
-  const diagnostics = { bddStatus, staticPassed, lint, ...paths, blockers };
-  if (v.section === 'engineering') return { ...diagnostics, engineeringChecks };
-  return diagnostics;
+  const allDiagnostics = !sections.size || sections.has('engineering');
+  if (allDiagnostics || sections.has('lint')) details.lint = lint;
+  if (allDiagnostics || sections.has('blockers')) details.blockers = blockers;
+  if (allDiagnostics || sections.has('unmatched')) Object.assign(details, v['group-unmatched'] ? groupUnmatched(unmatched) : { unmatched });
+  return details;
 }
 
 export function qualityPlan(args) {
   const { values: v } = parseArgs({ args, options: {
     repo: string, base: string, 'previous-verification': string, 'review-risk': string, 'issue-scope': string,
     output: string, 'run-id': string, 'engineering-checks': string, compact: boolean, 'preview-output': string, brief: boolean,
-    'read-preview': string, sha256: string, feature: { type: 'string', multiple: true }, section: string, check: { type: 'string', multiple: true }, 'group-unmatched': boolean,
+    'read-preview': string, sha256: string, feature: { type: 'string', multiple: true }, section: { type: 'string', multiple: true }, check: { type: 'string', multiple: true }, 'group-unmatched': boolean,
     scenario: { type: 'string', multiple: true },
     'review-reason': string, 'static-passed': boolean, 'impact-complete': boolean, issue: string, full: boolean,
     'impact-scenario': { type: 'string', multiple: true }, 'batch-path': { type: 'string', multiple: true },
   } });
   const previewFile = v['preview-output'];
-  if (v['group-unmatched'] && (!v['read-preview'] || v.feature || (v.section !== undefined && !['engineering', 'unmatched'].includes(v.section)))) {
+  if (v['group-unmatched'] && (!v['read-preview'] || v.feature || (v.section && !v.section.some(section => section === 'engineering' || section === 'unmatched')))) {
     throw new Error('--group-unmatched 須搭配 --read-preview 的診斷查詢或 --section engineering／unmatched');
   }
   if (v.brief && previewFile === undefined) throw new Error('--brief 須搭配 --preview-output');
@@ -253,8 +264,15 @@ function* impactRows(features) {
 
 // Git reports repo-relative paths with forward slashes. Deduplicate equivalent mappings
 // before deciding which modules and scenario rows to examine.
+function mappingPath(file) {
+  return file.replaceAll('\\', '/').replace(/(^|\/)(?:\.\/)+/g, '$1');
+}
+
 function impactEntries(entries) {
-  return new Set(entries?.map(entry => entry.replaceAll('\\', '/').replace(/^\.\//, '')));
+  return new Set(entries?.map(entry => {
+    const separator = entry.lastIndexOf('=');
+    return separator < 0 ? entry : mappingPath(entry.slice(0, separator)) + entry.slice(separator);
+  }));
 }
 
 function mappingOwner(scopes, entries) {
@@ -524,7 +542,7 @@ function planContext(v, checkout) {
   const staticPassed = Boolean(v['static-passed']);
   const previous = v['previous-verification'];
   if (previous && issueScope !== 'batch') throw new Error('--previous-verification 適用於同單的本批選測');
-  if (Boolean(v.base) === Boolean(previous) || !v['review-reason']?.trim()) {
+  if ((v.base === undefined) === (previous === undefined) || v.base === '' || previous === '' || !v['review-reason']?.trim()) {
     throw new Error('請擇一提供 --base 或 --previous-verification，並提供 --review-reason');
   }
   if (!['HIGH', 'MEDIUM', 'LOW'].includes(risk)) throw new Error('無效的 --review-risk');
@@ -545,7 +563,7 @@ function selectPlan(v, { repo, head, pinnedBase, issueScope, risk, staticPassed,
   const allPaths = snapshot?.paths ?? (issueScope === 'batch' ? batchChangedPaths(repo, base, head, revision) : changedPaths(repo, base, head));
   let batchPaths;
   if (v['batch-path']) {
-    const requested = new Set(v['batch-path'].map(p => p.replaceAll('\\', '/').replace(/^\.\//, '')));
+    const requested = new Set(v['batch-path'].map(mappingPath));
     batchPaths = allPaths.filter(p => requested.has(p));
     if (!batchPaths.length || batchPaths.length !== requested.size) {
       const matched = new Set(batchPaths);

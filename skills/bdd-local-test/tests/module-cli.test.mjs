@@ -1099,6 +1099,44 @@ test('stored preview reads requested Features in order once and returns engineer
   assert.deepEqual(output, []);
 });
 
+test('multiple preview projections share one file read and preserve gate, mapping and scope data', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-preview-sections-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'preview.json');
+  const plan = { selected: [{ feature: 'orders.feature', requiresFullFeature: true }], paths: ['order.js'], lint: [],
+    unmatched: ['a/b.js'], blockers: ['waiting'], bddStatus: 'BLOCKED', staticPassed: false,
+    batchMappings: [{ path: 'order.js', id: 'OR-01' }], engineeringChecks: [{ id: 'E-1' }, { id: 'E-2' }] };
+  const save = doc => {
+    const bytes = JSON.stringify(doc);
+    fs.writeFileSync(file, bytes);
+    return ['--read-preview', file, '--sha256', createHash('sha256').update(bytes).digest('hex')];
+  };
+  const readFile = fs.readFileSync;
+  let reads = 0;
+  t.mock.method(fs, 'readFileSync', function (target, ...args) {
+    if (target === file) reads++;
+    return readFile.call(this, target, ...args);
+  });
+  const printed = [];
+  t.mock.method(console, 'log', value => printed.push(JSON.parse(value)));
+  const read = (...args) => qualityPlan([...save(plan), ...args]);
+  read('--section', 'paths', '--section', 'features', '--section', 'requires-full-feature', '--section', 'mappings',
+    '--section', 'engineering-checks', '--check', 'E-2', '--section', 'unmatched', '--group-unmatched');
+  assert.equal(reads, 1);
+  assert.deepEqual(printed.pop(), { bddStatus: 'BLOCKED', staticPassed: false, paths: plan.paths, features: ['orders.feature'],
+    requiresFullFeature: ['orders.feature'], batchMappings: plan.batchMappings, scenarioImpact: [],
+    engineeringChecks: [{ id: 'E-2' }], counts: { lint: 0, unmatched: 1, blockers: 1 },
+    unmatchedCount: 1, unmatchedGroups: [{ directory: 'a/', files: ['b.js'] }] });
+  const scope = [{ module: 'orders', selection: 'module', unmappedPaths: ['order.js'] }];
+  qualityPlan([...save({ ...plan, batchMappings: undefined, scenarioImpact: scope }), '--section', 'mappings']);
+  assert.deepEqual(printed.pop(), { bddStatus: 'BLOCKED', staticPassed: false, batchMappings: [], scenarioImpact: scope });
+  assert.throws(() => read('--section', 'paths', '--section', 'invalid'), /--section/);
+  for (const fields of [{ staticPassed: 'false' }, { blockers: 'missing' }]) {
+    for (const options of [[], ['--section', 'lint']]) assert.throws(() => qualityPlan([...save({ ...plan, ...fields }), ...options]), /無效的選測預覽檔/);
+  }
+  assert.deepEqual(printed, []);
+});
+
 test('reviewed file-to-scenario mappings narrow only fully covered modules', t => {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-mapped-plan-'));
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));

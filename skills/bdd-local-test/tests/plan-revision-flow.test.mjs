@@ -35,7 +35,8 @@ test('feedback selection honors reviewed documentation mappings and treats fence
   fs.writeFileSync(path.join(f.repo, docs), 'New example');
   const low = { ...args, 'review-risk': 'LOW' };
   assert.equal(buildQualityPlan(low).bddStatus, 'SKIPPED');
-  const mappings = [docs + '=' + id, './' + docs + '=' + id, '.\\docs\\records.md=' + id];
+  const aliases = [docs, './' + docs, '.\\docs\\records.md', '././docs/././records.md'];
+  const mappings = aliases.map(file => file + '=' + id);
   for (const options of [{ 'review-risk': 'LOW' }, { 'issue-scope': 'issue', 'review-risk': 'MEDIUM' }]) {
     const plan = buildQualityPlan({ ...args, ...options, 'impact-scenario': mappings });
     assert.equal(plan.bddStatus, 'PENDING');
@@ -43,6 +44,11 @@ test('feedback selection honors reviewed documentation mappings and treats fence
     assert.ok(plan.selected.some(row => row.scenarios.some(s => s.ids.includes(id))));
   }
   assert.throws(() => buildQualityPlan({ ...low, 'review-reason': '  \t' }), /--review-reason/);
+  assert.throws(() => buildQualityPlan({ ...low, 'previous-verification': '' }), /--base.*--previous-verification/);
+  assert.throws(() => buildQualityPlan({ ...low, base: '', 'previous-verification': 'last.json' }), /--base.*--previous-verification/);
+  const limited = buildQualityPlan({ ...args, 'batch-path': aliases, 'impact-scenario': mappings });
+  assert.deepEqual(limited.batchPaths, [docs]);
+  assert.deepEqual(limited.batchMappings, [{ path: docs, id }]);
   fs.unlinkSync(path.join(f.repo, docs));
   fs.writeFileSync(spec, baseline.replace('shows one record', 'shows two records'));
   const changed = buildQualityPlan(args);

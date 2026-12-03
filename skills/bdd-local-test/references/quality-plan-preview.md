@@ -8,12 +8,13 @@
 
 先核對 `bddStatus`、`staticPassed`、lint、未映射及阻塞計數。exit 0 且已選情境仍可能 `BLOCKED`。`indexedScenarios` 只計已列出的情境，`requiresFullFeature` 一律逐檔讀全文。
 
-以 `--read-preview <previewPath> --sha256 <sha256>` 核對原檔，再按需選讀。預設回傳 `bddStatus`、`staticPassed`、`lint`、`unmatched`、`blockers`。
+以 `--read-preview <previewPath> --sha256 <sha256>` 核對原檔，再按需選讀。預設回傳 `bddStatus`、`staticPassed`、`lint`、`unmatched`、`blockers`。同時需要幾類資料時，重複給 `--section` 可一次讀檔並合併回傳欄位。
 
 | 要查什麼 | 加用選項 |
 |---|---|
 | 一類診斷 | `--section blockers`、`--section lint` 或 `--section unmatched`，附兩個狀態與三類 `counts`。預設診斷、unmatched 或 engineering 可加 `--group-unmatched`；依 `unmatchedGroups` 順序將 `directory` 接回各 `files` 還原清單，總數見 `unmatchedCount`。 |
 | 實際異動 | `--section paths` 回傳兩個狀態及原順序的 `paths`（含未映射者），與本批範圍及 diff 核對。 |
+| 來源與情境對照 | `--section mappings` 回傳兩個狀態、批次對應 `batchMappings` 與逐模組決策 `scenarioImpact`。原檔未記錄的清單為空陣列。可合併 `--section paths` 同時核對異動範圍。 |
 | 需要全文或分工 | `counts.requiresFullFeature` 大於零用 `--section requires-full-feature` 取路徑。`--section features` 取 `features` 與 `requiresFullFeature`。 |
 | 指定 Feature | `--feature <路徑>` 使用 `features` 內完整路徑，一筆回物件，多筆依指定順序回陣列，保留重複；任一未選入就整批失敗。`--compact` 保留選取理由、未掛接編號及標籤無法還原的舊欄位。 |
 | 指定情境 | 單一 `--feature` 可重複加 `--scenario <ID>`，依原順序取含指定編號的列，可搭配 `--compact`。以 `ids` 為準，已掛接列省略時依 `tags` 還原。保留全文與未掛接標記，缺任一編號即停止。 |
