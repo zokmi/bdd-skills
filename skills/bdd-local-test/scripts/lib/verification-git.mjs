@@ -40,13 +40,13 @@ export function probeCheckoutMetadata(repo, treeCommit, baseRef) {
   return null;
 }
 
-export function checkoutMetadata(repo, { forWorktreeSnapshot = false } = {}) {
+export function checkoutMetadata(repo, { forWorktreeSnapshot = false, baseRef } = {}) {
   let status;
   if (forWorktreeSnapshot) {
     // Resolve the tree from the immutable status OID, even if HEAD moves during rev-parse.
     try { status = readStatus(repo); } catch { /* Keep the ordinary checkout and snapshot diagnostics. */ }
   }
-  const checkout = probeCheckoutMetadata(repo, status?.head);
+  const checkout = probeCheckoutMetadata(repo, status?.head, baseRef === status?.head ? undefined : baseRef);
   if (checkout) return checkout.tree ? { ...checkout, status } : checkout;
   // An ambiguous HEAD omits the symbolic ref. Unusual roots and repository errors
   // also need the individual commands' path handling and diagnostics.
@@ -219,14 +219,15 @@ export function treeEntriesAt(root, head, paths, { includeSizes = false } = {}) 
   const modes = { ...blobs };
   const sizes = includeSizes ? { ...blobs } : null;
   for (const batch of pathspecBatches(paths)) {
-    const args = ['ls-tree', includeSizes ? '-lz' : '-z', head, '--', ...batch];
+    const sizedBatch = includeSizes === true || (includeSizes && batch.some(name => includeSizes.has(name)));
+    const args = ['ls-tree', sizedBatch ? '-lz' : '-z', head, '--', ...batch];
     for (const row of git(root, args).split('\0').filter(Boolean)) {
       const tab = row.indexOf('\t');
       const [mode, type, oid, size] = row.slice(0, tab).split(/\s+/);
       const name = row.slice(tab + 1);
       modes[name] = mode;
       blobs[name] = oid;
-      if (sizes && type === 'blob') sizes[name] = Number(size);
+      if (sizedBatch && type === 'blob') sizes[name] = Number(size);
     }
   }
   return includeSizes ? { blobs, modes, sizes } : { blobs, modes };
@@ -404,14 +405,21 @@ export function testedChanges(root, references, base, head, { resolved = false, 
   }
   if (!base) throw new Error('記錄模式需要 --base 或 --commits');
   if (resolved && base === head && fullCommitId.test(head)) return { shas: [], paths: [] };
-  const history = git(root, ['rev-list', '--parents', '--reverse', base + '..' + head, '--']).trim()
-    .split(/\r?\n/).filter(Boolean).map(line => line.split(' '));
-  assertCompleteHistory(root, history.filter(row => row.length === 1).map(([sha]) => sha));
+  const history = git(root, ['rev-list', '--parents', '--reverse', base + '..' + head, '--']).trim();
+  const commits = [], shas = [], roots = [];
+  for (const line of history.split(/\r?\n/)) {
+    if (!line) continue;
+    const parent = line.indexOf(' ');
+    const sha = parent < 0 ? line : line.slice(0, parent);
+    commits.push(sha);
+    if (parent < 0) roots.push(sha);
+    if (parent < 0 || line.indexOf(' ', parent + 1) < 0) shas.push(sha);
+  }
+  assertCompleteHistory(root, roots);
   // Keep patch/subject mapping limited to ordinary commits. Merge resolutions
   // still contribute paths, including edits subsequently reverted in the range.
-  const shas = history.filter(row => row.length <= 2).map(row => row[0]);
   let rangeDiff = '';
-  if (history.length !== shas.length) {
+  if (commits.length !== shas.length) {
     // A merge can keep the first parent's tree and still differ from the
     // incoming baseline. Capture that net delta from their common ancestor.
     const diff = ['diff', '--no-renames', '--name-only', '-z'];
@@ -422,5 +430,5 @@ export function testedChanges(root, references, base, head, { resolved = false, 
       rangeDiff = ancestor ? git(root, [...diff, ancestor, head, '--']) : '';
     }
   }
-  return { shas, paths: changedPaths(root, history.map(row => row[0]), rangeDiff, subjects) };
+  return { shas, paths: changedPaths(root, commits, rangeDiff, subjects) };
 }

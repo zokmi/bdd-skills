@@ -652,11 +652,22 @@ test('historical record batches unique Feature blobs and preserves scenario role
   const queries = fs.readFileSync(trace, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line))
     .filter(event => event.event === 'start').map(event => event.argv);
   assert.equal(queries.filter(argv => argv.includes('ls-tree')).length, 2);
+  assert.equal(queries.filter(argv => argv.includes('ls-tree') && argv.includes('-lz')).length, 1);
+  assert.ok(queries.some(argv => argv.includes('--show-toplevel') && argv.includes(base + '^{commit}')));
+  assert.ok(!queries.some(argv => argv.includes('--verify') && argv.includes(base + '^{commit}')));
   assert.deepEqual(queries.filter(argv => argv.includes('cat-file')).map(argv => argv.at(-1)), ['--batch']);
 
-  // A single legacy ./ spelling is resolved by Git's revision:path syntax.
-  const legacy = run(0, '--record', '--head', tested, '--base', tested, '--changed-scenarios', '././' + alias);
-  assert.deepEqual(legacy.scenarios, [{ path: './' + alias, blob: null, ids: ['OR-01', 'OR-02'], role: 'changed' }]);
+  // A legacy ./ spelling is resolved by Git's revision:path syntax once across roles.
+  fs.writeFileSync(trace, '');
+  const legacy = JSON.parse(execFileSync(process.execPath, args('--record', '--head', tested, '--base', tested,
+    '--changed-scenarios', '././' + alias, '--regression-scenarios', '././' + alias + '::OR-01'), {
+    cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: trace },
+  }));
+  assert.deepEqual(legacy.scenarios, [{ path: './' + alias, blob: null, ids: ['OR-01', 'OR-02'], role: 'changed' },
+    { path: './' + alias, blob: null, ids: ['OR-01'], role: 'regression' }]);
+  const legacyCalls = fs.readFileSync(trace, 'utf8').trim().split('\n').map(JSON.parse)
+    .filter(event => event.event === 'start' && event.argv.includes('cat-file'));
+  assert.equal(legacyCalls.length, 1);
   const single = run(0, '--record', '--head', tested, '--base', tested, '--regression-scenarios', first + '::OR-01');
   assert.deepEqual(single.scenarios, [{ path: first, blob: firstBlob, ids: ['OR-01'], role: 'regression' }]);
   const published = fs.readFileSync(path.join(output, 'verification.json'));
@@ -711,9 +722,10 @@ test('same resolved commits skip empty Git ranges and keep working, staged and e
   assert.equal(previewQueries.filter(argv => argv.includes('HEAD^{commit}')).length, 1);
   assert.equal(previewQueries.filter(argv => argv.includes('--show-toplevel')).length, 1);
   const pinnedTrace = path.join(output, 'pinned.ndjson');
-  const explicit = traced(args('--record', '--head', base, '--base', base, '--commits', base), pinnedTrace);
+  const explicit = traced(args('--record', '--head', base, '--base', base, '--commits', 'HEAD,' + base), pinnedTrace);
   assert.ok(!commands(pinnedTrace).some(argv => argv.includes(base + '^{commit}')));
-  assert.deepEqual(explicit.commits.map(entry => entry.sha), [base]);
+  assert.ok(!commands(pinnedTrace).some(argv => argv.some(arg => arg.startsWith('--batch-check'))));
+  assert.deepEqual(explicit.commits.map(entry => entry.sha), [base, base]);
   assert.ok(Object.hasOwn(explicit.files, 'readme'));
   const missing = '1'.repeat(base.length);
   const legacy = { ...record, base: missing, head: missing };

@@ -107,6 +107,7 @@ function workingScenarioIds(root, rel, cache) {
 
 function scenarioRecords(root, selections, tree, historicalHead) {
   const historical = historicalHead ? historicalScenarioIds(root, selections, tree) : null;
+  const legacyPaths = new Map();
   const working = new Map();
   if (!historical) {
     const seen = new Set();
@@ -120,8 +121,11 @@ function scenarioRecords(root, selections, tree, historicalHead) {
     let available;
     if (historical) {
       // Non-blobs, missing files and legacy path spellings retain Git's revision:path semantics.
-      available = historical.get(blob) ?? declaredScenarioIds(parseFeature(
-        git(root, ['cat-file', 'blob', historicalHead + ':' + rel]), rel));
+      available = historical.get(blob) ?? legacyPaths.get(rel);
+      if (!available) {
+        available = declaredScenarioIds(parseFeature(git(root, ['cat-file', 'blob', historicalHead + ':' + rel]), rel));
+        legacyPaths.set(rel, available);
+      }
     } else {
       available = workingScenarioIds(root, rel, working);
     }
@@ -159,9 +163,14 @@ async function record(file, opts) {
     if (count < 0) throw new Error('--' + name + ' 必須為非負整數');
     return [name === 'not-run' ? 'notRun' : name, count];
   }));
-  const checkout = checkoutMetadata('.', { forWorktreeSnapshot: !opts.head || opts.head === 'HEAD' });
+  const checkout = checkoutMetadata('.', {
+    forWorktreeSnapshot: !opts.head || opts.head === 'HEAD', baseRef: opts.base === opts.head ? undefined : opts.base,
+  });
   const { root, head: currentHead, branch } = checkout;
-  const resolveCommit = ref => ref === 'HEAD' || ref === currentHead ? currentHead : commit(root, ref);
+  const resolveCommit = ref => {
+    if (ref === 'HEAD' || ref === currentHead) return currentHead;
+    return ref === opts.base && checkout.base ? checkout.base : commit(root, ref);
+  };
   const head = resolveCommit(opts.head || 'HEAD');
   const sources = opts['engineering-assignment']
     ? assignedSources(opts['engineering-assignment'], opts['engineering-check'], root, currentHead, head) : [];
@@ -172,8 +181,9 @@ async function record(file, opts) {
       ? { head, dirtySha256: null } : captureApprovedRevision(root);
     if (revision.head !== head) throw new Error('記錄受測快照時，指定的 HEAD 須與實際 checkout 相同');
   }
-  const base = opts.base ? resolveCommit(opts.base) : null;
-  const refs = (opts.commits || []).flatMap(s => s.split(/[,\s]+/)).filter(Boolean);
+  const base = opts.base ? (opts.base === opts.head ? head : resolveCommit(opts.base)) : null;
+  const refs = (opts.commits || []).flatMap(s => s.split(/[,\s]+/)).filter(Boolean)
+    .map(ref => ref === 'HEAD' ? currentHead : ref);
   const subjects = new Map();
   const changes = testedChanges(root, refs, base, head, { resolved: true, subjects });
   const paths = [...new Set([...changes.paths, ...sources.map(s => s.path)])];
@@ -183,7 +193,9 @@ async function record(file, opts) {
   ];
   const historicalHead = selections.length && head !== currentHead ? head : null;
   const allPaths = [...paths, ...selections.map(s => s.path)];
-  const tree = treeEntriesAt(root, head, allPaths, { includeSizes: Boolean(historicalHead) });
+  const tree = treeEntriesAt(root, head, allPaths, {
+    includeSizes: historicalHead && new Set(selections.map(s => s.path)),
+  });
   const { blobs, modes } = tree;
   const scenarios = scenarioRecords(root, selections, tree, historicalHead);
   const round = {
