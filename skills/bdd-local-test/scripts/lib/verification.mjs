@@ -9,7 +9,7 @@ import { readGitBlobs } from './git-blobs.mjs';
 import { commit, repoRoot } from './git-changes.mjs';
 import { checkScenarioIds, readDeclaredScenarioIds } from './module-index.mjs';
 import { readContract } from './parallel-contracts.mjs';
-import { checkoutMetadata, git, repoIdentity, normalizedRemoteUrl, treeEntriesAt, dirtyPaths, selectedCommitPaths, testedChanges, commitInfo, mapCommits, reachableCommits } from './verification-git.mjs';
+import { checkoutMetadata, git, repoIdentity, sameRemoteUrl, treeEntriesAt, dirtyPaths, selectedCommitPaths, testedChanges, commitInfo, mapCommits, reachableCommits } from './verification-git.mjs';
 import { captureWorktreeSnapshot, pinWorktreeSnapshot } from './worktree-snapshot.mjs';
 import { readVerificationDocument } from './verification-round.mjs';
 export { readVerificationRound } from './verification-round.mjs';
@@ -253,7 +253,7 @@ async function check(last, depth, brief) {
   const repo = repoIdentity(root);
   const reasons = [];
   if (!hasEngineeringCoverage(last)) reasons.push('工程檢查缺少對應的受測來源與檔案版本，請依派工重新驗證');
-  const sameUrl = normalizedRemoteUrl(repo.url) === normalizedRemoteUrl(last.repo.url);
+  const sameUrl = sameRemoteUrl(repo.url, last.repo.url);
   const sameRepo = sameUrl && (repo.url || last.repo.name === repo.name);
   if (!sameRepo) reasons.push('repo 不同：紀錄於 ' + last.repo.name + '（' + last.repo.url + '），目前為 ' + repo.name + '（' + repo.url + '）');
   const reachable = reachableCommits(root, head, last.commits, last.head, sameRepo && last.fileScope === 'base');

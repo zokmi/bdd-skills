@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { isAncestor, reachableCommits, repoIdentity, testedChanges } from '../scripts/lib/verification-git.mjs';
+import { pathToFileURL } from 'node:url';
+import { isAncestor, sameRemoteUrl, reachableCommits, repoIdentity, testedChanges } from '../scripts/lib/verification-git.mjs';
 import { fixture, localVerification } from './verification-fixture.mjs';
 
 test('repository identity follows Git remote selection and fetch URL semantics', t => {
@@ -104,6 +105,25 @@ test('same HEAD still requires the same remote repository path and account', asy
     git('remote', 'set-url', 'origin', url);
     assert.equal((await verify(1, '--check')).verdict, 'rerun');
   }
+  if (process.platform === 'win32') {
+    const local = path.join(repo, '.git'), alt = path.join(repo, '.GIT');
+    git('remote', 'set-url', 'origin', local);
+    await verify(0, '--record', '--base', 'HEAD');
+    for (const url of [alt, pathToFileURL(alt).href]) {
+      git('remote', 'set-url', 'origin', url);
+      const same = fs.existsSync(alt) && fs.realpathSync.native(alt) === fs.realpathSync.native(local);
+      assert.equal((await verify(same ? 0 : 1, '--check')).verdict, same ? 'current' : 'rerun');
+    }
+    assert.equal(sameRemoteUrl(path.join(repo, 'missing.git'), path.join(repo, 'MISSING.git')), false);
+    assert.equal(sameRemoteUrl(local, pathToFileURL(path.dirname(repo)).href), false);
+  }
+  const lookups = t.mock.method(fs.realpathSync, 'native', () => assert.fail('unexpected filesystem probe'));
+  assert.equal(sameRemoteUrl(repo, repo), true);
+  for (const value of ['\\\\server\\share\\repo', 'file://server/share/repo', 'file:////server/share/repo',
+    'ssh://User@example.invalid/Team/Repo', 'User@host:path', 'https://example.invalid/Team/Repo']) {
+    assert.equal(sameRemoteUrl(value, value + '-other'), false);
+  }
+  assert.equal(lookups.mock.callCount(), 0);
 });
 
 test('a recreated deleted test path stays dirty when Git hides untracked files', async t => {

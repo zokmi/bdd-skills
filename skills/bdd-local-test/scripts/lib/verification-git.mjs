@@ -1,5 +1,6 @@
 import path from 'node:path';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { pipeline } from 'node:stream/promises';
 import { createInterface } from 'node:readline';
@@ -112,7 +113,22 @@ function configuredFetchUrl(root) {
 }
 
 export function normalizedRemoteUrl(value) {
-  const url = value.trim().replace(/\/+$/, '').replace(/\.git$/, '');
+  const remote = value.trim();
+  if (process.platform === 'win32') {
+    // Only resolve drive paths. UNC paths and remote transports must remain lexical.
+    let file = remote;
+    if (/^file:/i.test(remote)) {
+      try {
+        const url = new URL(remote);
+        if (!url.host && !url.search && !url.hash) file = fileURLToPath(url);
+      } catch { /* An unrecognized file URL retains its original spelling. */ }
+    }
+    if (/^[a-z]:[\\/]/i.test(file)) {
+      try { return pathToFileURL(realpathSync.native(file)).href; }
+      catch { return remote; }
+    }
+  }
+  const url = remote.replace(/\/+$/, '').replace(/\.git$/, '');
   // DNS names and the transport are case-insensitive. Repositories and SSH users can differ by case.
   const authority = /^([a-z][a-z\d+.-]*:\/\/)([^/?#]*)/i.exec(url);
   if (authority) {
@@ -121,6 +137,10 @@ export function normalizedRemoteUrl(value) {
     return scheme.toLowerCase() + host.slice(0, start) + host.slice(start).toLowerCase() + url.slice(authority[0].length);
   }
   return url.replace(/^([^/@:]+@)?(\[[^\]]+\]|[\w.-]+):/, (_, user = '', host) => user + host.toLowerCase() + ':');
+}
+
+export function sameRemoteUrl(current, recorded) {
+  return current === recorded || normalizedRemoteUrl(current) === normalizedRemoteUrl(recorded);
 }
 
 export function repoIdentity(root) {

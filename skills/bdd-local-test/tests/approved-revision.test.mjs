@@ -6,7 +6,7 @@ import path from 'node:path';
 import test, { after } from 'node:test';
 import { captureApprovedRevision } from '../scripts/lib/approved-revision.mjs';
 import { checkoutMetadata } from '../scripts/lib/verification-git.mjs';
-import { captureWorktreeSnapshot } from '../scripts/lib/worktree-snapshot.mjs';
+import { captureWorktreeSnapshot, pinWorktreeSnapshot, previousWorktreeChanges } from '../scripts/lib/worktree-snapshot.mjs';
 import { fixture as verificationFixture } from './verification-fixture.mjs';
 
 let seed;
@@ -62,6 +62,53 @@ test('captures HEAD and ignores generated output without refreshing the Git inde
   git('commit', '--allow-empty', '-qm', 'next');
   assert.deepEqual(capture(), { head: git('rev-parse', 'HEAD'), dirtySha256: null });
   assert.throws(() => captureApprovedRevision(path.join(repo, '.bdd')), /root/i);
+});
+
+test('snapshots infer the issue from the output inside the checkout', t => {
+  const { repo, git } = fixture(t);
+  const root = path.join(repo, '.bdd', '999-parent', 'nested-repo');
+  fs.mkdirSync(root, { recursive: true });
+  fs.cpSync(path.join(repo, '.git'), path.join(root, '.git'), { recursive: true });
+  for (const [dir, expected] of [['results', null], ['.bdd/42-orders', '42']]) {
+    const output = path.join(root, dir);
+    fs.mkdirSync(output, { recursive: true });
+    const snapshot = captureWorktreeSnapshot(root, git('rev-parse', 'HEAD'), path.join(output, 'verification.json'));
+    assert.equal(snapshot.issue, expected);
+  }
+  const target = path.join(root, '.bdd', '42-orders'), alias = path.join(root, '.bdd', '77-alias');
+  fs.symlinkSync(target, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.throws(() => captureWorktreeSnapshot(root, git('rev-parse', 'HEAD'), path.join(alias, 'verification.json')), /單號不同/);
+});
+
+test('previous batch snapshots bind the exact remote path and preserve invalid input bytes', t => {
+  const { repo, git, base, output, run } = verificationFixture(t);
+  const file = path.join(output, 'verification.json');
+  git('remote', 'add', 'origin', 'https://EXAMPLE.invalid/Team/Repo.git');
+  run(0, '--record', '--base', base);
+  git('remote', 'set-url', 'origin', 'https://example.invalid/Team/Repo');
+  assert.deepEqual(previousWorktreeChanges(repo, base, file).paths, []);
+  git('remote', 'set-url', 'origin', 'https://example.invalid/team/Repo');
+  assert.throws(() => previousWorktreeChanges(repo, base, file), /Git 儲存庫/);
+  git('remote', 'set-url', 'origin', 'https://example.invalid/Team/Repo');
+  const old = fs.readFileSync(file);
+  const corrupt = Buffer.concat([Buffer.from('{"unused":"'), Buffer.from([0xff]), Buffer.from('",'), old.subarray(1)]);
+  fs.writeFileSync(file, corrupt);
+  assert.throws(() => previousWorktreeChanges(repo, base, file), /utf-8/i);
+});
+
+test('a newly staged report reuses the HEAD tree without a private index', t => {
+  const { repo, git, args, output } = verificationFixture(t);
+  fs.mkdirSync(path.join(repo, '.bdd', 'reports'), { recursive: true });
+  fs.writeFileSync(path.join(repo, '.bdd', 'reports', 'REPORT.md'), 'current report');
+  git('add', '-f', '.bdd/reports/REPORT.md');
+  const trace = path.join(output, 'snapshot.ndjson');
+  const round = JSON.parse(execFileSync(process.execPath, args('--record', '--base', 'HEAD'), {
+    cwd: repo, env: { ...process.env, GIT_TRACE2_EVENT: trace },
+  }));
+  assert.equal(round.worktreeSnapshot.tree, git('rev-parse', 'HEAD^{tree}'));
+  const commands = fs.readFileSync(trace, 'utf8').trim().split(/\r?\n/).map(JSON.parse)
+    .filter(row => row.event === 'start').map(row => row.argv);
+  assert.ok(!commands.some(argv => argv.includes('read-tree') || argv.includes('write-tree')));
 });
 
 test('a clean verification record samples raw status twice and pins only after the final checkout check', t => {
@@ -242,6 +289,14 @@ test('binds the checked-out submodule revision and its actual dirty content', t 
   advance();
   const newHead = capture().dirtySha256;
   assert.match(newHead, /^[0-9a-f]{64}$/);
+  const head = git('rev-parse', 'HEAD');
+  const file = path.join(repo, '.bdd', 'output', 'verification.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const worktreeSnapshot = captureWorktreeSnapshot(repo, head, file);
+  pinWorktreeSnapshot(repo, worktreeSnapshot);
+  fs.writeFileSync(file, JSON.stringify({ rounds: [{ head, repo: { url: '' }, worktreeSnapshot }] }));
   advance();
   assert.notEqual(capture().dirtySha256, newHead);
+  git('config', 'diff.ignoreSubmodules', 'all');
+  assert.deepEqual(previousWorktreeChanges(repo, head, file).paths, ['nested']);
 });
