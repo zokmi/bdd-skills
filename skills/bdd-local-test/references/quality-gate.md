@@ -10,7 +10,7 @@ node "<skill 目錄>/scripts/bdd.mjs" quality-plan --repo <工作區> --base <�
 
 - `--static-passed` 僅限靜態檢查通過。`--impact-complete` 須查過模組依賴、共用程式、route、endpoint、資料表讀寫及已知失敗，涵蓋受影響模組與工程檢查路徑；有外溢或不確定就省略。範圍外必要回歸記入報告。
 - LOW 須確認行為不變，FAST 限純文件白名單。MEDIUM 適用可界定的局部異動，例如收據小數格式。實際改變授權、Schema、交易、資料完整性、核心依賴、安全、扣款或結算時依系統性風險選 HIGH 並記依據。相依範圍未核對先列 BLOCKED。PR 候選、Release 或明確全套／全模組要求傳 `--full`。
-- 逐情境閱讀用 `--compact`。抽查用 `--preview-output <新檔> --brief`，再用 `--section requires-full-feature` 取須讀全文的路徑。[選測預覽查詢](quality-plan-preview.md)
+- 抽查以 `--preview-output <新檔> --brief` 取狀態與計數，再依非零項目選讀診斷、全文路徑或指定情境。[選測預覽查詢](quality-plan-preview.md)
 
 ## 選測範圍
 
