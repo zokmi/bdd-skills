@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { copyEmptyGitDir } from './empty-git-fixture.mjs';
 import childProcess, { execFile, execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
@@ -60,7 +61,7 @@ function fixture(t, env = process.env) {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd cli 測試-'));
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', ['-C', repo, ...args]);
-  git('init', '-q', '--template=');
+  copyEmptyGitDir(repo);
   const run = (...args) => {
     const result = spawnSync(process.execPath, [cli, 'gitignore', '--repo', repo, ...args], { encoding: 'utf8', env });
     assert.ok(result.stdout, result.stderr);

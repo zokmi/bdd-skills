@@ -1215,6 +1215,16 @@ test('module metadata reads a bounded prefix and preserves long UTF-8 headers', 
   const large = 'x'.repeat(8191 - Buffer.byteLength(header)) + '訂單/**';
   fs.writeFileSync(manifest, header + large + '\r\n---');
   assert.deepEqual(moduleIndex(repo).modules[0].paths, [large]);
+
+  // Put CR and LF in separate reads after a complete second block of header data.
+  const pathPrefix = '---\r\npaths:\r\n  - ';
+  const split = 'a'.repeat(16383 - Buffer.byteLength(pathPrefix));
+  bytes = 0;
+  fs.writeFileSync(manifest, pathPrefix + split + '\r\nprefix: SH\r\n---\n' + 'notes\n'.repeat(50000));
+  const result = moduleIndex(repo).modules[0];
+  assert.equal(result.prefix, 'SH');
+  assert.deepEqual(result.paths, [split]);
+  assert.ok(bytes <= 3 * 8192);
 });
 
 test('next-id reads only the requested module and preserves removed and reserved IDs', t => {

@@ -8,6 +8,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { copyEmptyGitDir } from './empty-git-fixture.mjs';
 import { pruneCommand } from '../scripts/lib/prune.mjs';
 import { writeZip } from '../scripts/lib/zip-io.mjs';
 import { openReader } from '../scripts/lib/zip-runtime.mjs';
@@ -17,20 +18,6 @@ const run = promisify(execFile);
 const sha = data => createHash('sha256').update(data).digest('hex').toUpperCase();
 const payload = Buffer.from('已封存的證據');
 const topic = '123-[測試]';
-
-let emptyRepo;
-test.before(() => {
-  emptyRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-prune-seed-'));
-  execFileSync('git', ['init', '-q', '--template=', emptyRepo], { windowsHide: true });
-});
-test.after(() => {
-  if (emptyRepo) fs.rmSync(emptyRepo, { recursive: true, force: true, maxRetries: 3 });
-});
-
-function copyEmptyGitDir(repo) {
-  // Each fixture can stage evidence without changing another case's index.
-  fs.cpSync(path.join(emptyRepo, '.git'), path.join(repo, '.git'), { recursive: true, verbatimSymlinks: true });
-}
 
 const fixtureArchives = new Map();
 async function writeFixtureArchive(zip, key, entries) {

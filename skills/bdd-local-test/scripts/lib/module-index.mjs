@@ -1,32 +1,44 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { StringDecoder } from 'node:string_decoder';
 
 const relative = (root, file) => path.relative(root, file).split(path.sep).join('/') || '.';
 const compare = (a, b) => a.localeCompare(b);
 const compareEntries = (a, b) => compare(a.name, b.name);
 
-function readMetadataText(file) {
+function* metadataLines(file) {
   const fd = fs.openSync(file, 'r');
   try {
     const buffer = Buffer.allocUnsafe(8192);
-    const length = fs.readSync(fd, buffer, 0, buffer.length, null);
-    const first = buffer.toString('utf8', 0, length);
-    // A complete closing line makes the remaining Markdown irrelevant.
-    if (/[\r\n][^\S\r\n]*---[^\S\r\n]*(?:\r|\n)/.test(first)) return first;
-    const rest = fs.readFileSync(fd);
-    return rest.length ? Buffer.concat([buffer.subarray(0, length), rest]).toString('utf8') : first;
+    const decoder = new StringDecoder('utf8');
+    const fragments = [];
+    let afterCR = false;
+    for (;;) {
+      const length = fs.readSync(fd, buffer, 0, buffer.length, null);
+      if (!length) break;
+      let chunk = decoder.write(buffer.subarray(0, length));
+      if (!chunk) continue;
+      if (afterCR && chunk.startsWith('\n')) chunk = chunk.slice(1);
+      afterCR = chunk.endsWith('\r');
+      const lines = chunk.split(/\r\n?|\n/);
+      for (let i = 0; i < lines.length - 1; i++) {
+        yield fragments.length ? fragments.join('') + lines[i] : lines[i];
+        fragments.length = 0;
+      }
+      if (lines.at(-1)) fragments.push(lines.at(-1));
+    }
+    yield fragments.join('') + decoder.end();
   } finally {
     fs.closeSync(fd);
   }
 }
 
 function metadata(file) {
-  const text = readMetadataText(file);
   const data = Object.create(null);
   let key, lineNumber = 0;
   // The prose following the closing delimiter can be much larger than the manifest.
-  for (const [, line] of text.matchAll(/([^\r\n]*)(?:\r\n?|\n|$)/g)) {
+  for (const line of metadataLines(file)) {
     lineNumber++;
     if (lineNumber === 1) {
       if (line.trim() !== '---') throw new Error('MODULE.md 缺少開頭的 --- front matter：' + file);

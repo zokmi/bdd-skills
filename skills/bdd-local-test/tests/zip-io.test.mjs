@@ -134,7 +134,7 @@ test('large evidence uses larger sequential reads and changed sources still fail
     assert.deepEqual(reads.get(zip), [1024 ** 2]);
     assert.ok(reads.get(small).every(size => size < 1024 ** 2));
     const source = await fs.open(large, 'r+');
-    try { await source.write(Buffer.from([1]), 0, 1, 0); }
+    try { await source.write(Buffer.from([1]), 0, 1, (await source.stat()).size - 1); }
     finally { await source.close(); }
     const failed = path.join(dir, 'failed.zip');
     await assert.rejects(writeVerifiedArchive(failed, plan, manifest), /封存內容不符/);

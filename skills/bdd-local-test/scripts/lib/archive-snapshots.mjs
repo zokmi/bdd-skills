@@ -64,6 +64,11 @@ async function stageBatch(stdout, blobs, staging, privateStaging) {
   }
   async function expect(text) {
     const expected = Buffer.from(text);
+    if (pending.length >= expected.length) {
+      if (pending.compare(expected, 0, expected.length, 0, expected.length)) throw new Error('Git blob 批次回應不符');
+      pending = pending.subarray(expected.length);
+      return;
+    }
     let offset = 0;
     for await (const part of take(expected.length)) {
       if (!expected.subarray(offset, offset + part.length).equals(part)) throw new Error('Git blob 批次回應不符');
@@ -80,10 +85,15 @@ async function stageBatch(stdout, blobs, staging, privateStaging) {
     if (privateStaging && size <= bufferedBlobLimit && size <= remaining) {
       // An exact-sized backing store keeps retained memory within the shared budget.
       const data = Buffer.allocUnsafeSlow(size);
-      let offset = 0;
-      for await (const bytes of take(size)) {
-        data.set(bytes, offset);
-        offset += bytes.length;
+      if (pending.length >= size) {
+        pending.copy(data, 0, 0, size);
+        pending = pending.subarray(size);
+      } else {
+        let offset = 0;
+        for await (const bytes of take(size)) {
+          data.set(bytes, offset);
+          offset += bytes.length;
+        }
       }
       hash.update(data);
       remaining -= size;
