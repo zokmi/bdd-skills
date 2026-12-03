@@ -83,12 +83,13 @@ export function readVerificationRound(args) {
   const parts = {
     result: ['recordedAt', 'repo', 'branch', 'base', 'baseRef', 'result', 'dirtyPaths', 'revision', 'note'],
     snapshot: ['repo', 'recordedAt', 'worktreeSnapshot'],
+    counts: ['result'],
     commits: ['commits'],
     scenarios: ['scenarios'],
     files: ['files', 'fileModes', 'fileScope', 'base', 'baseRef', 'dirtyPaths'],
     engineering: ['engineeringChecks', 'engineeringSources'],
   };
-  if (!Object.hasOwn(parts, values.part)) throw new Error('--part 須為 round、result、snapshot、commits、scenarios、files 或 engineering');
+  if (!Object.hasOwn(parts, values.part)) throw new Error('--part 須為 round、result、counts、snapshot、commits、scenarios、files 或 engineering');
   const result = { roundIndex: index, head: round.head };
   for (const field of parts[values.part]) result[field] = round[field];
   if (values.path && values.part === 'scenarios') {

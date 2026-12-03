@@ -33,18 +33,21 @@ test('reads documented UTF-8 assignment and result with or without a BOM', t => 
 
 test('rejects invalid nested types, extra fields, and conditional result violations', t => {
   const file = fixture(t);
-  function reject(kind, edit) {
+  function reject(kind, pointer, edit) {
     const record = structuredClone(examples[kind === 'assignment' ? 0 : 1]);
     edit(record);
     writeFileSync(file, JSON.stringify(record));
-    assert.throws(() => readContract(file, kind), new RegExp('Invalid ' + kind + ' schema'));
+    assert.throws(() => readContract(file, kind), error => {
+      assert.ok(error.message.startsWith('Invalid ' + kind + ' schema: ' + file + ' (' + pointer + ' '), error.message);
+      return true;
+    });
   }
-  reject('assignment', a => { a.attempt = '1'; });
-  reject('assignment', a => { a.environment.unreviewed = true; });
-  reject('result', r => { r.verification = null; r.blockers = []; });
-  reject('result', r => { r.scenarios[0].status = 'passed'; r.scenarios[0].evidence = []; });
-  reject('result', r => { r.scenarios[0].status = 'blocked'; r.scenarios[0].reason = null; });
-  reject('result', r => { r.scenarios[0].status = 'failed'; r.scenarios[0].actual = null; });
+  reject('assignment', '/attempt', a => { a.attempt = '1'; });
+  reject('assignment', '/environment', a => { a.environment.unreviewed = true; });
+  reject('result', '/blockers', r => { r.verification = null; r.blockers = []; });
+  reject('result', '/scenarios/0/evidence', r => { r.scenarios[0].status = 'passed'; r.scenarios[0].evidence = []; });
+  reject('result', '/scenarios/0/reason', r => { r.scenarios[0].status = 'blocked'; r.scenarios[0].reason = null; });
+  reject('result', '/scenarios/0/actual', r => { r.scenarios[0].status = 'failed'; r.scenarios[0].actual = null; });
 });
 
 test('parse errors identify the file without echoing malformed document contents', t => {

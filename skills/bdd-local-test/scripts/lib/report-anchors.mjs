@@ -26,7 +26,6 @@ function scanReport(markdown, visitRow) {
     pendingRow = row;
   }
   const anchors = visitRow ? null : new Set();
-  const headings = new Set();
   const nextSuffix = new Map();
   let fence, inComment = false, previous = '';
   for (let line of reportLines(markdown)) {
@@ -78,10 +77,12 @@ function scanReport(markdown, visitRow) {
     previous = '';
     const base = headingSlug(title);
     let slug = base;
-    let suffix = nextSuffix.get(base) ?? 0;
-    while (headings.has(slug)) slug = base + '-' + ++suffix;
-    nextSuffix.set(base, suffix);
-    headings.add(slug);
+    let suffix = nextSuffix.get(base);
+    if (suffix !== undefined) {
+      do { slug = base + '-' + ++suffix; } while (nextSuffix.has(slug));
+      nextSuffix.set(base, suffix);
+    }
+    nextSuffix.set(slug, 0);
     anchors?.add(slug);
     if (visitRow) {
       if (atx) queueRow(row);

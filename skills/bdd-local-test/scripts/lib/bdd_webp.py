@@ -65,6 +65,8 @@ def _same_rgba(original, restored):
         return False
     # Limit each RGBA comparison buffer to about 1 MiB, including the last partial strip.
     rows = max(1, (1024 * 1024) // (4 * original.width))
+    if original.height <= rows:
+        return original.tobytes() == restored.tobytes()
     for top in range(0, original.height, rows):
         box = (0, top, original.width, min(top + rows, original.height))
         if original.crop(box).tobytes() != restored.crop(box).tobytes():

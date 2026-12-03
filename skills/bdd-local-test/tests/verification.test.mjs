@@ -10,9 +10,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { changedPaths, readStatus } from '../scripts/lib/git-changes.mjs';
 import { qualityPlan } from '../scripts/lib/quality-plan.mjs';
-import { commitInfo, mapCommits } from '../scripts/lib/verification-git.mjs';
+import { commitInfo, mapCommits, probeCheckoutMetadata } from '../scripts/lib/verification-git.mjs';
 import { briefCheck, readVerificationRound, verificationCommand } from '../scripts/lib/verification.mjs';
-import { probeCheckoutMetadata } from '../scripts/lib/verification-git.mjs';
 import { captureWorktreeSnapshot } from '../scripts/lib/worktree-snapshot.mjs';
 import { cli, fixture } from './verification-fixture.mjs';
 
@@ -64,6 +63,8 @@ test('verification-round reads the selected receipt index and projects original 
     result: round.result, dirtyPaths: round.dirtyPaths, revision: round.revision, note: round.note,
   });
   expectPart(1, 'result', { note: 'later' });
+  expectPart(0, 'counts', { result: round.result });
+  expectPart(1, 'counts', {});
   expectPart(0, 'scenarios', { scenarios: round.scenarios });
   const scenarios = (...names) => readVerificationRound(args('0', head, '--part', 'scenarios', ...names.flatMap(name => ['--path', name])));
   scenarios('訂單.feature', '訂單.feature');

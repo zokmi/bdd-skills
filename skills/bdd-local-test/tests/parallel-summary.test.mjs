@@ -1,4 +1,5 @@
 import { contractExample } from './contract-example.mjs';
+import { copyEmptyGitDir } from './empty-git-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -52,7 +53,7 @@ test('parallel summary checks masking hashes and verification rounds, deduplicat
   fs.mkdirSync(evidence, { recursive: true });
   fs.mkdirSync(coord, { recursive: true });
   const git = (...args) => execFileSync('git', ['-C', temp, ...args], { encoding: 'utf8' }).trim();
-  git('init', '-q', '--template=');
+  copyEmptyGitDir(temp);
   git('-c', 'user.name=Fixture', '-c', 'user.email=bdd@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'fixture');
   const head = git('rev-parse', 'HEAD');
   const [a, r] = ['assignment', 'result'].map(contractExample);
@@ -285,7 +286,7 @@ test('shared checkout queries stay bounded and a concurrent remote change preven
   fs.mkdirSync(temp);
   fs.symlinkSync(temp, workDirAlias, linkType);
   const git = (...args) => execFileSync('git', ['-C', temp, ...args], { encoding: 'utf8' }).trim();
-  git('init', '-q', '--template=');
+  copyEmptyGitDir(temp);
   git('-c', 'user.name=Fixture', '-c', 'user.email=bdd@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'fixture');
   const head = git('rev-parse', 'HEAD');
   const url = 'https://example.invalid/fixture.git';
@@ -442,7 +443,7 @@ test('approved assignments account for the entire plan even when the caller omit
   const repo = path.join(temp, 'checkout');
   fs.mkdirSync(repo);
   const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
-  git('init', '-q', '--template=');
+  copyEmptyGitDir(repo);
   fs.writeFileSync(path.join(repo, 'list.feature'), '@AA-01\nScenario: First\n@BB-01\nScenario: Second\n');
   git('add', 'list.feature');
   git('-c', 'user.name=Fixture', '-c', 'user.email=bdd@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'fixture');
@@ -580,7 +581,7 @@ test('summary batches historical Features across groups and isolates a missing p
   const repo = path.join(root, 'checkout');
   fs.mkdirSync(repo);
   const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
-  git('init', '-q', '--template=');
+  copyEmptyGitDir(repo);
   const features = ['one.feature', '中文 two.feature', 'three.feature', 'absent.feature'];
   const ids = ['AA-01', 'AA-02', 'AA-03', 'AA-04'];
   for (const [i, feature] of features.slice(0, 3).entries()) {
@@ -678,6 +679,15 @@ test('editable paths retain PowerShell string wildcard and literal rules', () =>
   checkModifiedPaths(['src/a/b.js', 'file3.txt', 'f*.js'], ['src/*.js', 'file[0-9].txt', 'f\x60*.js']);
   assert.throws(() => checkModifiedPaths(['filex.txt'], ['file[0-9].txt']), /Unauthorized/);
   assert.throws(() => checkModifiedPaths(['src/../outside'], ['*']), /Unsafe/);
+});
+
+test('numbered heading collisions keep their GitHub-style suffixes independent of HTML anchors', async () => {
+  const { markdownAnchors, reportEvidence } = await import('../scripts/lib/report-anchors.mjs');
+  const text = '<a id="shop-2"></a>\n' + ['Shop', 'Shop-1', 'Shop', 'Shop-1', 'Shop', 'Shop-2']
+    .map(title => '## ' + title + '\nObserved.\n').join('');
+  assert.deepEqual([...markdownAnchors(text)], ['shop-2', 'shop', 'shop-1', 'shop-1-1', 'shop-3', 'shop-2-1']);
+  const { populated } = reportEvidence(text);
+  for (const slug of ['shop', 'shop-1', 'shop-2', 'shop-1-1', 'shop-3', 'shop-2-1']) assert.ok(populated.has(slug));
 });
 
 test('Markdown evidence fragments must identify a report heading or explicit anchor', t => {

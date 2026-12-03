@@ -6,6 +6,8 @@
 node "<skill 目錄>/scripts/bdd.mjs" verification-round --file "<verificationPath>" --index "<roundIndex>" --head "<受測 SHA>" --part commits
 ```
 
+只核對四項通過、失敗、阻塞與未執行計數時，用 `--part counts` 取得原輪次的 `result`、`roundIndex` 與 `head`。舊紀錄沒有 `result` 時維持省略，不能判定全通過。
+
 填寫版本表時用 `--part result` 讀取該輪時間、repo、分支、基準、四項計數、異動路徑、受測版本快照資訊（`revision`）與備註。
 
 交接上批快照或排查快照不可讀時，用 `--part snapshot` 取得該輪的 repo、紀錄時間與原始 `worktreeSnapshot`（含受測 HEAD、tree、單號、輸出目錄與本機 ref）。舊輪缺少快照時維持省略；實際 Git 物件與引用由後續選測核對。
