@@ -13,7 +13,7 @@ let renderer;
 
 const evidenceFile = (dir, relative) => artifact(dir, relative, true);
 
-function listImages(dir) {
+function listImages(dir, pattern) {
   const files = [];
   function visit(relative) {
     const entry = path.join(dir, relative);
@@ -27,7 +27,7 @@ function listImages(dir) {
     for (const child of children) {
       const name = relative + '/' + child.name;
       if (child.isDirectory() || child.isSymbolicLink()) visit(name);
-      else files.push(name);
+      else if (!pattern || matches(pattern, name)) files.push(name);
     }
   }
   const folder = evidenceFolder(dir);
@@ -40,9 +40,9 @@ function state(dir, relative, record) {
   return typeof record.sha256 === 'string' && record.sha256.toUpperCase() === sha256File(evidenceFile(dir, relative)) ? 'masked' : 'stale';
 }
 
-function maskStatus(dir, brief) {
+function maskStatus(dir, brief, pattern) {
   const ledger = readMaskLedger(dir);
-  const images = listImages(dir);
+  const images = listImages(dir, pattern);
   const files = [];
   const problems = [];
   for (const file of images) {
@@ -156,35 +156,40 @@ export async function maskCommand(args) {
   const str = { type: 'string' }, flag = { type: 'boolean' };
   const { values: opts } = parseArgs({ args, options: {
     dir: str, status: flag, brief: flag, mark: flag, apply: flag, force: flag,
-    pattern: { type: 'string', default: '*' }, method: str, note: { type: 'string', default: '' },
+    pattern: str, method: str, note: str,
   } });
   if (!opts.dir || [opts.mark, opts.apply, opts.status].filter(Boolean).length !== 1) {
     throw new Error('請指定 --dir，並擇一指定 --status、--apply 或 --mark');
   }
   if (opts.brief && opts.mark) throw new Error('--brief 須搭配 --status 或 --apply');
+  if (opts.force && !opts.apply) throw new Error('--force 須搭配 --apply');
+  if (opts.method !== undefined && !opts.mark) throw new Error('--method 須搭配 --mark');
+  if (opts.note !== undefined && opts.status) throw new Error('--note 須搭配 --mark 或 --apply');
+  if (opts.pattern === '') throw new Error('--pattern 需要檔名或相對路徑樣式');
+  opts.note ??= '';
+  const pattern = opts.pattern && opts.pattern !== '*' ? wildcard(opts.pattern, true) : null;
   const dir = path.resolve(opts.dir);
   if (!fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) throw new Error('BDD 輸出目錄不存在或是連結：' + dir);
   const method = opts.method?.toLowerCase();
   if (opts.method !== undefined && !['css', 'exempt'].includes(method)) throw new Error('--method 僅接受 css 或 exempt');
   let result;
   if (opts.status) {
-    result = maskStatus(dir, opts.brief);
+    result = maskStatus(dir, opts.brief, pattern);
   } else {
     if (opts.mark && !method) throw new Error('--mark 需要 --method css 或 exempt');
     if (opts.mark && method === 'exempt' && !opts.note.trim()) throw new Error('exempt 必須以 --note 寫明為何不需遮罩');
     result = await updateMaskLedger(dir, ledger => {
-      const images = listImages(dir);
+      const images = listImages(dir, pattern);
       const at = recordedAt(new Date());
       if (opts.apply) return apply(dir, images, ledger, opts, at);
-      const pattern = wildcard(opts.pattern, true);
-      const marked = images.filter(file => matches(pattern, file));
-      if (!marked.length) throw new Error('沒有圖片符合 ' + opts.pattern);
-      for (const file of marked) {
+      if (!images.length) throw new Error('沒有圖片符合 ' + (opts.pattern ?? '*'));
+      for (const file of images) {
         setMaskRecord(ledger, file, { method, sha256: sha256File(evidenceFile(dir, file)), note: opts.note, at });
       }
-      return { dir, method, marked };
+      return { dir, method, marked: images };
     }, result => !opts.apply || result.applied.length > 0);
   }
+  if (pattern && !opts.mark) result.pattern = opts.pattern;
   console.log(JSON.stringify(result));
   return 0;
 }

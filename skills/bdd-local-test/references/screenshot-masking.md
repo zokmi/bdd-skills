@@ -59,6 +59,6 @@ playwright-cli -s="<本輪 session 名稱>" run-code "async page => {
 
    重跑同一批規則時，可加 `--brief`。仍逐檔核對原圖雜湊，`applied` 保留本次實際套用的完整路徑；已登記且內容相同的命中圖片只回傳 `skippedAlreadyMaskedCount`。要列出這些圖片的路徑時使用原命令。
 
-4. 上傳 issue 或封存前，執行 `node "<skill 目錄>/scripts/bdd.mjs" mask-evidence --dir <輸出資料夾> --status --brief`。`total` 是圖片總數，`masked` 是核對通過的張數。依 `problems` 處理未登記（`unmasked`）或登記後變更（`stale`）的圖片，直至清單為空。需要每張圖的狀態與遮罩方式時使用 `--status`。
+4. 分批處理時，`--apply` 和 `--status` 可用同一個 `--pattern` 限定目標，回執的計數只含符合的圖片。矩形遮罩限單幀圖片，多幀證據請在擷取時遮罩。上傳或封存前用 `mask-evidence --dir <輸出資料夾> --status --brief` 核對全部圖片。依 `problems` 處理未登記（`unmasked`）或已變更（`stale`）的項目。`--status` 可查逐張結果。
 
 保存後依[本輪截圖驗證審核](screenshot-review.md)核對可讀性、受測版本與預期結果；報告保留本輪結論。

@@ -65,6 +65,42 @@ test('an exemption requires a reason and applying a mask requires configured rec
   assert.equal(fs.readFileSync(file, 'utf8'), 'original');
 });
 
+test('a scoped mask audits and applies only the selected evidence and preserves an unreadable ledger', async t => {
+  const { dir, images, ledger, run } = fixture(t);
+  const bytes = bmp();
+  for (const file of ['batch-a.bmp', 'batch-b.bmp']) fs.writeFileSync(path.join(images, file), bytes);
+  fs.writeFileSync(path.join(path.dirname(dir), 'config.json'), JSON.stringify({
+    mask: { rects: [{ glob: '*.bmp', rect: [0, 0, 1, 1] }] },
+  }));
+  const selected = ['--pattern', 'batch-a*'];
+  assert.deepEqual((await run('--status', '--brief', ...selected)).problems,
+    [{ file: 'evidence/batch-a.bmp', state: 'unmasked' }]);
+  if (process.platform === 'win32') {
+    const applied = await run('--apply', ...selected);
+    assert.deepEqual(applied.applied, ['evidence/batch-a.bmp']);
+    assert.equal(applied.pattern, selected[1]);
+    assert.deepEqual(fs.readFileSync(path.join(images, 'batch-b.bmp')), bytes);
+  }
+  for (const args of [['--status', '--force'], ['--apply', '--method', 'css'], ['--status', '--note', 'x']]) {
+    await assert.rejects(maskCommand(['--dir', dir, ...args]), /須搭配/);
+  }
+  const invalid = Buffer.concat([Buffer.from('{"note":"'), Buffer.from([255]), Buffer.from('"}')]);
+  fs.writeFileSync(ledger, invalid);
+  await assert.rejects(maskCommand(['--dir', dir, '--mark', '--method', 'css']), /encoded data|UTF-8/i);
+  assert.deepEqual(fs.readFileSync(ledger), invalid);
+});
+
+test('rectangle masks retain the original frames when given an animated GIF', { skip: process.platform !== 'win32' }, async t => {
+  const { dir, images, ledger } = fixture(t);
+  const gif = Buffer.from('R0lGODlhAgACAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAAgACAAAIBgABCAQQEAAh+QQBCgABACwAAAAAAgACAIEAAP8AAAAAAAAAAAAIBgABCAQQEAA7', 'base64');
+  const file = path.join(images, 'animation.gif');
+  fs.writeFileSync(file, gif);
+  fs.writeFileSync(path.join(path.dirname(dir), 'config.json'), '{"mask":{"rects":[{"glob":"*.gif","rect":[0,0,1,1]}]}}');
+  await assert.rejects(maskCommand(['--dir', dir, '--apply']), /Multi-frame/);
+  assert.deepEqual(fs.readFileSync(file), gif);
+  assert.equal(fs.existsSync(ledger), false);
+});
+
 for (const matches of [true, false]) {
   test(`apply with ${matches ? 'already masked images' : 'no matching images'} leaves an existing ledger untouched`, async t => {
     const { dir, images, ledger } = fixture(t);

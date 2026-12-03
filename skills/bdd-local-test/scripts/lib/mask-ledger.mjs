@@ -32,7 +32,7 @@ export function sha256File(file) {
 function existingMaskLedger(file) {
   const stat = fs.lstatSync(file, { throwIfNoEntry: false });
   if (stat && !stat.isFile()) throw new Error('Invalid masking ledger file: ' + file);
-  return stat ? parseMaskLedger(fs.readFileSync(file, 'utf8')) : null;
+  return stat ? parseMaskLedger(new TextDecoder('utf-8', { fatal: true }).decode(fs.readFileSync(file))) : null;
 }
 
 export function readMaskLedger(dir) {

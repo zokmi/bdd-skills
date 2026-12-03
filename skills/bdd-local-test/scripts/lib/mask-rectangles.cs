@@ -43,26 +43,31 @@ internal static class MaskRectangles
     {
         ImageFormat format = Format(job.input);
         using (var original = Image.FromFile(job.input))
-        using (var canvas = new Bitmap(original.Width, original.Height, PixelFormat.Format32bppArgb))
         {
-            using (var graphics = Graphics.FromImage(canvas))
+            foreach (Guid dimension in original.FrameDimensionsList)
+                if (original.GetFrameCount(new FrameDimension(dimension)) > 1)
+                    throw new InvalidDataException("Multi-frame images must be masked before capture: " + job.input);
+            using (var canvas = new Bitmap(original.Width, original.Height, PixelFormat.Format32bppArgb))
             {
-                graphics.CompositingMode = CompositingMode.SourceCopy;
-                graphics.DrawImageUnscaled(original, 0, 0);
-                foreach (int index in job.rules)
+                using (var graphics = Graphics.FromImage(canvas))
                 {
-                    Rule rule = rules[index];
-                    int x = Math.Max(0, rule.rect[0]), y = Math.Max(0, rule.rect[1]);
-                    int right = Math.Min(canvas.Width, rule.rect[2]), bottom = Math.Min(canvas.Height, rule.rect[3]);
-                    if (right <= x || bottom <= y) throw new InvalidDataException("Mask rectangle covers no pixels: " + job.input);
-                    Color color = ColorTranslator.FromHtml(rule.color);
-                    if (color.A != 255) throw new InvalidDataException("Rectangle masks require an opaque color.");
-                    using (var brush = new SolidBrush(color))
-                        graphics.FillRectangle(brush, x, y, right - x, bottom - y);
+                    graphics.CompositingMode = CompositingMode.SourceCopy;
+                    graphics.DrawImageUnscaled(original, 0, 0);
+                    foreach (int index in job.rules)
+                    {
+                        Rule rule = rules[index];
+                        int x = Math.Max(0, rule.rect[0]), y = Math.Max(0, rule.rect[1]);
+                        int right = Math.Min(canvas.Width, rule.rect[2]), bottom = Math.Min(canvas.Height, rule.rect[3]);
+                        if (right <= x || bottom <= y) throw new InvalidDataException("Mask rectangle covers no pixels: " + job.input);
+                        Color color = ColorTranslator.FromHtml(rule.color);
+                        if (color.A != 255) throw new InvalidDataException("Rectangle masks require an opaque color.");
+                        using (var brush = new SolidBrush(color))
+                            graphics.FillRectangle(brush, x, y, right - x, bottom - y);
+                    }
                 }
+                using (var output = new FileStream(job.output, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    canvas.Save(output, format);
             }
-            using (var output = new FileStream(job.output, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                canvas.Save(output, format);
         }
     }
 
