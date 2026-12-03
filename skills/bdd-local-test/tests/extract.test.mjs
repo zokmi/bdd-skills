@@ -351,6 +351,50 @@ test('limits count both payloads and aliases before publishing', async t => {
   }
 });
 
+test('an oversized physical inventory fails before opening its manifest', async () => {
+  let opened = 0;
+  const header = { name: 'topic/bdd-manifest.json', size: 2, open() { opened++; return [Buffer.from('{}')]; } };
+  await assert.rejects(planArchiveInventory([header, { name: 'topic/payload', size: 2 }], process.cwd(),
+    { maxOutputBytes: 1 }), /位元組上限/);
+  assert.equal(opened, 0);
+});
+
+test('manifest file records look up validated names without rebuilding their directory paths', async t => {
+  const { to } = fixture(t);
+  const folder = path.join(to, 'topic');
+  const entries = Array.from({ length: 40 }, (_, i) => ({ name: 'topic/deep/group/' + i, size: 1 }));
+  const files = Object.fromEntries(entries.map(({ name }, i) => [
+    name.slice('topic/'.length).replaceAll('/', i % 2 ? '/' : '\\'), { sha256: hash },
+  ]));
+  const bytes = Buffer.from(JSON.stringify({ topic: 'topic', files, schema: 2 }));
+  entries.push({ name: 'topic/bdd-manifest.json', size: bytes.length, open: () => [bytes] });
+  const join = t.mock.method(path, 'join');
+  assert.equal((await planArchiveInventory(entries, to)).verifiedFiles, 40);
+  assert.equal(join.mock.calls.filter(({ arguments: [root] }) => root === folder).length, 0);
+});
+
+test('preparing a missing shared payload probes only its first missing destination', async t => {
+  const opts = fixture(t);
+  fs.mkdirSync(opts.to);
+  const names = Array.from({ length: 16 }, (_, i) => 'copy-' + i);
+  const manifest = { topic: 'topic', aliases: Object.fromEntries(names.map(name => [name, 'source'])) };
+  await writeZip(opts.archive, [{ name: 'topic/source', data },
+    { name: 'topic/bdd-manifest.json', data: Buffer.from(JSON.stringify(manifest)) }]);
+  const folder = path.join(opts.to, 'topic');
+  const lstat = fs.lstatSync, stage = fs.mkdtempSync;
+  let staging = false;
+  const probes = [];
+  t.mock.method(fs, 'lstatSync', (file, ...args) => {
+    if (!staging && path.dirname(file) === folder) probes.push(path.basename(file));
+    return lstat(file, ...args);
+  });
+  t.mock.method(fs, 'mkdtempSync', (...args) => { staging = true; return stage(...args); });
+  const result = await expandArchive(opts);
+  assert.deepEqual(probes, ['source']);
+  assert.equal(result.restoredAliases, 16);
+  for (const name of names) assert.equal(result.hashes[path.join(folder, name)], hash);
+});
+
 test('rejects unsafe legacy evidence names before publishing earlier files', async t => {
   const opts = fixture(t);
   await writeZip(opts.archive, [{ name: 'valid.png', data }, { name: 'nested/file.png:alternate', data }]);

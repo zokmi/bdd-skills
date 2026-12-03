@@ -10,6 +10,7 @@ import { entryLimit, byteLimit, manifestLimit, safePathComponent, sequentialRead
 import { decodeArchiveText } from './archive-text.mjs';
 
 const pathKey = file => process.platform === 'win32' ? file.toLowerCase() : file;
+const alternateSeparator = path.sep === '/' ? '\\' : '/';
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 function zipPath(root, name) {
@@ -59,6 +60,11 @@ export async function planArchiveInventory(entries, destination, {
   if (entries.length > maxEntries) throw new Error('封存超出 ZIP 項目數上限：' + maxEntries);
   const files = new Map();
   const directories = new Set();
+  let remaining = maxOutputBytes;
+  function reserveBytes(size) {
+    remaining -= size;
+    if (remaining < 0) throw new Error('封存超出還原位元組上限：' + maxOutputBytes);
+  }
   let header, headerKey, folder = null, manifest = null, verifiedFiles = 0;
   for (const entry of entries) {
     if (entry.isSymlink) throw new Error('封存項目不可為連結：' + entry.name);
@@ -82,6 +88,7 @@ export async function planArchiveInventory(entries, destination, {
     }
     const key = pathKey(file);
     if (files.has(key)) throw new Error('封存路徑重複：' + name);
+    reserveBytes(entry.size);
     files.set(key, { file, entry, size: entry.size, mtime: entry.mtime });
   }
   if (header) {
@@ -95,7 +102,8 @@ export async function planArchiveInventory(entries, destination, {
       if (manifest[field] != null && !isObject(manifest[field])) throw new Error('封存 manifest 的 ' + field + ' 無效');
     }
     let previousSource, previousOriginal;
-    for (const [name, source] of Object.entries(manifest.aliases ?? {})) {
+    for (const name of Object.keys(manifest.aliases ?? {})) {
+      const source = manifest.aliases[name];
       const file = zipPath(folder, name);
       const key = pathKey(file);
       const original = previousOriginal && source === previousSource ? previousOriginal : files.get(pathKey(zipPath(folder, source)));
@@ -103,14 +111,22 @@ export async function planArchiveInventory(entries, destination, {
         throw new Error('封存 manifest 的 alias 無效：' + name);
       }
       if (files.size >= maxEntries) throw new Error('封存超出還原檔案數上限：' + maxEntries);
+      reserveBytes(original.size);
       files.set(key, { file, original, size: original.size, mtime: original.mtime });
       previousSource = source;
       previousOriginal = original;
     }
     let lastDigest, normalizedDigest;
-    for (const [name, record] of Object.entries(manifest.files ?? {})) {
-      const item = files.get(pathKey(zipPath(folder, name)));
-      if (!item) throw new Error('還原後缺少檔案：' + name);
+    const folderPrefix = folder + path.sep;
+    for (const name of Object.keys(manifest.files ?? {})) {
+      const record = manifest.files[name];
+      // Lookup only: every stored key has already passed zipPath, including aliases.
+      // No normalization here may collapse an unsafe "..", "." or empty component.
+      const item = files.get(pathKey(folderPrefix + name.replaceAll(alternateSeparator, path.sep)));
+      if (!item) {
+        zipPath(folder, name);
+        throw new Error('還原後缺少檔案：' + name);
+      }
       if (item.expectedHash) throw new Error('封存 manifest 的檔案路徑重複：' + name);
       const digest = record?.sha256;
       if (typeof digest !== 'string') throw new Error('封存 SHA-256 無效：' + name);
@@ -127,12 +143,9 @@ export async function planArchiveInventory(entries, destination, {
       throw new Error('封存 manifest 沒有列出所有還原檔案的 SHA-256');
     }
   }
-  let remaining = maxOutputBytes;
   const checkedParents = new Set();
   let previousParent;
   for (const [fileKey, item] of files) {
-    remaining -= item.size;
-    if (remaining < 0) throw new Error('封存超出還原位元組上限：' + maxOutputBytes);
     if (directories.has(fileKey)) throw new Error('封存檔案與目錄路徑衝突：' + item.file);
     // The ZIP file map is complete. A checked directory's ancestors are safe too.
     const parent = path.dirname(item.file);
@@ -220,10 +233,10 @@ export async function expandArchive({
     const { files, manifest, folder, verifiedFiles } = await planArchiveInventory(zip.entries, destination, {
       evidenceZip, maxEntries, maxOutputBytes,
     });
-    const needed = new Set();
     if (destinationExists) {
       for (const item of files.values()) {
-        if (!inspect(item.file, false)) needed.add(item.original ?? item);
+        const payload = item.original ?? item;
+        if (!payload.needsStaging && !inspect(item.file, false)) payload.needsStaging = true;
       }
     }
     ensureDirectory(destination, createdDirs);
@@ -250,7 +263,7 @@ export async function expandArchive({
     }
     for (const item of files.values()) {
       if (item.original) item.hash = item.original.hash;
-      else if (!destinationExists || needed.has(item)) {
+      else if (!destinationExists || item.needsStaging) {
         item.staged = stagedPath();
         item.hash = await stageEntry(item.entry, item.staged);
       } else {
@@ -292,9 +305,10 @@ export async function expandArchive({
       written, restoredAliases, skippedIdentical, verifiedFiles,
     };
     if (summaryOnly) return summary;
+    const hashes = {};
+    for (const item of files.values()) hashes[item.file] = item.hash;
     return {
-      ...summary, manifest,
-      hashes: Object.fromEntries(Array.from(files.values(), item => [item.file, item.hash])),
+      ...summary, manifest, hashes,
       writtenPaths: published.map(p => p.file),
     };
   } finally {
