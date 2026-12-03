@@ -161,11 +161,11 @@ test('checks one distinct recorded commit in a single ancestry query and disting
 
 test('unreachable commits without patch IDs use subjects and only mixed patches need history diffs', t => {
   const { repo, output, git, base, run, args } = fixture(t);
-  git('commit', '--allow-empty', '-qm', 'release marker');
-  git('commit', '--allow-empty', '-qm', 'removed marker');
-  fs.writeFileSync(path.join(repo, 'change'), 'tested\n');
-  git('add', 'change');
-  git('commit', '-qm', 'tested change');
+  checkoutGraph(repo, base, [
+    ['marker', ['base'], {}, 'release marker'],
+    ['removed', ['marker'], {}, 'removed marker'],
+    ['tested', ['removed'], { change: 'tested\n' }, 'tested change'],
+  ]);
   const [marker, missing, change] = git('rev-parse', 'HEAD~2', 'HEAD~1', 'HEAD').split(/\r?\n/);
   const round = run(0, '--record', '--commits', [base, marker, missing, change].join(','));
   const [ancestor, empty, removed, patch] = round.commits;

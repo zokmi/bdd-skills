@@ -183,16 +183,18 @@ export async function commitInfo(root, shas, subjects = commitSubjects(root, sha
 
 function changedPaths(root, shas, rangeDiff, subjects, roots) {
   const files = new Set(rangeDiff.split('\0'));
-  const format = subjects ? '--format=%x00%H%x00' + (roots ? '%P%x00' : '') + '%s' : '--format=';
+  const headers = subjects || roots;
+  const format = headers ? '--format=%x00%H%x00' + (roots ? '%P%x00' : '') + (subjects ? '%s' : '') : '--format=';
   const args = ['show', format, '--name-only', '-z', '--no-renames', '--diff-merges=first-parent'];
   for (const output of readCommitBatches(root, args, shas)) {
     const fields = output.split('\0');
     for (let i = 0; i < fields.length - 1; i++) {
-      if (subjects && fields[i] === '') {
+      if (headers && fields[i] === '') {
         // No path is empty. Header fields include the SHA and the possibly empty subject.
         const sha = fields[++i];
         if (roots && !fields[++i]) roots.push(sha);
-        subjects.set(sha, fields[++i].trim());
+        const subject = fields[++i];
+        if (subjects) subjects.set(sha, subject.trim());
         // Git prefixes only the first path with LF, even if its name also begins with LF.
         if (fields[i + 1]) files.add(fields[++i].slice(1));
       } else files.add(fields[i]);
@@ -365,11 +367,11 @@ function assertCompleteHistory(root, candidates) {
 
 export function selectedCommitPaths(root, shas, subjects) {
   if (!shas.every(sha => typeof sha === 'string' && fullCommitId.test(sha))) throw new Error('紀錄的 commit SHA 無效');
-  // Git omits parents at shallow boundaries. The subject query can identify all possible boundaries.
-  const roots = subjects ? [] : null;
-  if (!roots) assertCompleteHistory(root, shas);
+  // Git omits parents at shallow boundaries. Include parents with the path query
+  // so only candidate roots need the additional shallow-file check.
+  const roots = [];
   const paths = changedPaths(root, shas, '', subjects, roots);
-  if (roots) assertCompleteHistory(root, roots);
+  assertCompleteHistory(root, roots);
   return paths;
 }
 

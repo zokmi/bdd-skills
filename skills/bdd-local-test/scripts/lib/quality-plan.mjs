@@ -18,7 +18,7 @@ const boolean = { type: 'boolean' };
 const sha256Of = content => createHash('sha256').update(content).digest('hex');
 
 function savePlan({ file, staged }, plan) {
-  const content = JSON.stringify(plan, null, 2) + '\n';
+  const content = Buffer.from(JSON.stringify(plan, null, 2) + '\n', 'utf8');
   writeNewFile(file, content, 0o600, staged);
   return sha256Of(content);
 }

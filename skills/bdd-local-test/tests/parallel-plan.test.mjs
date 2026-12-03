@@ -268,6 +268,7 @@ test('multi-template dispatch cleans up failed staging and preserves an existing
   assert.ok(!fs.existsSync(destination));
   writeJson(secondFile, second);
   const feature = path.join(f.repo, f.plan.groups[0].scenarios[0].feature);
+  const original = fs.readFileSync(feature);
   const write = fs.writeFileSync;
   let staged = false;
   t.mock.method(fs, 'writeFileSync', function(file, ...rest) {
@@ -282,6 +283,11 @@ test('multi-template dispatch cleans up failed staging and preserves an existing
   assert.ok(staged);
   assert.match(errors.pop(), /Candidate revision changed/);
   assert.ok(!fs.existsSync(destination));
+  fs.writeFileSync(feature, original);
+  const retry = f.run(...args);
+  assert.equal(retry.status, 0, retry.stderr);
+  const { assignments } = JSON.parse(retry.stdout);
+  assert.deepEqual(assignments.map(file => JSON.parse(fs.readFileSync(file)).groupId), ['A', 'B']);
 });
 
 test('multi-template dispatch accepts equivalent Windows drive letters', { skip: process.platform !== 'win32' }, t => {

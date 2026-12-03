@@ -21,15 +21,15 @@ description: 用於撰寫或審核 BDD／Gherkin／feature 驗收情境、維護
 
 ## 執行與複測
 
-1. 依[分階段工作流程](references/execution-workflow.md)與[送審前準備](references/scenario-planning.md)列出逐項手段與證據。小型 TARGETED 由一名唯讀規劃者一次準備，其餘分兩次依序派工。未參與規劃或執行的獨立子代理審核 PASS 才派實測；文件合規可併審，結論分記。
-2. **先取得資料庫目標的明確確認。** 展示實際主機／執行個體、庫名、環境、設定來源及讀寫範圍。確認後才可做 UI／API／DB 實測、啟動可能連庫寫入的服務、執行存取資料庫的工程檢查或派工。包含本機與唯讀情境。同任務目標與授權範圍相同可沿用確認，改變時須重新確認。缺少確認或帳密時列阻塞。[環境與資料庫確認](references/environment-confirmation.md)
-3. 每輪實測一組也交子代理；無法派工就停止並記阻塞。主代理持續監督與彙整，先派核心異動與必要前置，再派其餘核准項。服務與測資皆需準備且有兩個名額時，依[服務與測資準備](references/service-data-preparation.md)並行。[分組與交接](references/parallel-bdd.md)
-4. 依斷言選用內建的 [UI 轉送](references/test-kit-ui.md)、[API](references/test-kit-api.md) 或 [SQL](references/test-kit-sql.md)，逐項記實際操作與觀察值。純 API 依 API 指引驗明角色；需瀏覽器登入時依[登入自動化](references/authentication.md)。UI 每組使用具名 Microsoft Playwright CLI session；隔離工作區先做[localhost 路由探測](references/playwright-session.md#啟動專用-cli-工作階段)。同情境可用 `run-code` 合併相容的導航與 locator 檢查，保留各斷言及失敗位置。[多 worktree 臨時埠、固定原埠與 portMappings](references/worktree-loopback.md)
-5. 文字或狀態用 locator／快照。清單核准的目視或交付證據才留圖，同畫面共用，遮罩登記後連入報告；整輪可零截圖。修正後重啟受影響服務並重測。失敗、阻塞、未執行皆零且證據齊備，才記全通過。[實測與證據](references/local-execution.md)
+1. 依[工作流程](references/execution-workflow.md)及[送審前準備](references/scenario-planning.md)列出逐項手段與證據。小型 TARGETED 由一名唯讀規劃者一次準備，其餘分兩次依序派工。由未參與規劃或執行的獨立子代理審核，PASS 才實測。文件合規可併審，結論分記。
+2. **先確認實際資料庫。** 展示主機／執行個體、庫名、環境、設定來源與讀寫範圍，取得使用者明確確認後才可派工、做 UI／API／DB 實測、啟動可能連庫寫入的服務或執行存取資料庫的工程檢查。本機與唯讀亦適用。同任務可沿用相同目標及範圍的確認，變更須重新確認。缺確認或帳密列阻塞。[環境與資料庫](references/environment-confirmation.md)
+3. 每輪先派核心異動及必要前置，再派其餘核准項。一組也派子代理，無法派工就停止並記阻塞。主代理持續監督彙整。服務與測資皆需準備且有兩個名額時[並行準備](references/service-data-preparation.md)。[分組與交接](references/parallel-bdd.md)
+4. 按斷言讀[UI 轉送](references/test-kit-ui.md)、[API](references/test-kit-api.md)或[SQL](references/test-kit-sql.md)，記實際操作與觀察。API 核對角色。瀏覽器依[登入指引](references/authentication.md)，每組使用具名 Microsoft Playwright CLI session。隔離工作區先做[路由探測](references/playwright-session.md#啟動專用-cli-工作階段)。[多 worktree 埠對應](references/worktree-loopback.md)
+5. 文字與狀態用 locator／快照。同情境相容操作可合用 `run-code`，保留各斷言及失敗位置。只保留核准的目視或交付截圖，同畫面共用，遮罩登記後連入報告，可零截圖。修正後重啟受影響服務並複測。失敗、阻塞、未執行皆零且證據齊備才記全通過。[實測與證據](references/local-execution.md)
 
 ## 報告、接續與交付
 
-- 用檔案編輯工具撰寫 Feature 與 `REPORT.md`。每輪實測用 `verification --record --brief` 取得計數與輪次位置；完整紀錄、報告與必要證據存 `.bdd/<單號>-<主題>/`。Git 只收模組情境、`MODULE.md` 與共用設定，已有追蹤輸出依授權遷移。[報告](references/reporting.md) · [驗證紀錄](references/verification-record.md) · [版控](references/version-control.md)
-- 沿用結果或 cherry-pick／merge／跨 repo 同步後接續驗收，以 `node bdd.mjs verification --check --brief-rerun --dir "<輸出資料夾>"` 核對 repo、commit、工作區並依判定複測。[驗證紀錄比對](references/verification-check.md) · [查詢或標記歷史封存](references/archive-index.md)
-- 本批或指定整單全過且證據齊備，自動派獨立子代理做[結果報告審核](references/result-report-review.md)。只整理既有報告時引用原輪，註明本次未新增實測。
-- 已授權回寫時，依[階段與最終交付](references/closeout.md)做一致性審核。兩項審核均 PASS，由專責子代理逐條回寫並回讀，附本批來源、版本、結果與證據。每次寫入或更正後由獨立於寫入者的子代理唯讀執行 [Issue 回覆內容審核](../bdd-issue-reply-audit/SKILL.md)，PASS 後才依條件處理服務與分支。
+- 用檔案編輯工具撰寫 Feature 與 `REPORT.md`。每輪實測用 `verification --record --brief` 取得計數與輪次位置。完整紀錄、報告與證據存 `.bdd/<單號>-<主題>/`。Git 只收模組情境、`MODULE.md` 與共用設定，已追蹤輸出依授權遷移。[報告](references/reporting.md) · [驗證紀錄](references/verification-record.md) · [版控](references/version-control.md)
+- 沿用或同步結果時，用 `node bdd.mjs verification --check --brief-rerun --dir "<輸出資料夾>"` 核對 repo、commit、工作區並依判定複測。[比對](references/verification-check.md) · [查詢或標記歷史封存](references/archive-index.md)
+- 本批或指定整單全過且證據齊備，自動派獨立子代理[審核結果報告](references/result-report-review.md)。只整理既有報告時引用原輪，註明本次未新增實測。
+- 已授權回寫時依[階段與最終交付](references/closeout.md)做一致性審核。兩項審核均 PASS 後由專責子代理逐條回寫並回讀，附本批來源、版本、結果與證據。每次寫入或更正後由獨立於寫入者的子代理唯讀[審核線上回覆](../bdd-issue-reply-audit/SKILL.md)，PASS 後依條件處理服務與分支。
