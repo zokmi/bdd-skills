@@ -381,7 +381,7 @@ function feedbackModules(modules, paths, entries) {
     (directories.size && directories.has(path.posix.join('.bdd/modules', mod.name)))));
 }
 
-function feedbackPlan(repo, opts, candidates, result, currentSources) {
+function feedbackPlan(repo, opts, candidates, result, currentSources, { includeSelection = true } = {}) {
   const reason = '只選取本批新增、修改的情境，以及已核對的來源與相依回歸映射';
   if (result.lint.length) return { ...result, level: 'TARGETED', reason, selected: [], bddStatus: 'BLOCKED',
     blockers: ['修正 lint 所列的模組與情境問題後重新選測'], batchMappings: [] };
@@ -409,7 +409,7 @@ function feedbackPlan(repo, opts, candidates, result, currentSources) {
             requested = true;
             scenarioById.set(id, scenarioById.has(id) ? null : f);
           }
-          if (requested && !changedFeature) rows.push(scenario);
+          if (includeSelection && requested && !changedFeature) rows.push(scenario);
         }
       }
       if (changedFeature || rows.length) features.set(f.feature, { module: mod.name, feature: f, rows });
@@ -451,13 +451,14 @@ function feedbackPlan(repo, opts, candidates, result, currentSources) {
   if (!result.staticPassed) blockers.push('完成並通過本批靜態檢查後加上 --static-passed');
   if (!result.paths.length) blockers.push('本批沒有異動，請核對 --base 是否為本次回饋修改前的版本');
   else if (!selectedIds.size && !checks.length && !unmapped.length) blockers.push('本批尚無可執行項目，請提供適用的 --impact-scenario 或 --engineering-checks');
+  const coverage = { bddStatus: blockers.length ? 'BLOCKED' : 'PENDING', blockers, batchMappings: mappings };
+  if (!includeSelection) return coverage;
   const selected = [];
   for (const { module, feature, rows } of features.values()) {
     const scenarios = rows.filter(s => s.ids.some(id => selectedIds.has(id)));
     if (scenarios.length) selected.push({ module, feature: feature.feature, sha256: feature.sha256, scenarios, reason });
   }
-  return { ...result, level: 'TARGETED', reason, selected, bddStatus: blockers.length ? 'BLOCKED' : 'PENDING',
-    blockers, batchMappings: mappings };
+  return { ...result, level: 'TARGETED', reason, selected, ...coverage };
 }
 
 function planContext(v, checkout) {
@@ -487,7 +488,7 @@ export function buildQualityPlan(v) {
 }
 
 function selectPlan(v, { repo, head, pinnedBase, issueScope, risk, staticPassed, previous }, revision) {
-  const snapshot = previous ? previousWorktreeChanges(repo, head, previous, v.issue) : null;
+  const snapshot = previous ? previousWorktreeChanges(repo, head, previous, v.issue, revision) : null;
   const base = snapshot?.base ?? pinnedBase ?? (v.base === 'HEAD' ? head : commit(repo, v.base));
   const allPaths = snapshot?.paths ?? (issueScope === 'batch' ? batchChangedPaths(repo, base, head, revision) : changedPaths(repo, base, head));
   let batchPaths;
@@ -595,7 +596,7 @@ function selectPlan(v, { repo, head, pinnedBase, issueScope, risk, staticPassed,
   }
   if (checks) {
     // FULL adds regression scenarios and still needs coverage of the actual engineering batch.
-    const batch = feedbackPlan(repo, v, candidates, result, currentSources);
+    const batch = feedbackPlan(repo, v, candidates, result, currentSources, { includeSelection: false });
     return { ...result, level, reason, selected, bddStatus: batch.bddStatus,
       blockers: batch.blockers, batchMappings: batch.batchMappings };
   }

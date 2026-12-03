@@ -337,7 +337,7 @@ test('mixed and truncated histories classify original SHAs, tag objects and miss
     [selected[0], selected[1], selected[2]]);
 });
 
-test('records touched paths and ordered subjects in one Git query across explicit commits', t => {
+test('records touched paths and ordered subjects in one Git query across explicit commits', async t => {
   const { repo, output, git, base, args } = fixture(t);
   git('config', 'core.logAllRefUpdates', 'true');
   const name = process.platform === 'win32' ? '[暫存] file' : '[暫存]\nfile';
@@ -358,8 +358,8 @@ test('records touched paths and ordered subjects in one Git query across explici
   const empty = git('commit-tree', tree, '-p', unnamed, '-m', '');
 
   git('tag', '-a', '--no-sign', '測試/baseline', add, '-m', 'feature baseline');
-  const references = ['HEAD^1', empty, 'HEAD', '測試/baseline', unnamed, remove, 'HEAD@{0}'];
-  const selected = [remove, empty, merge, add, unnamed, remove, merge];
+  const references = ['HEAD^1', empty, 'HEAD', '測試/baseline', unnamed, remove, 'HEAD@{0}', 'HEAD@{0}'];
+  const selected = [remove, empty, merge, add, unnamed, remove, merge, merge];
   const trace = path.join(output, 'git-trace.ndjson');
   const res = spawnSync(process.execPath, args('--record', '--commits', references.join(',')), {
     cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: trace },
@@ -367,7 +367,7 @@ test('records touched paths and ordered subjects in one Git query across explici
   assert.equal(res.status, 0, res.stderr + res.stdout);
   const round = JSON.parse(res.stdout);
   assert.deepEqual(round.commits.map(c => c.sha), selected);
-  assert.deepEqual(round.commits.map(c => c.subject), ['remove', '', 'merge side', '加入暫存檔', '', 'remove', 'merge side']);
+  assert.deepEqual(round.commits.map(c => c.subject), ['remove', '', 'merge side', '加入暫存檔', '', 'remove', 'merge side', 'merge side']);
   assert.equal(round.commits[1].patchId, '');
   assert.deepEqual(round.files, { [name]: null, [multiline]: null, [base]: null, 'only-on-side': sideBlob });
 
@@ -378,14 +378,13 @@ test('records touched paths and ordered subjects in one Git query across explici
   assert.equal(queries.filter(argv => argv.includes('log')).length, 0);
   assert.equal(queries.filter(argv => argv.includes('cat-file') && argv.some(a => a.startsWith('--batch-check'))).length, 1);
   assert.ok(queries.filter(argv => argv.includes('rev-parse') && argv.includes('--verify')).length <= 2);
+  assert.equal(queries.filter(argv => argv.includes('HEAD@{0}^{commit}')).length, 1);
 
   const record = path.join(output, 'verification.json');
   const published = fs.readFileSync(record);
+  const verify = localVerification(t, repo, output);
   for (const invalid of ['no-such-commit', sideBlob, '--not-a-revision']) {
-    const rejected = spawnSync(process.execPath, args('--record', '--commits', 'HEAD,' + invalid + ',' + add), {
-      cwd: repo, encoding: 'utf8',
-    });
-    assert.notEqual(rejected.status, 0);
+    await assert.rejects(verify(0, '--record', '--commits', 'HEAD,' + invalid + ',' + add), /git .*rev-parse/);
     assert.deepEqual(fs.readFileSync(record), published);
   }
 });

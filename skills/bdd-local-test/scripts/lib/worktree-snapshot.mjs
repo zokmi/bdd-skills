@@ -155,7 +155,7 @@ export function pinWorktreeSnapshot(repo, snapshot) {
     '\nupdate ' + headRefOf(snapshot) + ' ' + snapshot.head + '\n');
 }
 
-export function previousWorktreeChanges(repo, head, file, issue) {
+export function previousWorktreeChanges(repo, head, file, issue, revision) {
   const doc = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
   const round = Array.isArray(doc?.rounds) && doc.rounds.at(-1);
   const snapshot = round?.worktreeSnapshot;
@@ -173,7 +173,10 @@ export function previousWorktreeChanges(repo, head, file, issue) {
       git(repo, pinnedRefs, [0, 1, 128])?.trimEnd().replace(/\r\n/g, '\n') !== snapshot.tree + '\n' + snapshot.head) {
     throw new Error('所在 Git 儲存庫找不到上一輪登記的工作樹快照');
   }
-  const tree = worktreeTree(fs.realpathSync.native(repo), head, snapshot.outputDir);
+  // An approved clean checkout already supplies the first status sample. The
+  // snapshot still checks flags in the index and samples status again at the end.
+  const checkout = revision?.dirtySha256 === null && revision.head === head ? { status: { head, entries: [] } } : undefined;
+  const tree = worktreeTree(fs.realpathSync.native(repo), head, snapshot.outputDir, checkout);
   const paths = tree === snapshot.tree ? [] :
     splitPaths(git(repo, ['diff', '--no-renames', '--name-only', '-z', snapshot.tree, tree, '--']));
   return { base: snapshot.tree, baseHead: snapshot.head, paths: paths.sort((a, b) => a.localeCompare(b)) };

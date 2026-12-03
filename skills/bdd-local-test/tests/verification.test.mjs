@@ -13,7 +13,7 @@ import { declaredScenarioIds, parseFeature, readDeclaredScenarioIds } from '../s
 import { qualityPlan } from '../scripts/lib/quality-plan.mjs';
 import { commitInfo, mapCommits, probeCheckoutMetadata } from '../scripts/lib/verification-git.mjs';
 import { briefCheck, readVerificationRound, verificationCommand } from '../scripts/lib/verification.mjs';
-import { captureWorktreeSnapshot } from '../scripts/lib/worktree-snapshot.mjs';
+import { captureWorktreeSnapshot, previousWorktreeChanges } from '../scripts/lib/worktree-snapshot.mjs';
 import { cli, fixture } from './verification-fixture.mjs';
 
 const runAsync = promisify(execFile);
@@ -323,6 +323,25 @@ test('a tracked report removed from the index after the first status cannot ente
   const retry = captureWorktreeSnapshot(repo, status.head, file);
   assert.equal(resolved.mock.calls.filter(({ arguments: [name] }) => name === repo).length, 1);
   assert.equal(git('ls-tree', '-r', '--name-only', retry.tree, '--', report), '');
+});
+
+test('approved clean previous snapshots sample status once and still reject a stale approval', t => {
+  const { repo, base, output, run } = fixture(t);
+  const round = run(0, '--record', '--base', base, '--issue', '42');
+  const record = path.join(output, 'verification.json');
+  const revision = { head: round.head, dirtySha256: null };
+  const calls = t.mock.method(childProcess, 'execFileSync');
+  syncBuiltinESMExports();
+  try {
+    const changes = () => previousWorktreeChanges(repo, round.head, record, '42', revision);
+    assert.deepEqual(changes().paths, []);
+    assert.equal(calls.mock.calls.filter(c => c.arguments[1].includes('status')).length, 1);
+    fs.appendFileSync(path.join(repo, 'readme'), 'changed after approval\n');
+    assert.throws(changes, /工作樹在快照擷取期間變更/);
+  } finally {
+    calls.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 
 test('SHA-256 worktree snapshots remove and add entries without changing the real index', t => {

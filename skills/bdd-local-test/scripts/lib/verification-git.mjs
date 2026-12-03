@@ -349,11 +349,10 @@ export async function mapCommits(root, head, last, depth, reachable = reachableC
         const paths = Object.keys(last.files);
         // Git reads pathspecs after a standalone "--" on stdin. POSIX names
         // containing a line break cannot be represented there; pass those as argv.
-        const regular = paths.filter(p => !/[\r\n]/.test(p));
-        const multiline = paths.filter(p => /[\r\n]/.test(p));
+        const regular = [], multiline = [];
+        for (const file of paths) (/[\r\n]/.test(file) ? multiline : regular).push(file);
         const history = git(root, ['log', '--stdin', '--no-merges', '--format=%H%x00%s', '-z', '-n',
           String(depth), head, '--', ...multiline], [0], ['--', ...regular].join('\n') + '\n');
-        const fields = history.split('\0');
         const pending = new Set(), wantedSubjects = new Set();
         for (const candidate of last.commits) {
           if (reachable.has(candidate.sha)) continue;
@@ -361,13 +360,17 @@ export async function mapCommits(root, head, last, depth, reachable = reachableC
           if (typeof candidate.subject === 'string') wantedSubjects.add(candidate.subject.toLowerCase());
         }
         const shas = [], subjects = new Map();
-        for (let i = 0; i + 1 < fields.length; i += 2) {
-          if (pending.size) shas.push(fields[i]);
-          else if (!wantedSubjects.size) break;
+        for (let start = 0; start < history.length && (pending.size || wantedSubjects.size);) {
+          const shaEnd = history.indexOf('\0', start);
+          const subjectEnd = history.indexOf('\0', shaEnd + 1);
+          if (shaEnd < 0 || subjectEnd < 0) throw new Error('git log returned an incomplete commit');
+          const sha = history.slice(start, shaEnd);
+          if (pending.size) shas.push(sha);
           if (wantedSubjects.size) {
-            const subject = fields[i + 1].trim().toLowerCase();
-            if (wantedSubjects.delete(subject)) subjects.set(subject, fields[i]);
+            const subject = history.slice(shaEnd + 1, subjectEnd).trim().toLowerCase();
+            if (wantedSubjects.delete(subject)) subjects.set(subject, sha);
           }
+          start = subjectEnd + 1;
         }
         index = { patches: await matchingPatches(root, shas, pending), subjects };
       }
@@ -421,7 +424,10 @@ function resolveCommitRefs(root, references) {
   }
   // cat-file can exit successfully for a missing object. Re-run verify for
   // unresolved refs in input order so failures keep their original diagnostic.
-  return references.map(ref => resolved.get(ref) ?? commit(root, ref));
+  return references.map(ref => {
+    if (!resolved.has(ref)) resolved.set(ref, commit(root, ref));
+    return resolved.get(ref);
+  });
 }
 
 export function testedChanges(root, references, base, head, { resolved = false, subjects, emptyCommits, expectedShas } = {}) {
