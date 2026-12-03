@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { copyEmptyGitDir } from './empty-git-fixture.mjs';
 import childProcess, { execFile, execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
@@ -61,7 +60,7 @@ function fixture(t, env = process.env) {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd cli 測試-'));
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', ['-C', repo, ...args]);
-  copyEmptyGitDir(repo);
+  git('init', '-q', '--template=');
   const run = (...args) => {
     const result = spawnSync(process.execPath, [cli, 'gitignore', '--repo', repo, ...args], { encoding: 'utf8', env });
     assert.ok(result.stdout, result.stderr);
@@ -141,7 +140,7 @@ test('gitignore checks without writing, preserves bytes, and is idempotent', t =
   assert.match(error.error, /--check/);
   assert.equal(fs.existsSync(ignore), false);
   const [initialStatus, initial] = run('--check', '--compact');
-  assert.equal(initialStatus, 1);
+  assert.equal(initialStatus, 1, JSON.stringify(initial));
   assert.ok(initial.failureGroups.some(group => group.rulePrefix === null && group.paths.length > 1));
   assert.equal(fs.existsSync(ignore), false);
   const original = Buffer.from('\uFEFF# 原規則\r\n.bdd/');
