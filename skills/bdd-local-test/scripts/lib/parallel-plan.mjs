@@ -8,6 +8,7 @@ import { captureApprovedRevision } from './approved-revision.mjs';
 import { validateBatchScope } from './approved-batch.mjs';
 import { repoRoot } from './git-changes.mjs';
 import { checkScenarioIds, declaredScenarioIds, readFeature } from './module-index.mjs';
+import { sha256File } from './mask-ledger.mjs';
 import { pathKey } from './summary-evidence.mjs';
 import { git } from './verification-git.mjs';
 import { resolveNewOutput, writeNewFile } from './write-new-file.mjs';
@@ -190,8 +191,12 @@ function liveRevisionIssues(groups, assignments = [], checkFeatures = true) {
   for (const group of groups) {
     const repo = approvedRepoKey(group.repo);
     try {
-      if (!snapshots.has(repo)) snapshots.set(repo, captureApprovedRevision(group.repo));
+      if (!snapshots.has(repo)) {
+        try { snapshots.set(repo, captureApprovedRevision(group.repo)); }
+        catch (error) { snapshots.set(repo, { error }); }
+      }
       const current = snapshots.get(repo);
+      if (current.error) throw current.error;
       if (current.head !== group.revision.head || current.dirtySha256 !== group.revision.dirtySha256) {
         issues.push('Candidate revision changed for group ' + group.groupId + ' (' + group.repo + '). Review the updated plan before dispatch.');
         continue;
@@ -268,7 +273,7 @@ function generateAssignments(plan, files, complete) {
 
 function checkPlanBeforePublication(plan) {
   for (const source of [plan.reference, ...(plan.selections ?? [])]) {
-    if (createHash('sha256').update(fs.readFileSync(source.path)).digest('hex') !== source.sha256) {
+    if (sha256File(source.path).toLowerCase() !== source.sha256) {
       throw new Error('Approved plan or batch selection changed before publication: ' + source.path);
     }
   }

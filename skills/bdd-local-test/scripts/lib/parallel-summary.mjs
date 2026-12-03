@@ -17,7 +17,7 @@ import { artifact, checkModifiedPaths, checkSeparateDirectories, groupEvidenceCh
 const statusFields = { passed: 'passed', failed: 'failed', blocked: 'blocked', 'not-run': 'notRun' };
 const counts = () => ({ passed: 0, failed: 0, blocked: 0, 'not-run': 0 });
 const key = (...parts) => JSON.stringify(parts.map(s => s.toLowerCase()));
-const roundKey = (feature, id, role) => JSON.stringify([pathKey(feature), id.toLowerCase(), role]);
+const featureRole = (feature, role) => JSON.stringify([pathKey(feature), role]);
 const label = s => s.feature + '|' + s.id;
 
 function checkoutIdentity(target) {
@@ -166,7 +166,7 @@ function historicalFeatureReader(submissions) {
     const seen = new Set();
     for (const s of prepared.result.scenarios) {
       const id = scenarioKey(s);
-      if (seen.has(id) || !prepared.recorded.has(roundKey(s.feature, s.id, s.kind))) break;
+      if (seen.has(id) || !prepared.recorded.has(s)) break;
       seen.add(id);
       if (approved.rows.has(id)) paths.add(s.feature);
     }
@@ -174,13 +174,14 @@ function historicalFeatureReader(submissions) {
   return (repo, head, feature) => {
     const { paths, ids } = revision(repo, head);
     if (paths.size > 1) {
-      // Use each group's recorded path at this commit. Unavailable blobs fall
-      // back to the individual lookup so failures only affect their own group.
+      // An absent path in this commit cannot be recovered by a second Git query.
+      // Retry individually when Git could not read the tree or an existing blob.
       try {
         const { blobs, sizes } = treeEntriesAt(repo, head, [...paths], { includeSizes: true });
         const entries = new Map();
         for (const file of paths) {
-          if (sizes[file] !== null) entries.set(blobs[file], { oid: blobs[file], size: sizes[file], file });
+          if (blobs[file] === null && !file.endsWith('/') && path.posix.normalize(file) === file) ids.set(file, null);
+          else if (sizes[file] !== null) entries.set(blobs[file], { oid: blobs[file], size: sizes[file], file });
         }
         const byBlob = new Map();
         for (const { oid, bytes } of readGitBlobs(repo, entries.values())) {
@@ -194,15 +195,39 @@ function historicalFeatureReader(submissions) {
       const source = git(repo, ['cat-file', 'blob', head + ':' + feature]);
       ids.set(feature, declaredScenarioIds(parseFeature(source, feature)));
     }
-    return ids.get(feature);
+    const available = ids.get(feature);
+    if (available === null) throw new Error('Feature is absent from recorded commit ' + head + ': ' + feature);
+    return available;
   };
 }
 
-function recordedScenarioKeys(round) {
+function recordedScenarios(round, submitted) {
   const recorded = new Set();
+  if (!submitted.length) return recorded;
+  const wanted = new Map();
+  for (const s of submitted) {
+    const key = featureRole(s.feature, s.kind);
+    let ids = wanted.get(key);
+    if (!ids) wanted.set(key, ids = new Map());
+    const id = s.id.toLowerCase();
+    // Duplicate submissions are diagnosed in result order by checkResults.
+    if (!ids.has(id)) ids.set(id, s);
+  }
   for (const s of round.scenarios) {
     if (typeof s?.path !== 'string' || typeof s.role !== 'string' || !Array.isArray(s.ids) || s.blob === null) continue;
-    for (const id of s.ids) if (typeof id === 'string') recorded.add(roundKey(s.path, id, s.role));
+    const key = featureRole(s.path, s.role);
+    const ids = wanted.get(key);
+    if (!ids) continue;
+    for (const value of s.ids) {
+      if (typeof value !== 'string') continue;
+      const id = value.toLowerCase();
+      const row = ids.get(id);
+      if (!row) continue;
+      recorded.add(row);
+      ids.delete(id);
+      if (!ids.size) { wanted.delete(key); break; }
+    }
+    if (!wanted.size) break;
   }
   return recorded;
 }
@@ -216,7 +241,7 @@ function checkResults(a, { root, result: r, repo, round, recorded }, historicalF
     const key = scenarioKey(s);
     if (results.has(key)) throw new Error('Duplicate result scenario: ' + label(s));
     results.set(key, s);
-    if (!recorded.has(roundKey(s.feature, s.id, s.kind))) throw new Error('Scenario absent from verification round: ' + label(s));
+    if (!recorded.has(s)) throw new Error('Scenario absent from verification round: ' + label(s));
     if (historicalFeatures) {
       checkScenarioIds(historicalFeatures(repo, round.head, s.feature), [s.id], s.feature);
     }
@@ -264,7 +289,7 @@ function prepareGroupResults(root, a, group, issues, versions, { repo, repoId },
     artifact(root, result.artifacts.report);
     if (result.artifacts.masking) artifact(root, result.artifacts.masking);
     checkModifiedPaths(result.modifiedPaths, a.permissions.editablePaths);
-    prepared.recorded = recordedScenarioKeys(round);
+    prepared.recorded = recordedScenarios(round, result.scenarios);
   } catch (err) {
     prepared.error = err;
   }

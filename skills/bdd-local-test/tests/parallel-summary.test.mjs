@@ -1,5 +1,6 @@
 import { contractExample } from './contract-example.mjs';
 import { copyEmptyGitDir } from './empty-git-fixture.mjs';
+import { runParallelCommand } from './parallel-command-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -76,11 +77,14 @@ test('parallel summary checks masking hashes and verification rounds, deduplicat
   fs.writeFileSync(path.join(group, 'REPORT.md'), 'report');
   const ledger = path.join(group, 'masking.json');
   json(ledger, { files: { [image]: { method: 'css', sha256: createHash('sha256').update('fixture').digest('hex').toUpperCase() } } });
-  function run(name, code, extra = [], { trace, briefFields } = {}) {
+  function run(name, code, extra = [], { trace, briefFields, cliDispatch = false } = {}) {
     const output = path.join(temp, name);
-    const result = spawnSync(process.execPath, [cli, 'parallel-summary', '--output-dir', output, '--assignment', assignment, ...extra], {
-      encoding: 'utf8', env: trace ? { ...process.env, GIT_TRACE2_EVENT: trace } : process.env,
-    });
+    const args = ['--output-dir', output, '--assignment', assignment, ...extra];
+    const result = trace || cliDispatch
+      ? spawnSync(process.execPath, [cli, 'parallel-summary', ...args], {
+        encoding: 'utf8', env: trace ? { ...process.env, GIT_TRACE2_EVENT: trace } : process.env,
+      })
+      : runParallelCommand(t, parallelSummary, args);
     assert.equal(result.status, code, result.stderr || result.stdout);
     if (code < 2) {
       const summaryPath = path.join(output, 'summary.json');
@@ -95,14 +99,29 @@ test('parallel summary checks masking hashes and verification rounds, deduplicat
     assert.equal(result.stdout, '');
     assert.ok(result.stderr);
   }
-  const valid = run('valid', 0);
+  const valid = run('valid', 0, [], { cliDispatch: true });
   assert.equal(valid.eligibleForReview, true);
-  assert.deepEqual(run('valid-brief', 0, ['--brief']), valid);
+  assert.deepEqual(run('valid-brief', 0, ['--brief'], { cliDispatch: true }), valid);
   for (const file of ['summary.json', 'SUMMARY.md']) {
     assert.deepEqual(fs.readFileSync(path.join(temp, 'valid-brief', file)), fs.readFileSync(path.join(temp, 'valid', file)));
   }
   const resultPath = path.join(coord, 'result.json');
   const roundFile = path.join(group, 'verification.json');
+  const unused = Array.from({ length: 256 }, (_, i) => 'UNREQUESTED-' + i);
+  const [recorded] = round.scenarios;
+  json(roundFile, { rounds: [{ ...round, scenarios: [
+    { ...recorded, role: 'regression', ids: unused },
+    { ...recorded, ids: [scenario.id, ...unused] },
+  ] }] });
+  const lower = String.prototype.toLowerCase;
+  let unusedIds = 0;
+  const inspected = t.mock.method(String.prototype, 'toLowerCase', function () {
+    if (String(this).startsWith('UNREQUESTED-')) unusedIds++;
+    return lower.call(this);
+  });
+  assert.equal(summarize([assignment], path.join(temp, 'filtered-round')).counts.passed, 1);
+  inspected.mock.restore();
+  assert.equal(unusedIds, 0, 'skip IDs from unrelated roles and stop when all submitted rows match');
   json(resultPath, { ...r, scenarios: [{ ...r.scenarios[0], status: 'failed' }] });
   json(roundFile, { rounds: [{ ...round, result: { ...round.result, passed: 0, failed: 1 } }] });
   const failedGroup = { groupId: a.groupId, result: resultPath,
@@ -635,7 +654,24 @@ test('summary batches historical Features across groups and isolates a missing p
   const calls = fs.readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
     .filter(event => event.event === 'start' && event.argv.includes('cat-file'));
   assert.equal(calls.filter(event => event.argv.includes('--batch')).length, 1);
-  assert.ok(calls.length <= 2, 'valid paths should share a single Git content query');
+  assert.equal(calls.length, 1, 'a path absent from ls-tree requires no individual content query');
+
+  // An older result can spell a valid revision:path with ./ even though it
+  // differs from the approved assignment. Git still resolves the original name.
+  const firstDir = path.dirname(files[0]);
+  const resultFile = path.join(firstDir, 'result.json');
+  const verificationFile = path.join(firstDir, 'verification.json');
+  const savedResult = JSON.parse(fs.readFileSync(resultFile)), savedRound = JSON.parse(fs.readFileSync(verificationFile));
+  const legacyName = './' + features[0];
+  const legacyResult = structuredClone(savedResult), legacyRound = structuredClone(savedRound);
+  legacyResult.scenarios[0].feature = legacyRound.rounds[0].scenarios[0].path = legacyName;
+  write(resultFile, legacyResult);
+  write(verificationFile, legacyRound);
+  const legacy = summarize(files, path.join(root, 'legacy-spelling'));
+  assert.ok(legacy.issues.includes('Unexpected result scenario: ' + legacyName + '|' + ids[0]));
+  assert.ok(!legacy.issues.some(issue => issue.startsWith('team-0:')), legacy.issues.join('\n'));
+  write(resultFile, savedResult);
+  write(verificationFile, savedRound);
 
   fs.unlinkSync(path.join(root, 'team-1', 'result.json'));
   const staleFile = path.join(root, 'team-2', 'verification.json');

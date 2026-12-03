@@ -469,18 +469,51 @@ test('normal CLI emits approved assignments and report rows and prevents partial
 test('report file publication rechecks the plan bytes after rendering', t => {
   const { dir, file } = fixture(t);
   const output = path.join(dir, 'review.md');
-  const read = fs.readFileSync;
-  let reads = 0, message;
+  fs.appendFileSync(file, ' '.repeat(2 * 1024 * 1024));
+  const read = fs.readFileSync, open = fs.openSync, chunk = fs.readSync;
+  let completeReads = 0, hashingFd, message;
+  const lengths = [];
   t.mock.method(fs, 'readFileSync', function (name, ...args) {
-    if (name === file && ++reads === 2) fs.appendFileSync(file, '\n');
-    return read.call(this, name, ...args);
+    const content = read.call(this, name, ...args);
+    if (name === file) completeReads++;
+    return content;
+  });
+  t.mock.method(fs, 'openSync', function (name, flags, ...args) {
+    if (name === file && flags === 'r' && completeReads) {
+      fs.appendFileSync(file, '\n');
+      hashingFd = open.call(this, name, flags, ...args);
+      return hashingFd;
+    }
+    return open.call(this, name, flags, ...args);
+  });
+  t.mock.method(fs, 'readSync', function (fd, buffer, offset, length, position) {
+    if (fd === hashingFd) lengths.push(length);
+    return chunk.call(this, fd, buffer, offset, length, position);
   });
   const receipt = t.mock.method(console, 'log', () => {});
   t.mock.method(console, 'error', error => { message = error; });
   assert.equal(parallelPlan(['--plan', file, '--report', '--output', output]), 2);
   assert.match(message, /changed before publication/);
+  assert.equal(completeReads, 1, 'only the initial JSON parse reads the entire plan');
+  assert.ok(lengths.length >= 3 && lengths.every(n => n <= 1024 * 1024));
   assert.equal(receipt.mock.callCount(), 0);
   assert.equal(fs.existsSync(output), false);
+});
+
+test('shared unavailable checkout is probed once and rejected for each affected group', t => {
+  const f = fixture(t);
+  const outside = path.join(f.dir, 'outside');
+  fs.mkdirSync(outside);
+  for (const group of f.plan.groups) group.repo = outside;
+  writeJson(f.file, f.plan);
+  const trace = path.join(f.dir, 'outside-trace.jsonl');
+  const run = spawnSync(process.execPath, [cli, 'parallel-plan', '--plan', f.file, '--report'], {
+    encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: trace, GIT_CEILING_DIRECTORIES: f.dir },
+  });
+  assert.equal(run.status, 2, run.stderr);
+  for (const { groupId } of f.plan.groups) assert.ok(run.stderr.includes('Cannot confirm candidate revision for ' + groupId));
+  const calls = fs.readFileSync(trace, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line));
+  assert.equal(calls.filter(row => row.event === 'start' && row.argv.includes('--show-prefix')).length, 1);
 });
 
 test('report paths through a directory link must be ignored in every reviewed checkout', t => {

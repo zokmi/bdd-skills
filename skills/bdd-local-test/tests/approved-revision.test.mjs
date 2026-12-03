@@ -167,8 +167,8 @@ test('captures a large dirty file in bounded sequential reads, including the las
   assert.notEqual(capture().dirtySha256, first);
 });
 
-test('dirty snapshots read each small file once and detect a premature EOF', t => {
-  const { write, capture } = fixture(t);
+test('dirty snapshots read each small file once and detect truncation during capture', t => {
+  const { repo, write, capture } = fixture(t);
   write('first', 'one');
   write('second', 'two');
   write('empty', '');
@@ -179,9 +179,45 @@ test('dirty snapshots read each small file once and detect a premature EOF', t =
     return read.apply(this, args);
   });
   assert.match(capture().dirtySha256, /^[0-9a-f]{64}$/);
-  assert.equal(calls, 2);
-  reads.mock.mockImplementation(() => 0);
+  assert.equal(calls, 3, 'one read per nonempty file and a probe for the reported empty file');
+  let truncated = false;
+  reads.mock.mockImplementation(function (...args) {
+    const count = read.apply(this, args);
+    if (!truncated && count && args[1].subarray(0, count).toString() === 'one') {
+      truncated = true;
+      fs.truncateSync(path.join(repo, 'first'), 0);
+    }
+    return count;
+  });
   assert.throws(capture, /changed while capturing/);
+  assert.equal(truncated, true);
+});
+
+test('dirty snapshots hash actual contents when the filesystem reports a nominal size', t => {
+  const { repo, write, capture } = fixture(t);
+  const file = path.join(repo, 'virtual');
+  const data = Buffer.alloc(64 * 1024 + 17, 0x51);
+  write('virtual', data);
+  const original = capture();
+  const actual = fs.lstatSync(file, { bigint: true });
+  let reported = 0n;
+  for (const method of ['lstatSync', 'fstatSync']) {
+    const inspect = fs[method];
+    t.mock.method(fs, method, function (...args) {
+      const stat = inspect.apply(this, args);
+      if (stat.dev === actual.dev && stat.ino === actual.ino) stat.size = reported;
+      return stat;
+    });
+  }
+  assert.deepEqual(capture(), original);
+  reported = 1n;
+  assert.deepEqual(capture(), original);
+  reported = BigInt(data.length + 4096);
+  assert.deepEqual(capture(), original);
+  reported = 0n;
+  data[data.length - 1]++;
+  write('virtual', data);
+  assert.notEqual(capture().dirtySha256, original.dirtySha256);
 });
 
 test('binds the checked-out submodule revision and its actual dirty content', t => {

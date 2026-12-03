@@ -35,14 +35,17 @@ function fileDigest(file, stat, buffers) {
   const fd = fs.openSync(file, flags);
   try {
     if (!sameFile(stat, fs.fstatSync(fd, { bigint: true }))) throw changedWhileReading();
-    // The final metadata check detects growth or replacement. Read exactly the
-    // sampled bytes so a checkout with many small files needs no extra EOF reads.
-    let remaining = Number(stat.size);
-    while (remaining > 0) {
-      const length = fs.readSync(fd, buffer, 0, Math.min(remaining, buffer.length), null);
-      if (length === 0) throw changedWhileReading();
+    // A short final read matching the sampled size avoids a second syscall
+    // for ordinary small files. Virtual files may report a nominal size;
+    // the checkout's final metadata check detects real truncation or replacement.
+    const expected = Number(stat.size);
+    let total = 0;
+    while (true) {
+      const length = fs.readSync(fd, buffer, 0, buffer.length, null);
+      if (!length) break;
       hash.update(buffer.subarray(0, length));
-      remaining -= length;
+      total += length;
+      if (length < buffer.length && total === expected) break;
     }
   } finally {
     fs.closeSync(fd);
