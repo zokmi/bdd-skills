@@ -316,6 +316,34 @@ function checkPlanBeforePublication(plan) {
   }
 }
 
+function checkAssignmentOutput(groups, root, paths) {
+  const repos = new Set(groups.map(group => approvedRepoKey(group.repo)));
+  for (const repo of repos) {
+    const relative = path.relative(repo, root);
+    if (path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep)) continue;
+    const finalPaths = paths.map(file => path.join(relative, 'groups', file));
+    let ignored;
+    try { ignored = checkIgnoredPaths(repo, finalPaths); }
+    catch (error) {
+      // Git cannot check paths inside a tracked gitlink from its superproject.
+      // Confirm the boundary before delegating the same files to the submodule.
+      let nested = repo, submodule;
+      for (const part of relative.split(path.sep)) {
+        if (!part) break;
+        nested = path.join(nested, part);
+        if (!fs.existsSync(path.join(nested, '.git'))) continue;
+        const parent = git(nested, ['rev-parse', '--show-superproject-working-tree']).replace(/\r?\n$/, '');
+        if (parent && approvedRepoKey(parent) === repo) submodule = nested;
+        break;
+      }
+      if (!submodule) throw error;
+      repos.add(submodule);
+      continue;
+    }
+    if (ignored.includes(false)) throw new Error('--output-dir would publish assignments visible in the reviewed checkout: ' + repo);
+  }
+}
+
 function publishAssignments(plan, manifest, outputDir, relativeAssignments) {
   const templates = parseContractJson(fs.readFileSync(manifest), manifest);
   if (!Array.isArray(templates) || !templates.length || templates.some(file => typeof file !== 'string' || !file.trim())) {
@@ -343,14 +371,7 @@ function publishAssignments(plan, manifest, outputDir, relativeAssignments) {
       }
       return path.join(path.basename(resolved), 'coordination', 'attempt-' + attempt, 'assignment.json');
     });
-    for (const repo of new Set(plan.groups.map(group => approvedRepoKey(group.repo)))) {
-      const relative = path.relative(repo, root);
-      if (path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep)) continue;
-      const finalPaths = paths.map(file => path.join(relative, 'groups', file));
-      if (checkIgnoredPaths(repo, finalPaths).includes(false)) {
-        throw new Error('--output-dir would publish assignments visible in the reviewed checkout: ' + repo);
-      }
-    }
+    checkAssignmentOutput(plan.groups, root, paths);
     staged = fs.mkdtempSync(path.join(destination, '.bdd-staging-'));
     for (const [index, file] of paths.entries()) {
       // Exclusive mkdir also detects group directory aliases on the actual filesystem.

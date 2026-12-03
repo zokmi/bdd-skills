@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { stopSlotServices } from '../scripts/lib/stop-slot-services.mjs';
+import { listProcessIdentities, listProcesses } from '../scripts/lib/windows-host.mjs';
 import { worktreeFixture } from './worktree-fixture.mjs';
 
 function fixture(t) {
@@ -159,4 +160,59 @@ test('stops an owned child without killing the shared launcher or its other-work
   assert.deepEqual(report.stopped.map(p => p.killedRootPid), [101]);
   assert.deepEqual(calls, [[102, '100102'], [101, '100101']]);
   assert.deepEqual(report.remaining, []);
+});
+
+test('a quoted empty browser profile does not consume the following positional path', async t => {
+  const { stop, checkout, processes } = fixture(t);
+  const proc = processes.find(p => p.pid === 102);
+  proc.commandLine = 'chrome --user-data-dir "" "' + path.join(checkout.root, 'login profile') + '"';
+  assert.deepEqual((await stop({ dryRun: true })).browsers, []);
+});
+
+test('a browser profile must be an existing directory', async t => {
+  const { stop, checkout, processes } = fixture(t);
+  processes.find(p => p.pid === 102).commandLine = 'chrome --user-data-dir="' + path.join(checkout.root, 'app.js') + '"';
+  assert.deepEqual((await stop({ dryRun: true })).browsers, []);
+});
+
+test('foreign listeners do not block a newer launcher that reused their parent PID', async t => {
+  const { stop, processes } = fixture(t);
+  const foreign = processes.find(p => p.pid === 105);
+  foreign.parentPid = 100;
+  foreign.created = '99999';
+  const preview = await stop({ dryRun: true });
+  assert.deepEqual(preview.stopped.map(p => p.killedRootPid), [100]);
+});
+
+test('a listener on multiple ports resolves ownership only once per process', async t => {
+  const { stop, checkout, listeners } = fixture(t);
+  listeners.push({ address: '127.0.0.5', port: 4201, pid: 101 });
+  const script = path.join(checkout.root, 'app.js');
+  const realpath = t.mock.method(fs.realpathSync, 'native');
+  const report = await stop({ dryRun: true, ports: [4200, 4201] });
+  assert.deepEqual(report.stopped.map(p => p.port), [4200, 4201]);
+  assert.equal(realpath.mock.calls.filter(c => c.arguments[0] === script).length, 2); // launcher and listener
+});
+
+test('post-stop verification queries just the targets and retains an unreadable identity', async t => {
+  const { stop, host } = fixture(t);
+  const list = host.listProcesses;
+  let scans = 0;
+  host.listProcesses = async () => {
+    assert.equal(++scans, 1);
+    return list();
+  };
+  host.terminateTree = async () => { throw new Error('fixture termination failed'); };
+  host.listProcessIdentities = async pids => {
+    assert.deepEqual(pids.toSorted(), [100, 102]);
+    return [{ pid: 100, created: null }, { pid: 102, created: '555555' }];
+  };
+  assert.deepEqual((await stop()).remainingPids, [100]);
+});
+
+test('native targeted identity matches the full Windows process snapshot', { skip: process.platform !== 'win32' }, async () => {
+  const self = (await listProcesses()).find(p => p.pid === process.pid);
+  assert.match(self.created, /^[1-9]\d*$/);
+  assert.deepEqual(await listProcessIdentities([]), []);
+  assert.deepEqual(await listProcessIdentities([process.pid]), [{ pid: process.pid, created: self.created }]);
 });

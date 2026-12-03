@@ -270,6 +270,58 @@ test('multi-template publication checks final names as well as staging visibilit
   assert.equal(f.git('status', '--porcelain'), '');
 });
 
+test('dispatch checks nested checkout visibility and delegates a tracked gitlink to its submodule', t => {
+  const f = fixture(t);
+  const nestedPath = 'components/library';
+  const child = path.join(f.repo, nestedPath);
+  const copy = name => fs.cpSync(path.join(repositorySeed().repo, name), path.join(child, name), { recursive: true });
+  fs.mkdirSync(child, { recursive: true });
+  copy('.bdd');
+  f.git('add', '-f', '--', nestedPath + '/' + featurePath);
+  copy('.git');
+  const childExclude = path.join(child, '.git', 'info', 'exclude');
+  fs.appendFileSync(childExclude, '\n/dispatch/\n');
+  const commit = () => f.git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false',
+    'commit', '-qm', 'update nested checkout');
+  function dispatch() {
+    f.plan.groups[0].revision.head = f.git('rev-parse', 'HEAD');
+    f.plan.groups[1].repo = child;
+    writeJson(f.file, f.plan);
+    const destination = path.join(child, 'dispatch');
+    const { args, files } = prepareTemplates(f, destination);
+    for (const [i, file] of files.entries()) {
+      const group = f.plan.groups[i];
+      writeJson(path.join(f.dir, file), { ...f.template, groupId: group.groupId,
+        target: { ...f.template.target, repo: group.repo, workDir: group.repo, head: group.revision.head },
+        outputDir: path.join(destination, 'groups', group.groupId) });
+    }
+    return f.run(...args);
+  }
+  commit();
+  const unregistered = dispatch();
+  assert.equal(unregistered.status, 2);
+  assert.match(unregistered.stderr, /visible in the reviewed checkout/);
+  assert.equal(f.git('status', '--porcelain'), '');
+
+  f.git('rm', '-qr', '--cached', '--', nestedPath);
+  f.git('config', '-f', '.gitmodules', 'submodule.library.path', nestedPath);
+  f.git('config', '-f', '.gitmodules', 'submodule.library.url', '../library.git');
+  f.git('add', '--', '.gitmodules');
+  f.git('update-index', '--add', '--cacheinfo', '160000', f.head, nestedPath);
+  commit();
+  assert.equal(f.git('ls-files', '--stage', '--', nestedPath), '160000 ' + f.head + ' 0\t' + nestedPath);
+  fs.writeFileSync(childExclude, '/dispatch/.bdd-staging-*/\n');
+  const visible = dispatch();
+  assert.equal(visible.status, 2);
+  assert.match(visible.stderr, /visible in the reviewed checkout/);
+  fs.appendFileSync(childExclude, '/dispatch/groups/\n');
+  const allowed = dispatch();
+  assert.equal(allowed.status, 0, allowed.stderr);
+  assert.ok(JSON.parse(allowed.stdout).assignments.every(file => fs.existsSync(file)));
+  assert.equal(gitIn(child, 'status', '--porcelain'), '');
+  assert.equal(f.git('status', '--porcelain', '--ignore-submodules=none'), '');
+});
+
 test('report and assignment preflight reject a plan replaced during the live Feature check', t => {
   const f = fixture(t);
   const { args } = prepareTemplates(f, path.join(f.dir, 'out'));
