@@ -318,6 +318,17 @@ test('dispatch checks nested checkout visibility and delegates a tracked gitlink
   const allowed = dispatch();
   assert.equal(allowed.status, 0, allowed.stderr);
   assert.ok(JSON.parse(allowed.stdout).assignments.every(file => fs.existsSync(file)));
+  fs.appendFileSync(childExclude, '/review.md\n');
+  const report = path.join(child, 'review.md');
+  const saved = f.run('--report', '--output', report);
+  assert.equal(saved.status, 0, saved.stderr);
+  assert.equal(JSON.parse(saved.stdout).reportPath, fs.realpathSync.native(report));
+  const retry = f.run('--template', path.join(f.dir, 'missing-template'), '--output', report);
+  assert.equal(retry.status, 2);
+  assert.match(retry.stderr, /EEXIST/);
+  assert.match(f.run('--report', '--output', path.join(child, 'visible.md')).stderr, /被 Git 忽略/);
+  assert.match(f.run('--report', '--output', path.join(f.dir, 'dir-only') + path.sep).stderr, /指定新檔案/);
+  assert.equal(fs.existsSync(path.join(f.dir, 'dir-only')), false);
   assert.equal(gitIn(child, 'status', '--porcelain'), '');
   assert.equal(f.git('status', '--porcelain', '--ignore-submodules=none'), '');
 });

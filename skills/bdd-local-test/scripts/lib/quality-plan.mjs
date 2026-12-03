@@ -11,7 +11,7 @@ import { lint } from './module-lint.mjs';
 import { moduleIndex, findImpact, findUnmatched, parseFeature, reviewableScenarios, hasMatchingScenarioTags, scenarioIds } from './module-index.mjs';
 import { git, probeCheckoutMetadata, treeEntriesAt } from './verification-git.mjs';
 import { previousWorktreeChanges } from './worktree-snapshot.mjs';
-import { resolveNewOutput, writeNewFile } from './write-new-file.mjs';
+import { preflightNewOutput, resolveNewOutput, writeNewFile } from './write-new-file.mjs';
 
 const string = { type: 'string' };
 const boolean = { type: 'boolean' };
@@ -220,12 +220,11 @@ export function qualityPlan(args) {
   }
   if (!batchOutput) {
     const context = planContext(v);
+    if (previewFile !== undefined) preflightNewOutput([context.repo], previewFile, '--preview-output');
     const plan = selectPlan(v, context);
     let result = plan;
     if (v.compact) result = compactPlan(plan);
-    if (previewFile !== undefined) {
-      result = preview(plan, resolveNewOutput([context.repo], previewFile, '--preview-output'), v.brief);
-    }
+    if (previewFile !== undefined) result = preview(plan, resolveNewOutput([context.repo], previewFile, '--preview-output'), v.brief);
     console.log(JSON.stringify(result));
     return 0;
   }

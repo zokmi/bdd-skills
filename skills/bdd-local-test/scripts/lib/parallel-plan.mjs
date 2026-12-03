@@ -7,12 +7,11 @@ import { approvedPlan, assignment } from './parallel-validators.mjs';
 import { captureApprovedRevision } from './approved-revision.mjs';
 import { validateBatchScope } from './approved-batch.mjs';
 import { repoRoot } from './git-changes.mjs';
-import { checkIgnoredPaths } from './gitignore.mjs';
 import { checkScenarioIds, readDeclaredScenarioIds } from './module-index.mjs';
 import { sha256File } from './mask-ledger.mjs';
 import { pathKey } from './summary-evidence.mjs';
 import { git } from './verification-git.mjs';
-import { resolveNewOutput, writeNewFile } from './write-new-file.mjs';
+import { preflightNewOutput, reviewedIgnoreChecks, resolveNewOutput, writeNewFile } from './write-new-file.mjs';
 
 export const approvedScenarioKey = s => JSON.stringify([pathKey(s.feature), s.id.toLowerCase()]);
 const label = s => s.feature + '|' + s.id;
@@ -308,7 +307,7 @@ function generateAssignments(plan, files, complete) {
   return records;
 }
 
-function checkPlanBeforePublication(plan) {
+export function checkPlanBeforePublication(plan) {
   for (const source of [plan.reference, ...(plan.selections ?? [])]) {
     if (sha256File(source.path).toLowerCase() !== source.sha256) {
       throw new Error('Approved plan or batch selection changed before publication: ' + source.path);
@@ -316,33 +315,6 @@ function checkPlanBeforePublication(plan) {
   }
 }
 
-function checkAssignmentOutput(groups, root, paths) {
-  const repos = new Set(groups.map(group => approvedRepoKey(group.repo)));
-  for (const repo of repos) {
-    const relative = path.relative(repo, root);
-    if (path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep)) continue;
-    const finalPaths = paths.map(file => path.join(relative, 'groups', file));
-    let ignored;
-    try { ignored = checkIgnoredPaths(repo, finalPaths); }
-    catch (error) {
-      // Git cannot check paths inside a tracked gitlink from its superproject.
-      // Confirm the boundary before delegating the same files to the submodule.
-      let nested = repo, submodule;
-      for (const part of relative.split(path.sep)) {
-        if (!part) break;
-        nested = path.join(nested, part);
-        if (!fs.existsSync(path.join(nested, '.git'))) continue;
-        const parent = git(nested, ['rev-parse', '--show-superproject-working-tree']).replace(/\r?\n$/, '');
-        if (parent && approvedRepoKey(parent) === repo) submodule = nested;
-        break;
-      }
-      if (!submodule) throw error;
-      repos.add(submodule);
-      continue;
-    }
-    if (ignored.includes(false)) throw new Error('--output-dir would publish assignments visible in the reviewed checkout: ' + repo);
-  }
-}
 
 function publishAssignments(plan, manifest, outputDir, relativeAssignments) {
   const templates = parseContractJson(fs.readFileSync(manifest), manifest);
@@ -371,7 +343,10 @@ function publishAssignments(plan, manifest, outputDir, relativeAssignments) {
       }
       return path.join(path.basename(resolved), 'coordination', 'attempt-' + attempt, 'assignment.json');
     });
-    checkAssignmentOutput(plan.groups, root, paths);
+    const repos = new Set(plan.groups.map(group => approvedRepoKey(group.repo)));
+    for (const { repo, ignored } of reviewedIgnoreChecks(repos, root, paths.map(file => path.join('groups', file)))) {
+      if (ignored.includes(false)) throw new Error('--output-dir would publish assignments visible in the reviewed checkout: ' + repo);
+    }
     staged = fs.mkdtempSync(path.join(destination, '.bdd-staging-'));
     for (const [index, file] of paths.entries()) {
       // Exclusive mkdir also detects group directory aliases on the actual filesystem.
@@ -475,21 +450,23 @@ export function parallelPlan(args) {
       throw new Error('Historical plan v2 does not bind the batch selection. Submit a v3 plan with an explicit scope before dispatch.');
     }
     if (values.template) {
-      const [record] = generateAssignments(plan, [values.template], false);
-      const json = JSON.stringify(record, null, 2);
-      let destination;
+      let repos;
       if (values.output) {
         // Publishing one group must not dirty another group's checkout. An offline
         // non-batch group can still be dispatched separately when it becomes available.
-        const repos = [...new Set(plan.groups.map(group => group.repo))].filter(repo => fs.existsSync(repo));
-        destination = resolveNewOutput(repos, values.output, '--output');
+        repos = [...new Set(plan.groups.map(group => group.repo))].filter(repo => fs.existsSync(repo));
+        preflightNewOutput(repos, values.output, '--output');
       }
+      const [record] = generateAssignments(plan, [values.template], false);
+      const json = JSON.stringify(record, null, 2);
+      const destination = repos && resolveNewOutput(repos, values.output, '--output');
       checkPlanBeforePublication(plan);
       if (destination) writeNewFile(destination.file, json + '\n', 0o600, destination.staged);
       else console.log(json);
     } else if (values.templates) {
       console.log(JSON.stringify(publishAssignments(plan, values.templates, values['output-dir'], values['relative-assignments'])));
     } else if (values.report) {
+      if (values.output) preflightNewOutput(plan.groups.map(group => group.repo), values.output, '--output');
       const issues = liveRevisionIssues(plan.groups);
       if (issues.length) throw new Error(issues.join('\n'));
       report(plan, values.output);
