@@ -727,7 +727,14 @@ test('compact module lint round-trips ordered diagnostics and preserves exit sta
   assert.equal(empty.problemCount, visible.length);
   assert.deepEqual(empty.problemGroups.flatMap(({ module, file, items }) =>
     items.map(item => ({ module, file, ...item }))), visible);
-  assert.throws(() => modulesCommand(['--repo', repo, '--lint', '--focus-module', 'typo']), /找不到模組/);
+  const readFeature = fs.readFileSync;
+  const guard = t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (typeof file === 'string' && file.endsWith('.feature')) assert.fail('unknown focus read a Feature');
+    return readFeature(file, ...args);
+  });
+  try {
+    assert.throws(() => modulesCommand(['--repo', repo, '--lint', '--focus-module', 'typo']), /找不到模組/);
+  } finally { guard.mock.restore(); }
   assert.throws(() => modulesCommand(['--repo', repo, '--base', 'HEAD', '--focus-module', 'orders']), /--lint/);
 
   fs.unlinkSync(path.join(root, 'orphan.feature'));
@@ -1220,12 +1227,15 @@ test('large impact queries retain glob semantics and skip unrelated directories'
   ];
   const files = ['SRC/ORDERS/a.js', './src\\orders\\b.js', './src/orders/b.js', 'src/orders/sub/info.txt',
     'src/包含/檔案', '色/ς/x', 'K/file', 'src/[draft]/x.js', 'x/y/last1.js', 'x/y/z/last1.js',
-    'a/b/notice.js', 'notice.js', 'root.cfg', '/top/sub', 'exact/file', '.bdd/skip', 'unmatched'];
+    'a/b/notice.js', 'notice.js', 'root.cfg', '/top/sub', 'exact/file', '.bdd/skip', 'unmatched',
+    'src/Orders/multi\nline', 'src/multi\nline/info.txt'];
   for (let i = 0; i < 75; i++) files.push('elsewhere/unchanged-' + i);
   const expected = findImpact(modules, files);
   assert.deepEqual(findUnmatched(modules, files), expected.unmatched);
   assert.ok(expected.modules.find(m => m.name === 'unicode').files.includes('色/ς/x'));
   assert.ok(expected.unmatched.includes('K/file'));
+  assert.ok(expected.modules.find(m => m.name === 'orders').files.includes('src/Orders/multi\nline'));
+  assert.ok(expected.modules.find(m => m.name === 'shared').files.includes('src/multi\nline/info.txt'));
   const unrelated = Array.from({ length: 120 }, (_, i) => ({ name: 'extra-' + i, paths: ['src/extra-' + i + '/**'] }));
   let tests = 0;
   const testRegex = RegExp.prototype.test;
@@ -1352,6 +1362,11 @@ test('module impact skips the index when the resolved paths contain only BDD art
   assert.equal(visits, 0);
   for (const mode of ['--lint', '--next-id']) {
     assert.throws(() => run(mode, '--brief'), /--brief.*--base.*--path/);
+  }
+  assert.throws(() => run('--base', '', '--path', 'src/order.js'), /--base/);
+  assert.throws(() => run('--path', 'src/order.js', '--path', ''), /--path/);
+  for (const args of [['--lint'], ['--path', 'src/order.js']]) {
+    assert.throws(() => run(...args, '--module', 'orders'), /--module.*--next-id/);
   }
   assert.throws(() => run('--base', 'missing-commit', '--path', '.bdd/artifact'));
   assert.equal(run('--path', '.bdd/run', '--path', './src/order.js', '--path', '.BDD/case'), 0);
@@ -1503,6 +1518,12 @@ test('next-id reads only the requested module and preserves removed and reserved
   assert.equal(run('.'), 0);
   assert.deepEqual(output[1], { module: '.', prefix: 'OR', next: 'OR-13' });
   assert.throws(() => run('../Other/Orders'), /找不到模組/);
+  for (const prefix of ['', 'or', 'ABCD']) {
+    fs.writeFileSync(path.join(selected, 'module.MD'), manifest.replace('prefix: OR', 'prefix: ' + prefix));
+    reads.length = 0;
+    assert.throws(() => run('api/orders'), /前綴/);
+    assert.deepEqual(reads.map(file => path.basename(file)), ['module.MD']);
+  }
 });
 
 test('native module queries and quality plans share the same scenario index', t => {

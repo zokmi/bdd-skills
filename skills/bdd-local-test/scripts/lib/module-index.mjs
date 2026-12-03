@@ -6,6 +6,7 @@ import { StringDecoder } from 'node:string_decoder';
 const relative = (root, file) => path.relative(root, file).split(path.sep).join('/') || '.';
 const compare = (a, b) => a.localeCompare(b);
 const compareEntries = (a, b) => compare(a.name, b.name);
+export const modulePrefixPattern = /^[A-Z]{2,3}$/;
 
 function* metadataLines(file, buffer) {
   const fd = fs.openSync(file, 'r');
@@ -266,6 +267,7 @@ function* indexedIds(features) {
 }
 
 function nextId(m, features) {
+  if (!modulePrefixPattern.test(m.prefix)) throw new Error('無法取號，模組前綴必須是 2–3 個大寫英文字母：' + m.file);
   let max = '0';
   function consider(id) {
     const match = /^(.*)-(\d+)$/.exec(id);
@@ -287,7 +289,7 @@ function globRegex(glob) {
     if (token === '?') return '[^/]';
     return '\\' + token;
   });
-  return new RegExp('^' + pattern + '$', 'i');
+  return new RegExp('^' + pattern + '$', 'is');
 }
 
 function impactMatcher(modules, fileCount, firstOnly = false) {

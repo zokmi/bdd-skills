@@ -1,4 +1,4 @@
-import { reviewableScenarios } from './module-index.mjs';
+import { modulePrefixPattern, reviewableScenarios } from './module-index.mjs';
 
 export function visitLintProblems({ modules, orphans }, add, { retainFeatures = true } = {}) {
   const prefixes = new Map();
@@ -7,7 +7,7 @@ export function visitLintProblems({ modules, orphans }, add, { retainFeatures = 
       add('module-format', m.name, m.file, null, m.error);
       continue;
     }
-    if (!/^[A-Z]{2,3}$/.test(m.prefix)) add('module-format', m.name, m.file, null, "前綴必須是 2–3 個大寫英文字母：'" + m.prefix + "'");
+    if (!modulePrefixPattern.test(m.prefix)) add('module-format', m.name, m.file, null, "前綴必須是 2–3 個大寫英文字母：'" + m.prefix + "'");
     if (!m.paths.length) add('module-format', m.name, m.file, null, '缺少 paths（對應程式路徑）');
     if (m.prefix) {
       if (!prefixes.has(m.prefix)) prefixes.set(m.prefix, []);
