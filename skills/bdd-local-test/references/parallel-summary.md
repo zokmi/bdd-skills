@@ -20,13 +20,18 @@ node "<skill 目錄>/scripts/bdd.mjs" parallel-summary --brief --plan "<本輪>/
 node $cli parallel-summary --brief --plan $plan @assignmentArgs --output-dir ./summary-R1
 ```
 
-主代理明確列出本輪每組要採用的 attempt。工具讀取核准清單、各組派工檔、同目錄的 result.json 及其引用的驗證和證據。`--output-dir` 必須是尚不存在且與各組輸出互不包含的目錄，避免覆寫。兩種輸出模式均寫入完整的 `summary.json` 與 `SUMMARY.md`。
+每組指定採用的 attempt。工具讀同一份核准清單、派工檔、同目錄的 `result.json` 及所引用的紀錄與證據。`--output-dir` 須為新目錄，且與組別輸出互不包含。各模式都寫入完整 `summary.json` 與 `SUMMARY.md`。
 
-主代理交接使用 `--brief`，單行 JSON 含 `runId`、`eligibleForReview`、四種狀態的 `counts`、`issueCount` 與完整 `summary.json` 的絕對路徑 `summaryPath`。一筆採納問題直接看 `firstIssue`。多筆採納問題先讀 `summaryPath` 同目錄的 `SUMMARY.md`，從 `## Adoption issues` 讀到檔尾即可取得全部診斷。腳本要逐筆處理時，可只輸出 JSON 的 `issues` 陣列。PowerShell 可執行 `(Get-Content -LiteralPath $receipt.summaryPath -Raw -Encoding utf8 | ConvertFrom-Json -ErrorAction Stop).issues`，其中 `$receipt` 是本次 JSON 回執。查逐項結果與證據時再開 `summary.json`。採納檢查通過且有失敗、阻塞或未執行項目時，`nonPassing` 按組列出該次派工的 `result` 路徑及 `items`，全摘要最多三項。以 `groupId`、`kind`、來源（情境 `feature` 或工程檢查 `path`）及 `id` 定位，`status` 為該項狀態。超出三項時，`omitted` 記錄其餘筆數。省略 `--brief` 時輸出完整 JSON。
+| 要查什麼 | 先讀哪裡 |
+|---|---|
+| 本輪能否送審 | `--brief` 回傳單行 `runId`、`eligibleForReview`、四種狀態的 `counts`、`issueCount` 和完整 `summaryPath`。 |
+| 採納問題 | 一筆讀 `firstIssue`，多筆讀同目錄 `SUMMARY.md` 從 `## Adoption issues` 到檔尾。程式可直接取 JSON 的 `issues`。 |
+| 失敗、阻塞、未執行 | 採納通過後，`nonPassing` 按組提供 `result` 路徑和 `items`，用 `groupId`、`kind`、`feature` 或工程 `path`、`id` 及 `status` 定位。`--brief` 最多三項，`omitted` 為其餘筆數。安排全部複測時改用 `--all-non-passing`。 |
+| 逐項結果與證據 | 讀 `summary.json`。省略精簡選項時 stdout 也輸出完整 JSON。 |
 
-已知有多項未通過且要安排全部複測時，將彙整命令的 `--brief` 換成 `--all-non-passing`。採納檢查通過時，`nonPassing` 包含各組所有失敗、阻塞與未執行的情境及工程檢查，不列成功明細；有採納問題時仍須先依 `issueCount` 處理問題。完整摘要及結束碼沿用原規則。
+PowerShell 可從本次回執讀取所有診斷：`(Get-Content -LiteralPath $receipt.summaryPath -Raw -Encoding utf8 | ConvertFrom-Json -ErrorAction Stop).issues`。
 
-有採納問題時結束碼為 1。結構與採納檢查通過時為 0，即使有效報告列有失敗或阻塞，仍要核對 `eligibleForReview` 與 `counts`。命令或寫檔錯誤時為 2，原因寫到標準錯誤。
+結束碼 0 表示結構與採納檢查通過，另查 `counts` 與 `eligibleForReview` 判斷實測結果。1 表示採納有問題，2 表示命令或寫檔出錯，原因見 stderr。
 
 新派工即使省略 `--plan`，彙總也會讀取派工綁定的清單。漏交整組時，摘要點出組名、將缺少的情境列為未執行，並將 `eligibleForReview` 設為 `false`。全部派工都缺少時，可只傳 `--plan` 與 `--output-dir` 產生本輪缺項摘要。歷史 v1 派工可沿用原指令，該模式只能核對所列的派工檔。
 

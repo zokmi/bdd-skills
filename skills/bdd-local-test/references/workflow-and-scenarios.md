@@ -1,16 +1,9 @@
 # 範圍、版本比對與情境撰寫
 
-共用設定也可包含內建實測工具的 kit 欄位。參閱[內建實測工具](test-kit.md)。
-
 ## 先讀專案慣例
 
-這支 skill 跨專案共用，**不預設任何埠號、帳號、目錄結構或基準分支**。開始前先讀：
-
-- 專案根目錄與子專案的 `CLAUDE.md`／`AGENTS.md`／`README`：怎麼啟動前後端、埠號、測試帳號放哪、
-  資料庫是什麼、有沒有業務知識庫（例如 `llm-wiki` 的 `wiki_recall`）。
-- 環境設定檔（`appsettings.Development.json`、`environment.ts`、`.env` 之類）：前端打哪個 API、
-  後端連哪個資料庫。**這一步是安全檢查**，見〈執行前的安全確認〉。
-- `.bdd/config.json`（存在時）：本機封存庫位置、截圖要遮蓋的個資元素、issue 附件大小上限。依需要查閱[遮罩設定](screenshot-masking.md#遮罩設定)或[封存設定](archive-configuration.md)。
+從根目錄與子專案的 `CLAUDE.md`、`AGENTS.md`、README 查基準、目錄、啟動方式、埠、帳號來源與業務知識庫。以生效設定（如 `appsettings.Development.json`、`environment.ts`、`.env`）核對前端 API 與實際資料庫。
+本 worktree 的 `.bdd/config.json` 可含 [kit 設定](test-kit.md)、[截圖遮罩](screenshot-masking.md#遮罩設定)、[封存位置與附件上限](archive-configuration.md)。
 
 ---
 
@@ -24,17 +17,11 @@ git branch --show-current
 git branch -r | head -20
 ```
 
-- 同單追加回饋時先找本批修改前的確切狀態。前批在未提交工作區驗過時，兩輪可能共用同一 HEAD；核對已保存的工作區 diff、輪次報告或註記與本次改動。手上只有 SHA 或雜湊時，不能據此拆出兩批內容。比對保存的差異後，把本批實際異動檔透過 `quality-plan --batch-path` 傳入；若同一 Feature 兩批都改過，以 `--impact-scenario "<路徑>=<編號>"` 明列本批情境。仍無可用邊界時，先從回饋及實際改動重建，再記錄待釐清的檔案或條目。
-- **基準分支不要預設 `main`**。多數功能分支是從 `develop` 或整合分支開出來的；看不出來就問。
-- **單號**從分支名取（`feature/94504`、`feature/#94504` → `94504`）。使用者指定了單號或 commit 就照他的。
-  分支名不是數字又沒指定時，問使用者要掛哪個單號。
-- **輸出資料夾**：`<git 根目錄>/.bdd/<單號>-<英文 kebab 主題>/`，例如 `.bdd/94504-item-code-versioning/`。
-  使用者另外指定路徑就用他的。
-- **模組情境**：`<git 根目錄>/.bdd/modules/<portal>/<主路由>/`。切法、MODULE.md 格式、編號規則見 [模組情境集](modules.md)。
-  repo 還沒有 `.bdd/modules/` 但 issue 資料夾裡有舊的 `.feature` 時，照舊格式接著做，並提醒使用者可在指定時依[舊情境遷移](module-maintenance.md#遷移舊資料使用者要求時)整併；不要自己遷移。
-- 資料夾**已存在**時先讀既有檔案，在上面補充或更新，不要整個覆蓋——上一輪的證據與報告可能還有用。接著做〈1-1 比對既有驗證紀錄〉。
-- 建立 `.bdd` 輸出前，先讀專案版控規範，再執行 `node "<skill 目錄>/scripts/bdd.mjs" gitignore --repo "<git 根目錄>"`，自動驗證並補齊忽略規則，不等使用者手動補充。已有明確相反專案規範時改用 `--check` 並回報差異。exit 1 須處理缺漏或已追蹤產物；exit 2 須排除錯誤／衝突，不得宣稱通過。詳見[忽略規則檢查](gitignore-preflight.md)。
-- 舊版 skill 輸出在 `docs/bdd/`。若該處已有同單號的資料夾而 `.bdd/` 還沒有，先告知使用者並建議搬到 `.bdd/` 再接續，不要自己搬、也不要另起一份重複的。
+- **本批邊界**。先找調整前的版本。同一 HEAD 上若有前批未提交異動，須用已保存的 diff、報告或註記比對本批。只有 SHA／雜湊時須重建範圍並列出待釐清處。用 `quality-plan --batch-path` 傳入實際異動檔；兩批改到同一 Feature 時加 `--impact-scenario "<路徑>=<編號>"`。
+- **基準與單號**。優先採用使用者指定的單號或 commit，否則從分支（如 `feature/#94504`）取號。查實際分支來源，基準或單號不明時詢問。
+- **輸出**。預設 `<git 根>/.bdd/<單號>-<英文 kebab 主題>/`，可用指定位置。既有報告與證據先讀再增補。若只有舊版 `docs/bdd/` 的同單目錄，先告知並建議搬移，待確認後接續。
+- **模組**。情境放在 `.bdd/modules/<portal>/<主路由>/`。缺模組且 issue 目錄已有舊 Feature 時沿用舊格式，指定遷移時才整併。[模組格式](modules.md) · [舊情境遷移](module-maintenance.md#遷移舊資料使用者要求時)
+- **忽略規則**。建立輸出前先讀版控規範，執行 `node "<skill 目錄>/scripts/bdd.mjs" gitignore --repo "<git 根目錄>"`。專案明定相反規則時用 `--check` 並回報。exit 1 處理缺漏或已追蹤產物，exit 2 排除錯誤與衝突。[忽略規則檢查](gitignore-preflight.md)
 
 ### 1-1. 比對既有驗證紀錄（同步後自動複測）
 

@@ -1,8 +1,8 @@
 # 並行 BDD 結構化輸入輸出
 
-主代理用本契約準備派工、核對停止要求與採納結果。已取得本組 `assignment.json` 的實測子代理直接使用[實測組指引](parallel-worker.md)。獨立審核者取得本輪清單、版本與逐項斷言表，依本次受派的[情境審核者指引](scenario-reviewer.md)或[實測範圍審核](execution-scope-review.md)查核。各節的 JSON 範例可直接讀取；路徑、SHA、資源與確認依據均須替換為本輪實際值。
+主代理依本頁建立派工與採納結果。實測組讀[實測組指引](parallel-worker.md)，獨立審核者讀受派的[情境審核](scenario-reviewer.md)或[範圍審核](execution-scope-review.md)，並取得本輪清單、版本及斷言表。
 
-派工、結果及停止確認使用 v1 UTF-8 JSON，新核准清單使用 v3。空集合用 `[]`，未知或不適用的值用 `null` 並說明原因。憑證僅提供已授權的取得位置，檔案中不得包含密碼、token、完整連線字串或個資。
+派工、結果及停止確認用 v1 UTF-8 JSON，核准清單用 v3。空集合填 `[]`，未知或不適用填 `null` 並註明原因。範例的路徑、SHA、資源及確認依據換成本輪實值。憑證只列授權來源，密碼、token、完整連線字串與個資留在檔案外。
 
 ## 派工輸入：assignment.json
 
@@ -36,9 +36,9 @@ node "<skill 目錄>/scripts/bdd.mjs" parallel-plan --brief --plan "<本輪>/app
 
 `templates.json` 是每組模板檔路徑組成的 JSON 陣列，例如 `["templates/ui.json", "templates/api.json"]`。相對路徑從清單所在目錄解析。每個核准組別須出現一次，各模板的 `outputDir` 填寫新批次目錄下 `groups/<組目錄>` 的絕對路徑，例如 `C:/reports/5410/dispatch-R1/groups/ui`。保留新批次的目錄名稱供工具建立。
 
-工具一起核對模板、組別、Feature 和情境編號，並在發布前複核清單、選測檔及各 checkout 的候選版本。整批就緒後，所有派工檔一起出現在 `groups/<組目錄>/coordination/attempt-<N>/assignment.json`。成功時標準輸出的 `assignments` 陣列列出每組派工檔的絕對路徑，可直接用於派工前核對與後續彙整。相同名稱的既有批次或其他程序已取得的目錄會被保留。若程序遭強制中斷而只留下暫存目錄，請使用新的批次目錄名稱重試，只派送成功回傳的檔案。
+發布前核對模板、組別、Feature、情境、核准清單、選測檔及各 checkout 版本。整批成功才會出現 `groups/<組目錄>/coordination/attempt-<N>/assignment.json`。`assignments` 回傳各檔絕對路徑，供派工前核對與彙整。工具保留既有或其他程序取得的批次目錄。若中斷只剩暫存，換新目錄重試，只派送成功回傳的檔案。
 
-組數多時可在 `--templates` 命令加 `--relative-assignments`。回執將共用的絕對路徑放入 `groupsDir`，各組的 `assignmentPaths` 依模板順序保存相對路徑。以 `path.join(groupsDir, file)` 或 PowerShell 的 `Join-Path $receipt.groupsDir $file` 逐筆還原完整派工路徑，再交各組或傳給核對命令。
+多組用 `--relative-assignments` 取得共用的絕對 `groupsDir` 與依模板順序排列的 `assignmentPaths`。以 `path.join(groupsDir, file)` 或 `Join-Path $receipt.groupsDir $file` 還原。
 
 Windows PowerShell 建立、保存及檢查各組派工檔時，依[派工回執操作](parallel-dispatch-receipt.md)核對後再派工。
 
