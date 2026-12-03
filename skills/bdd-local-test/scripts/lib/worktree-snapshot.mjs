@@ -141,11 +141,25 @@ function outputLocation(root, directory) {
   return { outputDir, issue };
 }
 
+function namedOutputIssue(root, directory) {
+  const location = outputLocation(root, directory);
+  if (location.outputDir !== null || !location.issue) return location.issue;
+  // Git supplies a physical root even when an ancestor of the named checkout is a link.
+  // Keep links below that root in the relative path so conflicting issue names are checked.
+  let ancestor = directory;
+  while (path.relative(root, fs.realpathSync.native(ancestor))) {
+    const parent = path.dirname(ancestor);
+    if (parent === ancestor) return location.issue;
+    ancestor = parent;
+  }
+  return outputLocation(ancestor, directory).issue;
+}
+
 function snapshotLocation(root, file, sourceDir) {
   const physical = outputLocation(root, sourceDir);
   const namedDir = path.dirname(path.resolve(file));
   if (!path.relative(sourceDir, namedDir)) return physical;
-  const named = outputLocation(root, namedDir).issue;
+  const named = namedOutputIssue(root, namedDir);
   if (physical.issue && named && physical.issue !== named) throw new Error('驗證紀錄路徑與實際目錄的單號不同');
   return { outputDir: physical.outputDir, issue: physical.issue ?? named };
 }

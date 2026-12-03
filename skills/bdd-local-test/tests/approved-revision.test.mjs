@@ -7,7 +7,7 @@ import test, { after } from 'node:test';
 import { captureApprovedRevision } from '../scripts/lib/approved-revision.mjs';
 import { checkoutMetadata } from '../scripts/lib/verification-git.mjs';
 import { captureWorktreeSnapshot, pinWorktreeSnapshot, previousWorktreeChanges } from '../scripts/lib/worktree-snapshot.mjs';
-import { fixture as verificationFixture } from './verification-fixture.mjs';
+import { fixture as verificationFixture, localVerification } from './verification-fixture.mjs';
 
 let seed;
 const removeDirectory = dir => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
@@ -69,22 +69,38 @@ test('snapshots infer the issue from the output inside the checkout', t => {
   const root = path.join(repo, '.bdd', '999-parent', 'nested-repo');
   fs.mkdirSync(root, { recursive: true });
   fs.cpSync(path.join(repo, '.git'), path.join(root, '.git'), { recursive: true });
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  const parentAlias = path.join(repo, '.bdd', '999-alias');
+  fs.symlinkSync(path.dirname(root), parentAlias, linkType);
+  const namedRoot = path.join(parentAlias, 'nested-repo');
+  const checkout = fs.realpathSync.native(root), head = git('rev-parse', 'HEAD');
   for (const [dir, expected] of [['results', null], ['.bdd/42-orders', '42']]) {
-    const output = path.join(root, dir);
+    const output = path.join(namedRoot, dir);
     fs.mkdirSync(output, { recursive: true });
-    const snapshot = captureWorktreeSnapshot(root, git('rev-parse', 'HEAD'), path.join(output, 'verification.json'));
+    const snapshot = captureWorktreeSnapshot(checkout, head, path.join(output, 'verification.json'));
     assert.equal(snapshot.issue, expected);
+    assert.equal(snapshot.outputDir, dir);
   }
-  const target = path.join(root, '.bdd', '42-orders'), alias = path.join(root, '.bdd', '77-alias');
-  fs.symlinkSync(target, alias, process.platform === 'win32' ? 'junction' : 'dir');
-  assert.throws(() => captureWorktreeSnapshot(root, git('rev-parse', 'HEAD'), path.join(alias, 'verification.json')), /單號不同/);
+  const target = path.join(root, '.bdd', '42-orders'), alias = path.join(namedRoot, '.bdd', '77-alias');
+  fs.symlinkSync(target, alias, linkType);
+  assert.throws(() => captureWorktreeSnapshot(checkout, head, path.join(alias, 'verification.json')), /單號不同/);
+  const external = path.join(repo, '.bdd', '88-external');
+  fs.mkdirSync(external);
+  const snapshot = captureWorktreeSnapshot(checkout, head, path.join(external, 'verification.json'));
+  assert.equal(snapshot.issue, '88');
+  assert.equal(snapshot.outputDir, null);
 });
 
-test('previous batch snapshots bind the exact remote path and preserve invalid input bytes', t => {
-  const { repo, git, base, output, run } = verificationFixture(t);
-  const file = path.join(output, 'verification.json');
+test('previous batch snapshots bind the exact remote path and preserve invalid input bytes', async t => {
+  const { repo, git, base, output } = verificationFixture(t);
+  const alias = path.join(output, '.bdd', '999-checkout');
+  fs.mkdirSync(path.dirname(alias));
+  fs.symlinkSync(repo, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  const directory = path.join(alias, 'results');
+  fs.mkdirSync(directory);
+  const file = path.join(directory, 'verification.json');
   git('remote', 'add', 'origin', 'https://EXAMPLE.invalid/Team/Repo.git');
-  run(0, '--record', '--base', base);
+  await localVerification(t, repo, directory)(0, '--record', '--base', base);
   git('remote', 'set-url', 'origin', 'https://example.invalid/Team/Repo');
   assert.deepEqual(previousWorktreeChanges(repo, base, file).paths, []);
   git('remote', 'set-url', 'origin', 'https://example.invalid/team/Repo');
