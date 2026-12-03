@@ -288,8 +288,13 @@ function impactMatcher(modules, fileCount) {
 }
 
 function impactPaths(paths) {
-  const normalized = paths.map(p => p.replaceAll('\\', '/').replace(/^\.\//, ''));
-  return [...new Set(normalized.filter(file => file && !file.startsWith('.bdd/')))].sort(compare);
+  const files = new Set();
+  for (const input of paths) {
+    let file = input.includes('\\') ? input.replaceAll('\\', '/') : input;
+    if (file.startsWith('./')) file = file.slice(2);
+    if (file && !file.startsWith('.bdd/')) files.add(file);
+  }
+  return [...files].sort(compare);
 }
 
 function matchImpact(modules, files, brief = false) {

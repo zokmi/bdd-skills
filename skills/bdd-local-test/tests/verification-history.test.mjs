@@ -25,7 +25,9 @@ test('repository identity follows Git remote selection and fetch URL semantics',
     '[remote "origin"]', '\turl = fixture:fetch', '\turl = fixture:alternate', '\tpushurl = fixture:push', '',
   ].join('\n'));
   check('origin');
-  git('config', 'url.https://example.invalid/.insteadOf', 'fixture:');
+  git('config', 'url.https://EXAMPLE.invalid/.insteadOf', 'fixture:');
+  check('origin');
+  git('config', 'url.specific:.insteadOf', 'fixture:f');
   check('origin');
 
   // An empty URL resets earlier entries. A later URL can contain literal line breaks.
@@ -485,7 +487,7 @@ test('two merges that adopt and restore a parent version keep the intermediate p
   git('commit', '-qam', 'change upstream');
   git('restore', '--source', base, '--', 'readme');
   git('commit', '-qam', 'restore upstream');
-  const [firstUpstream, secondUpstream] = git('rev-parse', 'HEAD^', 'HEAD').split(/\r?\n/);
+  const [firstUpstream, secondUpstream, restoredBlob] = git('rev-parse', 'HEAD^', 'HEAD', 'HEAD:readme').split(/\r?\n/);
 
   git('switch', 'main');
   git('commit', '-q', '--allow-empty', '-m', 'feature');
@@ -494,7 +496,7 @@ test('two merges that adopt and restore a parent version keep the intermediate p
   assert.equal(git('diff', '--name-only', secondUpstream + '...HEAD'), '');
   const round = run(0, '--record', '--base', secondUpstream);
   assert.deepEqual(round.commits.map(c => c.subject), ['feature']);
-  assert.deepEqual(round.files, { readme: git('rev-parse', 'HEAD:readme') });
+  assert.deepEqual(round.files, { readme: restoredBlob });
   fs.writeFileSync(path.join(repo, 'readme'), 'changed again\n');
   git('commit', '-qam', 'change after the test');
   assert.deepEqual(run(1, '--check').changedFiles, ['readme']);

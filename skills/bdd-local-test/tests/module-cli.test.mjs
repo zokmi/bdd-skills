@@ -540,6 +540,24 @@ test('Feature steps bypass heading matching and pending tags keep their original
   assert.equal(stepHeadingMatches, 0);
 });
 
+test('mixed Feature line endings preserve scenario locations and fenced content at EOF', () => {
+  const source = '\uFEFF@OR-01 @UI\rScenario: 開始\r\n```gherkin\n@OR-99\r\nScenario: literal\r```\n@OR-02 @API\r\nExample: 終點';
+  const bytes = Buffer.from(source);
+  const feature = parseFeature(bytes, 'order.feature', true);
+  assert.deepEqual(feature, {
+    feature: 'order.feature',
+    sha256: createHash('sha256').update(bytes).digest('hex').toUpperCase(),
+    scenarios: [
+      { line: 2, title: '開始', tags: ['@OR-01', '@UI'], ids: ['OR-01'], methods: ['UI'] },
+      { line: 8, title: '終點', tags: ['@OR-02', '@API'], ids: ['OR-02'], methods: ['API'] },
+    ],
+  });
+  const incomplete = parseFeature(Buffer.from(source + '\r```\n@OR-03\nScenario: unfinished literal'), 'order.feature');
+  assert.deepEqual(incomplete.scenarios, feature.scenarios);
+  assert.equal(incomplete.unterminatedDocString, true);
+  assert.equal(incomplete.requiresFullFeature, true);
+});
+
 test('compact module lint round-trips ordered diagnostics and preserves exit status', t => {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-compact-lint-'));
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));

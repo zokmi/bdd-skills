@@ -14,7 +14,7 @@
 舊版每張單的 `.feature` 放在 issue 資料夾裡。整併到模組的步驟：
 
 1. 列出對照表給使用者確認：每個舊情境 → 模組、新編號、合併／保留／刪除與理由。內容重複或矛盾要語意判斷，不靠腳本。
-2. 確認後寫進 `.bdd/modules/`，整批依〈3-1〉送子代理審核，並通過 `--lint`。
+2. 確認後寫進 `.bdd/modules/`，整批依[情境審核](scenario-review.md)送子代理審核，並通過 `--lint`。
 3. 刪除 issue 資料夾裡的 `.feature`（git 歷史與封存都還在），舊 REPORT.md 與 verification.json 不動。
 4. 新增 `.bdd/modules/MIGRATION-<年>-<月>.md`，記錄舊編號 → 新編號。
 

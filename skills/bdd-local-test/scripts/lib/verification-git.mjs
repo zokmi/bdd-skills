@@ -76,7 +76,7 @@ function configuredFetchUrl(root) {
     if (key === 'core.repositoryformatversion') {
       if (scope === 'local') localRepo = true;
     } else if (key.startsWith('url.')) {
-      if (key.endsWith('.insteadof')) prefixes.push(value);
+      if (key.endsWith('.insteadof')) prefixes.push({ prefix: value, base: key.slice(4, -'.insteadof'.length) });
     } else {
       const remote = /^remote\.([A-Za-z0-9_-]+(?:[./][A-Za-z0-9_-]+)*)\.(url|fetch|pushurl)$/.exec(key);
       if (!remote || (scope !== 'local' && scope !== 'worktree')) return null;
@@ -94,7 +94,14 @@ function configuredFetchUrl(root) {
   const name = remotes.has('origin') ? 'origin' : [...remotes.keys()].sort()[0];
   const url = remotes.get(name);
   if (!url) return null;
-  return prefixes.some(prefix => url.startsWith(prefix)) ? git(root, ['remote', 'get-url', '--', name]).trim() : url.trim();
+  let rewrite;
+  for (const rule of prefixes) {
+    if (!url.startsWith(rule.prefix)) continue;
+    // Delegate overlapping or unusual rules so Git retains its precedence and diagnostics.
+    if (rewrite || !rule.prefix || !rule.base) return git(root, ['remote', 'get-url', '--', name]).trim();
+    rewrite = rule;
+  }
+  return (rewrite ? rewrite.base + url.slice(rewrite.prefix.length) : url).trim();
 }
 
 export function repoIdentity(root) {

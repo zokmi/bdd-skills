@@ -28,11 +28,7 @@
 
 ### 每輪實測的執行模式判定
 
-初測、缺陷修正後複測、`rerun` 與指定範圍的 BDD 完整驗證，都在既有實測時機先判定一次。只產情境、整理既有報告或執行 develop 合併檢核時，不派 BDD 實測代理。
-
-主代理確認情境、受測版本與環境安全，依[分組與派工](parallel-bdd.md#分組與派工)安排本輪子代理。初測、複測及只交報告的實測均適用。執行前將所選模式及分組依據寫入報告〈BDD 執行模式〉，派工後記錄實際代理與契約位置。情境審核者須獨立於撰寫與執行者。
-
-範圍審核 PASS 且環境確認完成後，依[並行準備服務與測資](service-data-preparation.md)派當前批次的準備任務，並將就緒資訊交給負責該情境的實測代理。即使情境共用資源而須序列執行，服務與測資仍可依相依條件並行準備。序列情境依[提前準備測資](service-data-preparation.md#序列執行時提前準備測資)維持原驗證順序。
+每輪需要實測時，先依[執行模式判定](execution-mode.md)核對分組、資源、報告與依賴，再派工。
 
 1. **確定範圍、版本與情境**：讀 [範圍、版本比對與情境撰寫](workflow-and-scenarios.md)。寫 `.feature` 前讀 [情境寫法](feature-guide.md)；使用模組時讀 [模組情境集](modules.md)。情境寫完後讀 [情境審核](scenario-review.md)。使用者只要情境時，在審核與未執行報告完成後停止。
 2. **本機實測與修正**：需要執行時讀 [本機執行與複測](local-execution.md)及[寫入本輪驗證紀錄](verification-record.md)；worktree 依[隔離 IP 與服務啟動契約](worktree-loopback.md)準備，操作或必要前置涉及 UI 時加讀[Playwright 工作階段](worktree-playwright.md)。逐情境保留證據，每輪先記錄結果與版本；失敗後依[修正與複測](fix-and-retest.md)處理。
