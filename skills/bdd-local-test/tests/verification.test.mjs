@@ -542,6 +542,11 @@ test('records concurrent rounds without losing BOM-prefixed legacy data or top-l
   assert.equal(snapshotRefs(), refsBefore);
   assert.equal(fs.readFileSync(file, 'utf8'), malformed);
   assert.deepEqual(fs.readdirSync(output), ['verification.json']);
+  const invalidUtf8 = Buffer.concat([Buffer.from('{"source":"'), Buffer.from([0xff]), Buffer.from('","rounds":[]}')]);
+  fs.writeFileSync(file, invalidUtf8);
+  run(2, '--record', '--brief', '--base', base);
+  assert.deepEqual(fs.readFileSync(file), invalidUtf8);
+  assert.deepEqual(fs.readdirSync(output), ['verification.json']);
 });
 
 test('brief checks retain the recorded outcome and return full diagnostics when verification must rerun', async t => {
@@ -661,8 +666,9 @@ test('records scoped scenario IDs and tracks dirty, new and changed features fro
   const nested = spawnSync(process.execPath, args('--check'), { cwd: path.join(repo, module), encoding: 'utf8' });
   assert.equal(nested.status, 1, nested.stderr);
   assert.deepEqual(JSON.parse(nested.stdout).dirtyPaths, [first]);
-  const dirty = await verify(0, ...record);
+  const dirty = await verify(0, ...record, '--regression-scenarios', first + '::OR-02');
   assert.deepEqual(dirty.dirtyPaths, [first]);
+  assert.equal(dirty.scenarios.filter(row => row.path === first).length, 2);
   assert.equal(dirty.scenarios[0].blob, initial.scenarios[0].blob);
   git('commit', '-qam', 'change selected scenario');
   const changed = await verify(1, '--check');
@@ -1041,7 +1047,8 @@ test('verification-round expands a bound compact rerun receipt and rejects confl
   assert.deepEqual(printed, mapping.slice(1).map((row, i) => ({ index: i + 1, ...row })));
   assert.throws(() => readVerificationRound(['--exceptions-only']), /須搭配/);
   const run = () => readVerificationRound(['--expand-rerun', receiptFile]);
-  for (const changes of [{ missing: [1] }, { missing: [9] }, { patch: [[2]] }, { subject: null }]) {
+  for (const changes of [{ missing: [1] }, { missing: [9] }, { patch: [[2]] }, { subject: null },
+    { patch: [[2, 'wrong-target']] }, { subject: [[1, 'a'.repeat(41)]] }]) {
     save({ ...receipt, commitMatches: { ...receipt.commitMatches, ...changes } });
     await assert.rejects(run, /回執/);
     await assert.rejects(exceptions, /回執/);

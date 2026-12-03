@@ -93,6 +93,31 @@ test('empty-range records do not validate diverged histories, including reposito
   assert.equal(run(1, '--check').verdict, 'rerun');
 });
 
+test('same HEAD still requires the same remote repository path and account', async t => {
+  const { git, repo, output } = fixture(t);
+  const verify = localVerification(t, repo, output);
+  git('remote', 'add', 'origin', 'https://Owner@EXAMPLE.invalid/Team/Repo.git');
+  await verify(0, '--record', '--base', 'HEAD');
+  git('remote', 'set-url', 'origin', 'https://Owner@example.invalid/Team/Repo/');
+  assert.equal((await verify(0, '--check')).verdict, 'current');
+  for (const url of ['https://Owner@example.invalid/team/repo', 'https://owner@example.invalid/Team/Repo']) {
+    git('remote', 'set-url', 'origin', url);
+    assert.equal((await verify(1, '--check')).verdict, 'rerun');
+  }
+});
+
+test('a recreated deleted test path stays dirty when Git hides untracked files', async t => {
+  const { git, repo, output, base } = fixture(t);
+  const verify = localVerification(t, repo, output);
+  git('rm', 'readme');
+  git('commit', '-qm', 'remove file');
+  await verify(0, '--record', '--base', base);
+  git('config', 'status.showUntrackedFiles', 'no');
+  fs.writeFileSync(path.join(repo, 'readme'), 'local replacement');
+  assert.deepEqual((await verify(1, '--check')).dirtyPaths, ['readme']);
+  assert.deepEqual((await verify(0, '--record', '--base', base)).dirtyPaths, ['readme']);
+});
+
 test('mode-only changes invalidate both new and historical verification rounds', async t => {
   const { repo, git, base, output, run, args } = fixture(t);
   const verify = localVerification(t, repo, output);

@@ -111,6 +111,18 @@ function configuredFetchUrl(root) {
   return (rewrite ? rewrite.base + url.slice(rewrite.prefix.length) : url).trim();
 }
 
+export function normalizedRemoteUrl(value) {
+  const url = value.trim().replace(/\/+$/, '').replace(/\.git$/, '');
+  // DNS names and the transport are case-insensitive. Repositories and SSH users can differ by case.
+  const authority = /^([a-z][a-z\d+.-]*:\/\/)([^/?#]*)/i.exec(url);
+  if (authority) {
+    const [, scheme, host] = authority;
+    const start = host.lastIndexOf('@') + 1;
+    return scheme.toLowerCase() + host.slice(0, start) + host.slice(start).toLowerCase() + url.slice(authority[0].length);
+  }
+  return url.replace(/^([^/@:]+@)?(\[[^\]]+\]|[\w.-]+):/, (_, user = '', host) => user + host.toLowerCase() + ':');
+}
+
 export function repoIdentity(root) {
   const name = path.basename(root);
   const url = configuredFetchUrl(root);
@@ -252,7 +264,8 @@ export function treeEntriesAt(root, head, paths, { includeSizes = false } = {}) 
 export function dirtyPaths(root, paths) {
   const dirty = new Set();
   for (const batch of pathspecBatches(paths)) {
-    const output = git(root, ['status', '--porcelain=v1', '-z', '--', ...batch]);
+    const output = git(root, ['-c', 'core.fsmonitor=false', 'status', '--porcelain=v1', '-z',
+      '--untracked-files=all', '--ignore-submodules=none', '--', ...batch]);
     for (let start = 0, end; start < output.length; start = end + 1) {
       end = output.indexOf('\0', start);
       const dest = output.slice(start + 3, end);

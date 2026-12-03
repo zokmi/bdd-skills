@@ -9,7 +9,7 @@ import { readGitBlobs } from './git-blobs.mjs';
 import { commit, repoRoot } from './git-changes.mjs';
 import { checkScenarioIds, readDeclaredScenarioIds } from './module-index.mjs';
 import { readContract } from './parallel-contracts.mjs';
-import { checkoutMetadata, git, repoIdentity, treeEntriesAt, dirtyPaths, selectedCommitPaths, testedChanges, commitInfo, mapCommits, reachableCommits } from './verification-git.mjs';
+import { checkoutMetadata, git, repoIdentity, normalizedRemoteUrl, treeEntriesAt, dirtyPaths, selectedCommitPaths, testedChanges, commitInfo, mapCommits, reachableCommits } from './verification-git.mjs';
 import { captureWorktreeSnapshot, pinWorktreeSnapshot } from './worktree-snapshot.mjs';
 import { readVerificationDocument } from './verification-round.mjs';
 export { readVerificationRound } from './verification-round.mjs';
@@ -221,8 +221,6 @@ async function record(file, opts) {
   };
 }
 
-const normalizedUrl = url => url.trim().toLowerCase().replace(/\/+$/, '').replace(/\.git$/, '');
-
 function checkedScope(root, last, sameRepo, reasons) {
   if (!sameRepo || last.fileScope === 'base' || last.fileScope === 'commits-first-parent') return last;
   try {
@@ -255,7 +253,7 @@ async function check(last, depth, brief) {
   const repo = repoIdentity(root);
   const reasons = [];
   if (!hasEngineeringCoverage(last)) reasons.push('工程檢查缺少對應的受測來源與檔案版本，請依派工重新驗證');
-  const sameUrl = normalizedUrl(repo.url) === normalizedUrl(last.repo.url);
+  const sameUrl = normalizedRemoteUrl(repo.url) === normalizedRemoteUrl(last.repo.url);
   const sameRepo = sameUrl && (repo.url || last.repo.name === repo.name);
   if (!sameRepo) reasons.push('repo 不同：紀錄於 ' + last.repo.name + '（' + last.repo.url + '），目前為 ' + repo.name + '（' + repo.url + '）');
   const reachable = reachableCommits(root, head, last.commits, last.head, sameRepo && last.fileScope === 'base');
@@ -292,9 +290,11 @@ async function check(last, depth, brief) {
   }
   const modeChanged = p => recordedModes && recordedModes[p] !== modes[p];
   const changedFiles = files.filter(p => recordedFiles[p] !== blobs[p] || (blobs[p] !== null && modeChanged(p)));
-  const changedScenarios = scenarios.filter(s => !s.blob || s.blob !== blobs[s.path] || modeChanged(s.path)).map(s => s.path);
+  const changedScenarios = new Set();
+  for (const s of scenarios) if (!s.blob || s.blob !== blobs[s.path] || modeChanged(s.path)) changedScenarios.add(s.path);
   const dirty = dirtyPaths(root, paths);
-  if (changedScenarios.length) reasons.push(changedScenarios.length + ' 個情境檔與受測時不同或受測時未提交：' + changedScenarios.join('、'));
+  const changedScenarioPaths = [...changedScenarios];
+  if (changedScenarioPaths.length) reasons.push(changedScenarioPaths.length + ' 個情境檔與受測時不同或受測時未提交：' + changedScenarioPaths.join('、'));
   if (changedFiles.length) reasons.push(changedFiles.length + ' 個受測檔案的內容或檔案模式與受測時不同');
   if (dirty.length) reasons.push(dirty.length + ' 個受測檔案有未提交異動');
   if (last.dirtyPaths?.length) reasons.push('記錄時有未提交異動：' + last.dirtyPaths.join('、'));
@@ -307,7 +307,7 @@ async function check(last, depth, brief) {
   if (countOnly && !reasons.length) return { ...summary, sameCommitCount: last.commits.length };
   mapping ??= await mapCommits(root, head, last, depth, reachable);
   return { verdict: summary.verdict, reasons, recorded: summary.recorded, current: summary.current,
-    commits: mapping, changedFiles, changedScenarios, dirtyPaths: dirty };
+    commits: mapping, changedFiles, changedScenarios: changedScenarioPaths, dirtyPaths: dirty };
 }
 
 export function briefCheck(result, briefRerun, file, roundIndex, compactRound) {
