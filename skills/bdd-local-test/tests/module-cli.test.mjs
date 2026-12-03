@@ -689,6 +689,57 @@ test('tag comments and doc strings do not attach unrelated tags or allocate comm
   assert.equal(nextId(module), 'OR-06');
 });
 
+test('damaged UTF-8 cannot certify a Feature or allocate its next ID', t => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-feature-bytes-'));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  const dir = path.join(repo, '.bdd/modules/order');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'MODULE.md'), '---\nprefix: OR\npaths: src/**\n---');
+  const bytes = Buffer.concat([Buffer.from('@OR-01\nScenario: '), Buffer.from([0xff])]);
+  fs.writeFileSync(path.join(dir, 'test.feature'), bytes);
+  const [m] = moduleIndex(repo).modules;
+  assert.throws(() => m.features(), /UTF-8.*test\.feature/);
+  assert.throws(() => readDeclaredScenarioIds(bytes), /UTF-8/);
+  assert.throws(() => nextId(m), /UTF-8.*test\.feature/);
+  assert.deepEqual([...readDeclaredScenarioIds(Buffer.from('@OR-01\nScenario: \uFFFD'))], ['OR-01']);
+});
+
+test('impact folds repeated relative components before matching and excluding BDD output', () => {
+  const modules = [{ name: 'orders', paths: ['src/orders.js'] }];
+  const files = ['././src/./orders.js', 'src/orders.js', '././.bdd/run/output', 'src/../other/file'];
+  assert.deepEqual(findImpact(modules, files), { modules: [{ name: 'orders', files: ['src/orders.js'] }], unmatched: ['src/../other/file'] });
+  assert.deepEqual(findUnmatched(modules, files), ['src/../other/file']);
+});
+
+test('next-id resolves exact case and reports ambiguous module folders and duplicate manifests', t => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-module-case-'));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  initModuleRepo(repo);
+  const root = path.join(repo, '.bdd/modules');
+  const upper = path.join(root, 'Widget'), lower = path.join(root, 'widget');
+  const manifest = '---\nprefix: WD\npaths: src/**\n---';
+  fs.mkdirSync(upper, { recursive: true });
+  fs.writeFileSync(path.join(upper, 'MODULE.md'), manifest);
+  const folded = fs.existsSync(lower);
+  if (!folded) { fs.mkdirSync(lower); fs.writeFileSync(path.join(lower, 'MODULE.md'), manifest); }
+  const list = fs.readdirSync;
+  let duplicateManifest = false;
+  t.mock.method(fs, 'readdirSync', (dir, ...args) => {
+    const rows = list(dir, ...args);
+    const extra = folded && path.relative(dir, root) === '' ? ['Widget', 'widget']
+      : duplicateManifest && path.relative(dir, upper) === '' ? ['MODULE.md', 'module.md'] : null;
+    if (extra) rows.push(Object.assign(Object.create(rows.find(row => row.name === extra[0])), { name: extra[1] }));
+    return rows;
+  });
+  const log = t.mock.method(console, 'log', () => {});
+  const run = name => modulesCommand(['--repo', repo, '--next-id', '--module', name]);
+  assert.throws(() => run('WIDGET'), /大小寫不明確/);
+  assert.equal(run('widget'), 0);
+  assert.equal(JSON.parse(log.mock.calls.at(-1).arguments[0]).module, 'widget');
+  duplicateManifest = true;
+  assert.throws(() => run('Widget'), /多份 MODULE.md/);
+});
+
 test('mixed Feature line endings preserve scenario locations and fenced content at EOF', () => {
   const source = '\uFEFF@OR-01 @UI\rScenario: 開始\r\n```gherkin\n@OR-99\r\nScenario: literal\r```\n@OR-02 @API\r\nExample: 終點';
   const bytes = Buffer.from(source);

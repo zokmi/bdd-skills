@@ -7,6 +7,13 @@ const relative = (root, file) => path.relative(root, file).split(path.sep).join(
 const compare = (a, b) => a.localeCompare(b);
 const compareEntries = (a, b) => compare(a.name, b.name);
 export const modulePrefixPattern = /^[A-Z]{2,3}$/;
+const featureDecoder = new TextDecoder('utf-8', { fatal: true });
+
+function featureText(bytes, name) {
+  if (typeof bytes === 'string') return bytes;
+  try { return featureDecoder.decode(bytes); }
+  catch { throw new Error('Invalid UTF-8 in Feature' + (name ? ': ' + name : '')); }
+}
 
 function* metadataLines(file, buffer) {
   const fd = fs.openSync(file, 'r');
@@ -110,7 +117,7 @@ function scanFeature(bytes, feature, hashFeatures, declared) {
   let tags = [];
   let lastTagLine;
   let docString;
-  const text = bytes.toString('utf8');
+  const text = featureText(bytes, feature);
   const newline = /\r\n?|\n/g;
   let next, lineNumber = 0;
   do {
@@ -206,19 +213,23 @@ function moduleIndex(root, { hashFeatures = false, moduleName, retainedSources, 
     const relevant = entries.filter(entry => entry.isDirectory() ? remaining === undefined : wanted.test(entry.name));
     relevant.sort(compareEntries);
     const features = [], children = [];
-    let file;
+    let file, error;
     for (const entry of relevant) {
       const name = path.join(dir, entry.name);
       if (entry.isDirectory()) children.push(name);
       else if (entry.isFile() || (entry.isSymbolicLink() && fs.statSync(name, { throwIfNoEntry: false })?.isFile())) {
-        if (entry.name.toLowerCase() === 'module.md') file ??= name;
+        if (entry.name.toLowerCase() === 'module.md') {
+          if (file) error = '同一目錄有多份 MODULE.md：' + file + '、' + name;
+          else file = name;
+        }
         else features.push(name);
       }
     }
     if (file) {
       let fields = {};
-      let error;
-      try { fields = metadata(file, manifestBuffer ??= Buffer.allocUnsafe(8192), pathsOnly); } catch (err) { error = err.message; }
+      if (!error) {
+        try { fields = metadata(file, manifestBuffer ??= Buffer.allocUnsafe(8192), pathsOnly); } catch (err) { error = err.message; }
+      }
       let parsed;
       function* readFeatures(hash = hashFeatures) {
         for (const feature of features) yield readFeature(feature, root, hash, retainedSources);
@@ -235,7 +246,7 @@ function moduleIndex(root, { hashFeatures = false, moduleName, retainedSources, 
           }
           // All ID tags outside doc strings reserve numbers, even those without a heading.
           for (const feature of features) {
-            const source = fs.readFileSync(feature, 'utf8');
+            const source = featureText(fs.readFileSync(feature), feature);
             const markers = /(?:^|[\r\n])[^\S\r\n]*(@[^\r\n]*|"""|```)/g;
             let delimiter;
             for (const [, marker] of source.matchAll(markers)) {
@@ -379,7 +390,7 @@ function impactPaths(paths) {
   const files = new Set();
   for (const input of paths) {
     let file = input.includes('\\') ? input.replaceAll('\\', '/') : input;
-    if (file.startsWith('./')) file = file.slice(2);
+    if (file.includes('./')) file = file.replace(/(^|\/)(?:\.\/)+/g, '$1');
     if (file && !file.startsWith('.bdd/')) files.add(file);
   }
   return [...files].sort(compare);

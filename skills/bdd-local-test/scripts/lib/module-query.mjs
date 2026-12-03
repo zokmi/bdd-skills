@@ -84,7 +84,9 @@ export function modulesCommand(args) {
     return total ? 1 : 0;
   }
   if (v['next-id']) {
-    const [m] = moduleIndex(repo, { moduleName: v.module }).modules;
+    const { modules } = moduleIndex(repo, { moduleName: v.module });
+    const m = modules.length < 2 ? modules[0] : modules.find(item => item.name === v.module.replaceAll('\\', '/'));
+    if (!m && modules.length > 1) throw new Error('模組名稱大小寫不明確，請使用完整名稱：' + modules.map(item => item.name).join('、'));
     if (!m) throw new Error('找不到模組：' + v.module);
     if (m.error) throw new Error('模組的 MODULE.md 有錯誤：' + m.error);
     console.log(JSON.stringify({ module: m.name, prefix: m.prefix, next: nextId(m) }));
