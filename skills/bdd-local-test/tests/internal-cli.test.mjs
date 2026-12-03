@@ -215,6 +215,62 @@ test('gitignore checks without writing, preserves bytes, and is idempotent', t =
     firstFailure: null, trackedOutputCount: 0, firstTrackedOutput: null }]);
 });
 
+test('gitignore preserves binary rules and accepts managed markers quoted in comments', t => {
+  const { repo } = fixture(t);
+  const ignore = path.join(repo, '.gitignore');
+  for (const bytes of [Buffer.from('\uFEFF*.tmp\n', 'utf16le'), Buffer.from([0xff, 0xfe]), Buffer.from([0, 1, 2])]) {
+    fs.writeFileSync(ignore, bytes);
+    assert.throws(() => ensureGitignore(repo, false), /UTF-16 or binary/);
+    assert.deepEqual(fs.readFileSync(ignore), bytes);
+  }
+  const comment = '# documentation mentions # BEGIN bdd-skills managed ignores\n';
+  fs.writeFileSync(ignore, comment);
+  assert.equal(ensureGitignore(repo, false).updated, true);
+  assert.ok(fs.readFileSync(ignore, 'utf8').startsWith(comment));
+});
+
+test('gitignore counts one tracked output for all index stages and refreshes status after apply', t => {
+  const { repo } = fixture(t);
+  const file = '.bdd/run/REPORT.md';
+  const oid = execFileSync('git', ['-C', repo, 'hash-object', '-w', '--stdin'], { input: 'report', encoding: 'utf8' }).trim();
+  const original = childProcess.spawnSync;
+  let inserted = false;
+  const spy = t.mock.method(childProcess, 'spawnSync', (command, args, options) => {
+    if (!inserted && args.includes('ls-files') && fs.existsSync(path.join(repo, '.gitignore'))) {
+      execFileSync('git', ['-C', repo, 'update-index', '--index-info'], { input: [1, 2].map(stage => '100644 ' + oid + ' ' + stage + '\t' + file + '\n').join('') });
+      inserted = true;
+    }
+    return original(command, args, options);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.deepEqual(ensureGitignore(repo, false).trackedOutputs, [file]);
+    assert.ok(inserted);
+    assert.equal(ensureGitignore(repo, true, 'brief').trackedOutputCount, 1);
+  } finally {
+    spy.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test('gitignore rejects a successful check missing an entire result row', t => {
+  const { repo } = fixture(t);
+  ensureGitignore(repo, false);
+  const original = childProcess.spawnSync;
+  const spy = t.mock.method(childProcess, 'spawnSync', (command, args, options) => {
+    const result = original(command, args, options);
+    if (args.includes('--non-matching')) result.stdout = result.stdout.split('\0').slice(0, -5).join('\0') + '\0';
+    return result;
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => ensureGitignore(repo, true, 'brief'), /Incomplete git check-ignore/);
+  } finally {
+    spy.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
 test('gitignore reports tracked output and rolls back a conflicting nested rule', t => {
   const { repo, git, run } = fixture(t);
   const output = path.join(repo, '.bdd/run/REPORT.md');
