@@ -207,15 +207,21 @@ export function checkModifiedPaths(paths, editable) {
     if (literals && !/[\x60*?\[]/.test(pattern)) literals.add(pattern);
     else patterns.push(wildcard(pattern));
   }
-  let casePatterns;
+  let asciiLiterals, casePatterns;
   for (const file of paths) {
     if (path.win32.isAbsolute(file) || file.includes(':') || /(^|[\\/])\.\.([\\/]|$)/.test(file)) {
       throw new Error('Unsafe modified path: ' + file);
     }
     if (literals?.has(file) || patterns.some(re => re.test(file))) continue;
     if (literals && process.platform === 'win32') {
-      casePatterns ??= Array.from(literals, pattern => wildcard(pattern));
-      if (casePatterns.some(re => re.test(file))) continue;
+      // Non-Unicode regexp /i never folds a non-ASCII character into ASCII.
+      if (!/[^\x00-\x7f]/.test(file)) {
+        asciiLiterals ??= new Set(Array.from(literals).filter(s => !/[^\x00-\x7f]/.test(s)).map(s => s.toLowerCase()));
+        if (asciiLiterals.has(file.toLowerCase())) continue;
+      } else {
+        casePatterns ??= Array.from(literals).filter(s => /[^\x00-\x7f]/.test(s)).map(pattern => wildcard(pattern));
+        if (casePatterns.some(re => re.test(file))) continue;
+      }
     }
     throw new Error('Unauthorized modification: ' + file);
   }

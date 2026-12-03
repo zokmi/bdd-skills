@@ -99,10 +99,14 @@ function validateScope(groups, commonDir) {
       if (!repo) throw new Error('Expected absolute approved repo for group: ' + group.groupId);
       resolved.set(group.repo, repo);
     }
+    let previousFeature;
     for (const scenario of group.scenarios) {
-      if (path.win32.isAbsolute(scenario.feature) || /(^|[\\/])\.\.?([\\/]|$)|[\\:]/.test(scenario.feature) ||
-          scenario.feature.includes('//')) {
-        throw new Error('Expected a repo-relative feature path using forward slashes: ' + scenario.feature);
+      if (previousFeature !== scenario.feature) {
+        if (path.win32.isAbsolute(scenario.feature) || /(^|[\\/])\.\.?([\\/]|$)|[\\:]/.test(scenario.feature) ||
+            scenario.feature.includes('//')) {
+          throw new Error('Expected a repo-relative feature path using forward slashes: ' + scenario.feature);
+        }
+        previousFeature = scenario.feature;
       }
       if (!addOwner(approvedScenarioKey(scenario), repo)) {
         throw new Error('Duplicate approved scenario: ' + group.groupId + '/' + label(scenario));

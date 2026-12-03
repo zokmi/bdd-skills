@@ -763,6 +763,14 @@ test('review rechecks a shared checkout path before accepting its approved group
 
 test('invalid or ambiguous approved plans stop before assignments are created', t => {
   const { file, plan } = fixture(t);
+  const bulk = structuredClone(plan);
+  const row = bulk.groups[0].scenarios[0];
+  bulk.groups[0].scenarios = Array.from({ length: 256 }, (_, i) => ({ ...row, id: 'CASE-' + i }));
+  writeJson(file, bulk);
+  const absolute = t.mock.method(path.win32, 'isAbsolute', path.win32.isAbsolute);
+  loadApprovedPlan(file);
+  assert.equal(absolute.mock.calls.filter(call => call.arguments[0] === row.feature).length, 2);
+  absolute.mock.restore();
   const cases = [
     [p => { p.groups = []; }, /approved plan schema/],
     [p => { delete p.groups[0].revision; }, /approved plan schema/],

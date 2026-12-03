@@ -729,8 +729,13 @@ test('editable paths retain PowerShell string wildcard and literal rules', t => 
   const regexp = t.mock.method(globalThis, 'RegExp', RegExp);
   checkModifiedPaths(['src/item-62', 'src/example.js'], grants);
   assert.equal(regexp.mock.callCount(), 2, 'only the wildcard grants need a regex');
+  if (process.platform === 'win32') {
+    checkModifiedPaths(['SRC/ITEM-62'], grants);
+    assert.equal(regexp.mock.callCount(), 4, 'folded ASCII literals need no regex either');
+    checkModifiedPaths(['src/ς'], [...grants, 'src/Σ']);
+    assert.throws(() => checkModifiedPaths(['src/K'], [...grants, 'src/k']), /Unauthorized/);
+  }
   regexp.mock.restore();
-  if (process.platform === 'win32') checkModifiedPaths(['SRC/ITEM-62'], grants);
   assert.throws(() => checkModifiedPaths(['src/item-62'], [...grants, '[z-a]']), SyntaxError);
 });
 
@@ -767,6 +772,11 @@ test('Setext headings check the immediately preceding row when the underline is 
     ' ', '---', '  **Summary**  ', '===', 'recorded'];
   assert.deepEqual([...markdownAnchors(lines.join('\r\n'))], ['summary']);
   assert.deepEqual([...reportEvidence(lines.join('\n')).populated], ['summary']);
+  for (const separator of ['\n', '\r\n', '\r']) {
+    const report = ['\uFEFFActual results', '===', 'See [data](evidence/data.csv) and `[sample](fake.log)`.'].join(separator);
+    assert.deepEqual([...markdownAnchors(report)], ['actual-results']);
+    assert.deepEqual([...reportEvidence(report).attachments], ['evidence/data.csv']);
+  }
 });
 
 test('Markdown evidence fragments must identify a report heading or explicit anchor', t => {

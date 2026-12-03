@@ -161,7 +161,7 @@ function historicalFeatureReader(submissions) {
   }
   for (const { prepared, approved, bound } of submissions) {
     if (!bound || !approved.revision || !prepared || prepared.error ||
-        prepared.result.taskStatus !== 'completed' || prepared.result.blockers.length) continue;
+        !prepared.complete) continue;
     const { paths } = revision(prepared.repo, prepared.round.head);
     const seen = new Set();
     for (const s of prepared.result.scenarios) {
@@ -258,7 +258,7 @@ function checkResults(a, { root, result: r, repo, round, recorded }, historicalF
   for (const { id } of a.resources) {
     if (states.get(id.toLowerCase()) !== 1) throw new Error('Missing or duplicate resource state: ' + id);
   }
-  if (r.rerunScenarios.length) throw new Error('Pending rerun scenarios');
+  if (r.pendingRerun) throw new Error('Pending rerun scenarios');
   recheck();
   return { scenarios: results, engineering };
 }
@@ -277,8 +277,11 @@ function prepareGroupResults(root, a, group, issues, versions, { repo, repoId },
     issues.push(a.groupId + ': ' + err.message);
     return null;
   }
-  if (result.taskStatus !== 'completed' || result.blockers.length) issues.push(a.groupId + ': Task incomplete or unresolved blockers');
-  const prepared = { root, repo, result };
+  const complete = result.taskStatus === 'completed' && !result.blockers.length;
+  if (!complete) issues.push(a.groupId + ': Task incomplete or unresolved blockers');
+  const { scenarios, engineeringChecks, resourceStates } = result;
+  const prepared = { root, repo, complete,
+    result: { scenarios, engineeringChecks, resourceStates, pendingRerun: result.rerunScenarios.length > 0 } };
   try {
     const round = verificationRound(root, a, result, repo, approvedRevision, queries);
     group.version = { repo: round.repo, head: round.head, serviceVersion: result.execution.serviceVersion };

@@ -10,14 +10,14 @@ function headingSlug(title) {
 
 function* reportLines(text) {
   let start = text.charCodeAt(0) === 0xfeff ? 1 : 0;
-  if (text.includes('\r')) {
+  if (/\r(?!\n)/.test(text)) {
     for (const separator of text.matchAll(/\r\n?|\n/g)) {
       yield text.slice(start, separator.index);
       start = separator.index + separator[0].length;
     }
   } else {
     for (let end; (end = text.indexOf('\n', start)) !== -1; start = end + 1) {
-      yield text.slice(start, end);
+      yield text.slice(start, end > start && text.charCodeAt(end - 1) === 13 ? end - 1 : end);
     }
   }
   yield text.slice(start);
@@ -35,6 +35,12 @@ function scanReport(markdown, visitRow) {
   const nextSuffix = new Map();
   let fence, inComment = false, previous = '';
   for (let line of reportLines(markdown)) {
+    // Plain prose can still become a Setext heading or contain a Markdown link.
+    if (!fence && !inComment && line && !/^[ \t>#=~`-]/.test(line) && !line.includes('<')) {
+      if (visitRow) queueRow({ line, markup: line.includes('`') ? line.replace(/(`+)(.*?)\1/g, '') : line });
+      previous = line;
+      continue;
+    }
     line = line.replace(/^(?: {0,3}>[ \t]?)+/, '');
     const marker = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
     if (fence) {
