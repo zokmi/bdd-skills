@@ -212,6 +212,85 @@ function prepareTemplates(f, destination) {
   return { manifest, files, args: ['--templates', manifest, '--output-dir', destination] };
 }
 
+test('batch dispatch rejects malformed diagnostics and non-string Git object IDs', t => {
+  const { dir, repo, head, file, plan } = fixture(t);
+  const selection = path.join(dir, 'selection.json');
+  const batch = { issueScope: 'batch', runId: plan.runId, issue: '42', bddStatus: 'PENDING',
+    level: 'TARGETED', staticPassed: true, repo, base: head, head, revision: plan.groups[0].revision,
+    selected: plan.groups.map(({ scenarios: [s] }) => ({ feature: s.feature, scenarios: [{ ids: [s.id] }] })) };
+  function load(fields) {
+    writeJson(selection, { ...batch, ...fields });
+    writeJson(file, { ...plan, scope: 'batch', selections: [planReference(selection)] });
+    return loadApprovedPlan(file);
+  }
+  assert.equal(load({ lint: [], blockers: [] }).batchEvidence[0].base, head);
+  for (const field of ['lint', 'blockers']) assert.throws(() => load({ [field]: {} }), /not ready for dispatch/);
+  assert.throws(() => load({ base: [head] }), /Invalid batch selection repo, base or candidate revision/);
+});
+
+test('dispatch validates dependency names and cycles while permitting a known later group', t => {
+  const f = fixture(t);
+  const dest = path.join(f.dir, 'dispatch');
+  const { args, files } = prepareTemplates(f, dest);
+  const [a, b] = files.map(file => path.join(f.dir, file));
+  const first = JSON.parse(fs.readFileSync(a, 'utf8').replace(/^\uFEFF/, ''));
+  const second = JSON.parse(fs.readFileSync(b, 'utf8').replace(/^\uFEFF/, ''));
+  writeJson(a, { ...first, dependsOn: ['absent'] });
+  assert.match(f.run('--template', a).stderr, /Unknown dependency: A depends on absent/);
+  writeJson(a, { ...first, dependsOn: ['A'] });
+  assert.match(f.run('--template', a).stderr, /dependency cycle: A/);
+  writeJson(a, { ...first, dependsOn: ['B'] });
+  assert.equal(f.run('--template', a).status, 0);
+  writeJson(b, { ...second, dependsOn: ['A'] });
+  assert.match(f.run(...args).stderr, /dependency cycle/);
+  assert.equal(fs.existsSync(dest), false);
+  writeJson(b, second);
+  const good = f.run(...args);
+  assert.equal(good.status, 0, good.stderr);
+  const records = JSON.parse(good.stdout).assignments;
+  const secondRecord = JSON.parse(fs.readFileSync(records[1]));
+  writeJson(records[1], { ...secondRecord, dependsOn: ['A'] });
+  const preflight = f.run('--brief', ...records.flatMap(file => ['--assignment', file]));
+  assert.equal(preflight.status, 1);
+  assert.match(JSON.parse(preflight.stdout).firstIssue, /dependency cycle/);
+});
+
+test('multi-template publication checks final names as well as staging visibility', t => {
+  const f = fixture(t);
+  const destination = path.join(f.repo, 'dispatch');
+  fs.appendFileSync(path.join(f.repo, '.git/info/exclude'), '\n/dispatch/.bdd-staging-*/\n');
+  const { args } = prepareTemplates(f, destination);
+  const denied = f.run(...args);
+  assert.equal(denied.status, 2);
+  assert.match(denied.stderr, /visible in the reviewed checkout/);
+  assert.equal(fs.existsSync(destination), false);
+  assert.equal(f.git('status', '--porcelain'), '');
+  fs.appendFileSync(path.join(f.repo, '.git/info/exclude'), '/dispatch/groups/\n');
+  assert.equal(f.run(...args).status, 0);
+  assert.equal(f.git('status', '--porcelain'), '');
+});
+
+test('report and assignment preflight reject a plan replaced during the live Feature check', t => {
+  const f = fixture(t);
+  const { args } = prepareTemplates(f, path.join(f.dir, 'out'));
+  const delivered = f.run(...args);
+  assert.equal(delivered.status, 0, delivered.stderr);
+  const assignments = JSON.parse(delivered.stdout).assignments;
+  const read = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', function(file, ...rest) {
+    const bytes = read.call(this, file, ...rest);
+    if (typeof file === 'string' && file.endsWith('.feature')) fs.appendFileSync(f.file, ' ');
+    return bytes;
+  });
+  for (const query of [['--report'], assignments.flatMap(file => ['--assignment', file])]) {
+    writeJson(f.file, f.plan);
+    const response = f.run(...query);
+    assert.equal(response.status, 2);
+    assert.equal(response.stdout, '');
+    assert.match(response.stderr, /changed before publication/);
+  }
+});
+
 test('single dispatch preserves the reviewed checkout and checks the plan before publishing', t => {
   const f = fixture(t);
   const template = path.join(f.dir, 'group.json');

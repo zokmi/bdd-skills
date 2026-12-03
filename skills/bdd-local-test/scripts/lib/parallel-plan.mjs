@@ -7,6 +7,7 @@ import { approvedPlan, assignment } from './parallel-validators.mjs';
 import { captureApprovedRevision } from './approved-revision.mjs';
 import { validateBatchScope } from './approved-batch.mjs';
 import { repoRoot } from './git-changes.mjs';
+import { checkIgnoredPaths } from './gitignore.mjs';
 import { checkScenarioIds, readDeclaredScenarioIds } from './module-index.mjs';
 import { sha256File } from './mask-ledger.mjs';
 import { pathKey } from './summary-evidence.mjs';
@@ -261,6 +262,35 @@ function readTemplate(plan, groups, file) {
   return result;
 }
 
+// A single template can depend on an approved group dispatched later. Check the
+// available edges now; the complete preflight can see cycles across templates.
+function checkDependencies(groups, records, issues) {
+  if (!records.some(record => record.dependsOn.length)) return;
+  const remaining = new Map(records.map(record => [record.groupId, 0]));
+  const dependents = new Map();
+  for (const { groupId, dependsOn } of records) {
+    for (const source of new Set(dependsOn)) {
+      if (!groups.has(source)) issues.push('Unknown dependency: ' + groupId + ' depends on ' + source);
+      else if (remaining.has(source)) {
+        remaining.set(groupId, remaining.get(groupId) + 1);
+        if (!dependents.has(source)) dependents.set(source, []);
+        dependents.get(source).push(groupId);
+      }
+    }
+  }
+  const ready = [];
+  for (const [id, count] of remaining) if (count === 0) ready.push(id);
+  for (const id of ready) {
+    remaining.delete(id);
+    for (const child of dependents.get(id) ?? []) {
+      const count = remaining.get(child) - 1;
+      remaining.set(child, count);
+      if (!count) ready.push(child);
+    }
+  }
+  if (remaining.size) issues.push('Assignment groups blocked by a dependency cycle: ' + [...remaining.keys()].join(', '));
+}
+
 function generateAssignments(plan, files, complete) {
   const groups = new Map(plan.groups.map(group => [group.groupId, group]));
   const records = files.map(file => readTemplate(plan, groups, file));
@@ -273,6 +303,7 @@ function generateAssignments(plan, files, complete) {
     issues = liveRevisionIssues(plan.scope === 'batch' ? plan.groups : [group], records);
     compareGroup(plan, group, records[0], issues);
   }
+  checkDependencies(groups, records, issues);
   if (issues.length) throw new Error(issues.join('\n'));
   return records;
 }
@@ -312,6 +343,14 @@ function publishAssignments(plan, manifest, outputDir, relativeAssignments) {
       }
       return path.join(path.basename(resolved), 'coordination', 'attempt-' + attempt, 'assignment.json');
     });
+    for (const repo of new Set(plan.groups.map(group => approvedRepoKey(group.repo)))) {
+      const relative = path.relative(repo, root);
+      if (path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep)) continue;
+      const finalPaths = paths.map(file => path.join(relative, 'groups', file));
+      if (checkIgnoredPaths(repo, finalPaths).includes(false)) {
+        throw new Error('--output-dir would publish assignments visible in the reviewed checkout: ' + repo);
+      }
+    }
     staged = fs.mkdtempSync(path.join(destination, '.bdd-staging-'));
     for (const [index, file] of paths.entries()) {
       // Exclusive mkdir also detects group directory aliases on the actual filesystem.
@@ -373,6 +412,7 @@ function report(plan, output) {
   }
   const markdown = rows.join('\n');
   if (!output) {
+    checkPlanBeforePublication(plan);
     console.log(markdown);
     return;
   }
@@ -439,7 +479,9 @@ export function parallelPlan(args) {
         push(issue) { if (!this.length) this.firstIssue = issue; this.length++; },
       } : [];
       compareApprovedPlan(plan, records, issues);
+      checkDependencies(new Set(plan.groups.map(group => group.groupId)), records, issues);
       liveRevisionIssues(plan.groups, records, true, issues);
+      checkPlanBeforePublication(plan);
       const details = values.brief ? { issueCount: issues.length, firstIssue: issues.firstIssue } : { issues };
       console.log(JSON.stringify({ runId: plan.runId, approvedPlan: plan.reference, ...details }));
       if (issues.length) return 1;
