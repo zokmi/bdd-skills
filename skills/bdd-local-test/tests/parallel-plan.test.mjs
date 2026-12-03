@@ -8,6 +8,7 @@ import path from 'node:path';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { runParallelCommand } from './parallel-command-fixture.mjs';
 import { validateEngineeringChecks } from '../scripts/lib/engineering-checks.mjs';
 import { resolveNewOutput } from '../scripts/lib/write-new-file.mjs';
 import { approvedRepoKey, compareApprovedPlan, loadApprovedPlan, parallelPlan } from '../scripts/lib/parallel-plan.mjs';
@@ -147,7 +148,7 @@ function repositorySeed() {
   }
 }
 
-function fixture(t) {
+function fixture(t, { cliDispatch = false } = {}) {
   const { repo: source, head } = repositorySeed();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-approved-'));
   t.after(() => removeDirectory(dir));
@@ -168,6 +169,7 @@ function fixture(t) {
   template.groupId = 'A';
   Object.assign(template.target, { repo, workDir: repo, head });
   function run(...args) {
+    if (!cliDispatch) return runParallelCommand(t, parallelPlan, ['--plan', file, ...args]);
     return spawnSync(process.execPath, [cli, 'parallel-plan', '--plan', file, ...args], { encoding: 'utf8' });
   }
   return { dir, repo, git, head, file, plan, template, run };
@@ -199,7 +201,13 @@ test('multi-template batch publishes complete assignments with bounded revision 
   f.template.target.workDir = path.join(repo, '.bdd', 'modules');
   const { manifest, files, args } = prepareTemplates(f, destination);
   writeJson(manifest, [files[0], files[0]]);
-  assert.equal(f.run(...args).status, 2);
+  const invalidTrace = path.join(f.dir, 'invalid-dispatch-trace');
+  const invalid = spawnSync(process.execPath, [cli, 'parallel-plan', '--plan', f.file, ...args],
+    { encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: invalidTrace } });
+  assert.equal(invalid.status, 2, invalid.stderr);
+  assert.match(invalid.stderr, /duplicate assignment group/);
+  const invalidCalls = fs.readFileSync(invalidTrace, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line));
+  assert.ok(!invalidCalls.some(row => row.event === 'start' && row.argv.includes('status')));
   assert.ok(!fs.existsSync(destination));
   writeJson(manifest, files);
   const trace = path.join(f.dir, 'dispatch-trace');
@@ -364,7 +372,7 @@ test('an inaccessible workDir spelling cannot reuse a preceding valid subdirecto
 });
 
 test('normal CLI emits approved assignments and report rows and prevents partial dispatch', t => {
-  const { dir, repo, file, plan, template, run } = fixture(t);
+  const { dir, repo, file, plan, template, run } = fixture(t, { cliDispatch: true });
   const assertions = plan.groups[0].scenarios[0].assertions;
   assertions.push({ ...assertions[0], expected: '清單已更新' });
   writeJson(file, plan);
@@ -637,6 +645,11 @@ test('bound assignments reject drift in scope, owner, assertions and the reviewe
     runId: plan.runId, groupId: g.groupId, target: template.target,
     scenarios: g.scenarios, approvedPlan: approved.reference,
   }));
+  const rows = approved.groups[0].scenarios;
+  const scenarioMap = rows.map = t.mock.fn(Array.prototype.map);
+  assert.deepEqual(compareApprovedPlan(approved, records), []);
+  assert.equal(scenarioMap.mock.callCount(), 0, 'matching rows do not allocate a keyed comparison');
+  delete rows.map;
   const cases = [
     [a => { a.runId = 'another-run'; }, /runId mismatch/],
     [a => { a.groupId = 'B'; }, /duplicate assignment group/],
@@ -788,6 +801,8 @@ test('batch dispatch rejects a real but stale ID at review, template, preflight 
     [p => { p.bddStatus = 'SKIPPED'; }, /ready/],
     [p => { p.revision.dirtySha256 = 'a'.repeat(64); }, /checkout and revision/],
     [p => { p.selected[0].feature = 'wrong.feature'; }, /Missing selected scenario: wrong.feature/],
+    [p => { p.selected.push(p.selected[0]); }, /Duplicate batch scenario/],
+    [p => { p.selected[0].scenarios[0].ids.push('unknown', 'unknown'); }, /Duplicate batch scenario/],
   ]) {
     const changed = structuredClone(candidate);
     edit(changed);

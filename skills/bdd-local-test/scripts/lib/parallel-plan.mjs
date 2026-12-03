@@ -141,12 +141,17 @@ function compareGroup(plan, group, actual, issues, resolveKey = approvedRepoKey)
     issues.push('Assigned engineering checks differ from the approved group: ' + group.groupId);
   }
 
+  // Templates carry the approved rows directly. Serialized assignments normally
+  // keep that order too, so allocate the keyed comparison only for a difference.
+  const exact = plan.scope === 'batch';
+  if (group.scenarios === actual.scenarios || (group.scenarios.length === actual.scenarios.length &&
+      group.scenarios.every((scenario, i) => sameApprovedScenario(scenario, actual.scenarios[i], exact)))) return;
   const remaining = new Map(group.scenarios.map(s => [approvedScenarioKey(s), s]));
   for (const scenario of actual.scenarios) {
     const key = approvedScenarioKey(scenario);
     const planned = remaining.get(key);
     if (!planned) issues.push('Unexpected or duplicate assigned scenario: ' + group.groupId + '/' + label(scenario));
-    else if (!sameApprovedScenario(planned, scenario, plan.scope === 'batch')) {
+    else if (!sameApprovedScenario(planned, scenario, exact)) {
       issues.push('Approved scenario path, ID, kind or assertions differ: ' + group.groupId + '/' + label(scenario));
     }
     remaining.delete(key);
@@ -250,7 +255,8 @@ function generateAssignments(plan, files, complete) {
   const records = files.map(file => readTemplate(plan, groups, file));
   let issues;
   if (complete) {
-    issues = compareApprovedPlan(plan, records).concat(liveRevisionIssues(plan.groups, [], false));
+    issues = compareApprovedPlan(plan, records);
+    if (!issues.length) issues = liveRevisionIssues(plan.groups, [], false);
   } else {
     const group = groups.get(records[0].groupId);
     issues = liveRevisionIssues(plan.scope === 'batch' ? plan.groups : [group], records);

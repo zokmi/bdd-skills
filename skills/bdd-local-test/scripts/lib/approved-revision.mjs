@@ -35,8 +35,15 @@ function fileDigest(file, stat, buffers) {
   const fd = fs.openSync(file, flags);
   try {
     if (!sameFile(stat, fs.fstatSync(fd, { bigint: true }))) throw changedWhileReading();
-    let size;
-    while ((size = fs.readSync(fd, buffer, 0, buffer.length, null)) > 0) hash.update(buffer.subarray(0, size));
+    // The final metadata check detects growth or replacement. Read exactly the
+    // sampled bytes so a checkout with many small files needs no extra EOF reads.
+    let remaining = Number(stat.size);
+    while (remaining > 0) {
+      const length = fs.readSync(fd, buffer, 0, Math.min(remaining, buffer.length), null);
+      if (length === 0) throw changedWhileReading();
+      hash.update(buffer.subarray(0, length));
+      remaining -= length;
+    }
   } finally {
     fs.closeSync(fd);
   }

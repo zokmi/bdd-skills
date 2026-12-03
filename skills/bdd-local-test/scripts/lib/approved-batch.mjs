@@ -31,22 +31,31 @@ function readSelection(reference, runId) {
       revision?.head !== head || (revision.dirtySha256 !== null && !sha256.test(revision.dirtySha256))) {
     throw new Error('Invalid batch selection repo, base or candidate revision: ' + reference.path);
   }
-  const expected = new Set();
-  for (const { feature, scenarios } of selection.selected) {
+  return { repo, base, revision, issue: selection.issue, selected: selection.selected, engineering };
+}
+
+function compareSelected(selected, approvedIds, file) {
+  const missing = [];
+  for (const { feature, scenarios } of selected) {
     if (typeof feature !== 'string' || !feature || !Array.isArray(scenarios) || !scenarios.length) {
-      throw new Error('Expected selected scenarios in batch selection: ' + reference.path);
+      throw new Error('Expected selected scenarios in batch selection: ' + file);
     }
     for (const { ids } of scenarios) {
       if (!Array.isArray(ids) || !ids.length) throw new Error('Missing batch scenario ID in ' + feature);
       for (const id of ids) {
         if (typeof id !== 'string' || !id.trim()) throw new Error('Invalid batch scenario ID in ' + feature);
         const key = scenarioKey(feature, id);
-        if (expected.has(key)) throw new Error('Duplicate batch scenario: ' + display(key));
-        expected.add(key);
+        const matched = approvedIds.get(key);
+        if (matched === true) throw new Error('Duplicate batch scenario: ' + display(key));
+        if (matched === undefined) missing.push('Missing selected scenario: ' + display(key));
+        approvedIds.set(key, true);
       }
     }
   }
-  return { repo, base, revision, issue: selection.issue, expected, engineering };
+  for (const [key, matched] of approvedIds) {
+    if (!matched) missing.push('Unexpected approved scenario: ' + display(key));
+  }
+  return missing;
 }
 
 // Match the union of every group's scenarios to the immutable output of quality-plan.
@@ -56,9 +65,9 @@ export function validateBatchScope(plan, commonDir) {
   const approved = new Map();
   for (const group of plan.groups) {
     const key = candidate(group.repo, group.revision);
-    if (!approved.has(key)) approved.set(key, { ids: new Set(), checks: new Map() });
+    if (!approved.has(key)) approved.set(key, { ids: new Map(), checks: new Map() });
     const { ids, checks } = approved.get(key);
-    for (const s of group.scenarios) ids.add(scenarioKey(s.feature, s.id));
+    for (const s of group.scenarios) ids.set(scenarioKey(s.feature, s.id), false);
     for (const check of group.engineeringChecks ?? []) checks.set(check.id, check);
   }
   let issue;
@@ -74,11 +83,7 @@ export function validateBatchScope(plan, commonDir) {
     if (checks.size !== selection.engineering.length || selection.engineering.some(c => !isDeepStrictEqual(c, checks.get(c.id)))) {
       throw new Error('Approved engineering checks differ from the batch selection for ' + selection.repo);
     }
-    const differences = [];
-    for (const key of selection.expected) {
-      if (!ids.delete(key)) differences.push('Missing selected scenario: ' + display(key));
-    }
-    for (const key of ids) differences.push('Unexpected approved scenario: ' + display(key));
+    const differences = compareSelected(selection.selected, ids, reference.path);
     if (differences.length) {
       throw new Error('Approved plan differs from batch selection for ' + selection.repo + '\n' + differences.join('\n'));
     }

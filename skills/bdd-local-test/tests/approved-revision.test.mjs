@@ -159,12 +159,29 @@ test('captures a large dirty file in bounded sequential reads, including the las
   fs.truncateSync(file, size);
   const reads = t.mock.method(fs, 'readSync');
   const first = capture().dirtySha256;
-  assert.ok(reads.mock.callCount() >= 2 && reads.mock.callCount() <= 10, 'large file reads: ' + reads.mock.callCount());
+  assert.equal(reads.mock.callCount(), 9, 'read each chunk once including the one-byte tail');
   assert.ok(reads.mock.calls.every(call => call.arguments[3] <= 1024 * 1024));
   const fd = fs.openSync(file, 'r+');
   try { fs.writeSync(fd, Buffer.from([1]), 0, 1, size - 1); }
   finally { fs.closeSync(fd); }
   assert.notEqual(capture().dirtySha256, first);
+});
+
+test('dirty snapshots read each small file once and detect a premature EOF', t => {
+  const { write, capture } = fixture(t);
+  write('first', 'one');
+  write('second', 'two');
+  write('empty', '');
+  const read = fs.readSync;
+  let calls = 0;
+  const reads = t.mock.method(fs, 'readSync', function (...args) {
+    calls++;
+    return read.apply(this, args);
+  });
+  assert.match(capture().dirtySha256, /^[0-9a-f]{64}$/);
+  assert.equal(calls, 2);
+  reads.mock.mockImplementation(() => 0);
+  assert.throws(capture, /changed while capturing/);
 });
 
 test('binds the checked-out submodule revision and its actual dirty content', t => {
