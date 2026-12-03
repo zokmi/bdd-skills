@@ -33,8 +33,8 @@ async function checkLeftovers(archive) {
   }
 }
 
-async function indexedArchive(index, archive) {
-  const [state] = await readArchiveStates(index, { archive });
+async function indexedArchive(index, archive, lockedStat) {
+  const [state] = await readArchiveStates(index, { archive }, lockedStat);
   if (!state) throw new Error('索引裡沒有這個封存檔：' + archive);
   return state;
 }
@@ -64,12 +64,20 @@ function sourceDirectory(files, root, folder) {
   return folder ?? inferred ?? root;
 }
 
-function blockedImages(logicalFiles) {
+function blockedImages(files) {
   const candidates = [];
-  for (const { name } of logicalFiles) if (isWebpCandidate(name)) candidates.push(name);
-  if (!candidates.length) return [];
-  const names = new Set(logicalFiles.map(file => file.name.toLowerCase()));
-  if (candidates.some(name => !names.has(webpDestination(name).toLowerCase()))) return null;
+  const missing = new Set();
+  for (const { name } of files.values()) {
+    if (isWebpCandidate(name)) {
+      candidates.push(name);
+      missing.add(webpDestination(name).toLowerCase());
+    }
+  }
+  if (!missing.size) return [];
+  for (const { name } of files.values()) {
+    if (/\.webp$/i.test(name) && missing.delete(name.toLowerCase()) && !missing.size) break;
+  }
+  if (missing.size) return null;
   return candidates.sort().map(file => ({ file, reason: 'name-conflict' }));
 }
 
@@ -80,35 +88,37 @@ export async function stageArchiveEntries(snapshot, staging, indexedTopic, { ski
     const { files, folder, manifest } = await planArchiveInventory(zip.entries, virtualRoot, { includeFileRecords: true });
     const source = sourceDirectory(files, virtualRoot, folder);
     const topic = safePathComponent(source === virtualRoot ? indexedTopic : path.basename(source));
-    const logicalFiles = Array.from(files.values(), item => ({ item, name: path.relative(source, item.file).split(path.sep).join('/') }));
-    const skipped = skipStagingWithoutImages ? blockedImages(logicalFiles) : null;
+    const prefix = source + path.sep;
+    for (const item of files.values()) {
+      const relative = item.file.startsWith(prefix) ? item.file.slice(prefix.length) : path.relative(source, item.file);
+      item.name = relative.replaceAll(path.sep, '/');
+      if (item.original && item.expectedHash) item.original.verifyAlias = true;
+    }
+    const skipped = skipStagingWithoutImages ? blockedImages(files) : null;
+    const entries = [];
     let count = 0;
-    for (const { item, name } of logicalFiles) {
+    for (const item of files.values()) {
+      const { name } = item;
       if (item.entry) {
         if (skipped === null) {
           item.staged = path.join(staging, 'payload-' + count++);
           item.hash = await stageEntry(item.entry, item.staged);
-        } else if (manifest?.files) {
+        } else if (item.expectedHash || item.verifyAlias) {
           item.hash = await hashStream(await item.entry.open());
         } else {
-          // Legacy ZIPs can have no per-file digests to compare. Drain every entry
-          // to validate its complete size and CRC even when no conversion is possible.
+          // Legacy manifests may attest to only some payloads. Still check every size and CRC.
           for await (const _ of await item.entry.open()) { /* consume */ }
         }
       }
       // The inventory lists physical ZIP entries first. Aliases reuse their bytes while retaining individual metadata.
       const payload = item.original ?? item;
       if (item.expectedHash && payload.hash !== item.expectedHash) throw new Error('還原後內容不符：' + name);
+      if (skipped === null) {
+        const { size, sha256, ...extra } = item.record ?? {};
+        entries.push({ name, path: payload.staged, sha256: payload.hash, size: item.size, mtime: item.mtime, extra });
+      }
     }
-    if (skipped !== null) return { entries: [], topic, manifest, skipped };
-
-    const entries = logicalFiles.map(({ item, name }) => {
-      const payload = item.original ?? item;
-      const extra = { ...item.record };
-      delete extra.size;
-      delete extra.sha256;
-      return { name, path: payload.staged, sha256: payload.hash, size: item.size, mtime: item.mtime, extra };
-    });
+    if (skipped !== null) return { entries, topic, manifest, skipped };
     entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
     return { entries, topic, manifest };
   } finally { await zip.close(); }
@@ -131,7 +141,7 @@ async function backupOriginal(archive, backup) {
 async function replaceArchive(index, archive, replacement, event) {
   const backup = archive + '.bak';
   await withIndexLock(index, async stat => {
-    const current = await indexedArchive(index, archive);
+    const current = await indexedArchive(index, archive, stat);
     if (String(current.sha256).toUpperCase() !== event.previousSha256) {
       throw new Error('重新壓縮期間封存索引已變更，請重試：' + archive);
     }

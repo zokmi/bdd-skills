@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import crypto, { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
@@ -87,7 +87,7 @@ test('stages one physical payload for 64 logical files and checks the hash of ea
   const folder = path.join(staging, 'src', manifest.topic);
   const relative = t.mock.method(path, 'relative');
   const { entries } = await stageArchiveEntries(f.archive, staging, 'indexed topic');
-  assert.equal(relative.mock.calls.filter(({ arguments: [a, b] }) => a === folder && b === folder).length, 0);
+  assert.equal(relative.mock.calls.filter(({ arguments: [a] }) => a === folder).length, 0);
   relative.mock.restore();
   assert.deepEqual(entries.map(e => e.name).sort(), [...names].sort());
   assert.equal((await readdir(staging)).length, 1);
@@ -215,6 +215,33 @@ test('verification without source images rejects corrupt payloads and mismatched
     await assert.rejects(recompressCommand(['--archive', f.archive]), failure === 'alias' ? /內容不符.*copy.webp/ : /CRC32/);
     assert.deepEqual(await readFile(f.index), index);
     assert.deepEqual(await readFile(f.archive), expected);
+  }
+});
+
+test('partial legacy manifests hash only payloads attested by a file or an alias', async t => {
+  const names = ['unlisted.bin', 'direct.bin', 'alias-target.bin'];
+  const manifest = { topic: 'old', aliases: { 'copy.bin': names[2] },
+    files: { 'direct.bin': { sha256: sha(names[1]) }, 'copy.bin': { sha256: sha(names[2]) } } };
+  const records = names.map(name => ({ name: 'old/' + name, data: Buffer.from(name), compress: false }));
+  records.push({ name: 'old/bdd-manifest.json', data: Buffer.from(JSON.stringify(manifest)) });
+  const f = await archiveFixture(t, records);
+  const staging = path.join(f.root, 'stage');
+  await mkdir(staging);
+  const hashes = t.mock.method(crypto, 'createHash');
+  syncBuiltinESMExports();
+  try {
+    const verify = () => stageArchiveEntries(f.archive, staging, 'old', { skipStagingWithoutImages: true });
+    assert.deepEqual((await verify()).skipped, []);
+    assert.equal(hashes.mock.callCount(), 2);
+    const corrupt = await readFile(f.archive);
+    const offset = corrupt.indexOf(Buffer.from(names[0]), corrupt.indexOf(Buffer.from(names[0])) + names[0].length);
+    assert.ok(offset >= 0);
+    corrupt[offset] ^= 1;
+    await writeFile(f.archive, corrupt);
+    await assert.rejects(verify(), /CRC32/);
+  } finally {
+    hashes.mock.restore();
+    syncBuiltinESMExports();
   }
 });
 
