@@ -142,6 +142,11 @@ test('archive batches conversions, reuses validated images by content and format
     const revised = await optimizeImages(complex, ledger, 'auto', dir, []);
     assert.equal(complex[1].data.toString(), complexLinks('.webp'));
     assert.equal(revised.rewrittenLinks['links.md'], 2);
+    const stalePath = path.join(dir, 'stale-alias.png');
+    await writeFile(stalePath, 'valid');
+    const stale = await fileEntry('evidence/stale-alias.png', stalePath);
+    await writeFile(stalePath, 'edited after inventory');
+    await assert.rejects(optimizeImages([common, stale], ledger, 'auto', dir, []), /來源已變動：evidence\/stale-alias\.png/);
     const invalidSource = path.join(dir, 'bad.png');
     await writeFile(invalidSource, 'directory');
     const invalid = await fileEntry('evidence/bad.png', invalidSource);
@@ -267,6 +272,33 @@ test('Pillow keeps transparent RGB exact and rejects unsupported depths, oversiz
     '        assert codec["_same_rgba"](a,b) == (a.tobytes() == b.tobytes())',
     'result = codec["convert"](str(src),str(dst))',
     'assert result["identical"] and result["webpBytes"] < result["sourceBytes"]',
+    'alias = folder / "same.png"; alias.hardlink_to(src)',
+    'original = src.read_bytes()',
+    'for same in [src, alias]:',
+    '    try: codec["convert"](src,same)',
+    '    except ValueError as error: assert "same file" in str(error)',
+    '    else: raise AssertionError("source was overwritten")',
+    '    assert src.read_bytes() == original',
+    'with Image.new("RGB",(100,50),"blue") as image:',
+    '    oriented = folder / "orientation.jpg"; exif = Image.Exif(); exif[274] = 6; image.save(oriented,exif=exif)',
+    '    try: codec["convert"](oriented,folder/"rotated.webp")',
+    '    except ValueError as error: assert "orientation" in str(error)',
+    '    else: raise AssertionError("rotated source was flattened")',
+    '    assert not (folder/"rotated.webp").exists()',
+    '    from PIL import ImageCms',
+    '    icc = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()',
+    '    profiled = folder / "profile.png"; image.save(profiled,icc_profile=icc)',
+    '    assert codec["convert"](profiled,dst)["identical"]',
+    '    with Image.open(dst) as image_out: assert image_out.info["icc_profile"] == icc',
+    'import random',
+    'with Image.frombytes("RGB",(128,128),random.Random(7).randbytes(128*128*3)) as noise:',
+    '    jpg = folder / "noise.jpg"; noise.save(jpg,quality=20)',
+    'from unittest.mock import Mock',
+    'rgba = Mock(wraps=codec["_rgba"])',
+    'with patch.dict(codec["convert"].__globals__, {"_rgba": rgba}):',
+    '    result = codec["convert"](jpg,dst,only_smaller=True)',
+    '    assert result["notSmaller"] and result["webpBytes"] >= result["sourceBytes"]',
+    '    assert rgba.call_count == 1, "unneeded WebP decode"',
   ].join('\n'), helper, dir], { encoding: 'utf8', windowsHide: true });
   assert.equal(check.status, 0, check.stderr);
 });

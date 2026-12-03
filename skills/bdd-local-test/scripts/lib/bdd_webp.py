@@ -45,6 +45,8 @@ def _rgba(path, image_format):
                 raise ValueError("image exceeds the pixel limit for lossless WebP")
             if getattr(im, "n_frames", 1) != 1:
                 raise ValueError("only single-frame images can be converted to lossless WebP")
+            if "exif" in im.info and im.getexif().get(274, 1) != 1:
+                raise ValueError("EXIF orientation affects the displayed image")
             if im.mode not in ("1", "L", "LA", "P", "RGB", "RGBA"):
                 raise ValueError("unsupported image mode for lossless WebP: " + im.mode)
             if im.mode == "RGBA":
@@ -88,7 +90,7 @@ def _same_rgba(original, restored):
     return True
 
 
-def convert(src, dst, source_extension=None):
+def convert(src, dst, source_extension=None, only_smaller=False):
     """把 src 無損轉成 dst（WebP），回報是否逐像素一致與前後大小。"""
     from PIL import __version__
     if not _supported_pillow(__version__):
@@ -97,23 +99,25 @@ def convert(src, dst, source_extension=None):
     image_format = INPUT_FORMATS.get(extension.lower())
     if image_format is None:
         raise ValueError("unsupported image file extension for lossless WebP")
+    if os.path.exists(dst) and os.path.samefile(src, dst):
+        raise ValueError("source and destination refer to the same file")
     with _rgba(src, image_format) as original:
         os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
-        original.save(dst, "WEBP", lossless=True, quality=100, method=4, exact=True)
+        profile = original.info.get("icc_profile") or b""
+        original.save(dst, "WEBP", lossless=True, quality=100, method=4, exact=True, icc_profile=profile)
+        sizes = {"sourceBytes": os.path.getsize(src), "webpBytes": os.path.getsize(dst)}
+        if only_smaller and sizes["webpBytes"] >= sizes["sourceBytes"]:
+            return {"notSmaller": True, **sizes}
         with _rgba(dst, "WEBP") as restored:
-            identical = _same_rgba(original, restored)
-    return {
-        "identical": identical,
-        "sourceBytes": os.path.getsize(src),
-        "webpBytes": os.path.getsize(dst),
-    }
+            identical = profile == (restored.info.get("icc_profile") or b"") and _same_rgba(original, restored)
+    return {"identical": identical, **sizes}
 
 
 def batch():
     for line in sys.stdin:
         try:
             request = json.loads(line)
-            result = convert(request["source"], request["destination"], request.get("sourceExtension"))
+            result = convert(request["source"], request["destination"], request.get("sourceExtension"), request.get("onlySmaller") is True)
         except Exception as exc:
             result = {"error": str(exc)}
         print(json.dumps(result), flush=True)

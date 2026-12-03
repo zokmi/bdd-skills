@@ -56,13 +56,17 @@ async function pillowBatch(command, args) {
   return {
     async convert(source, destination, sourceExtension) {
       try {
-        await new Promise((resolve, reject) => child.stdin.write(JSON.stringify({ source, destination, sourceExtension }) + '\n',
+        await new Promise((resolve, reject) => child.stdin.write(JSON.stringify({ source, destination, sourceExtension, onlySmaller: true }) + '\n',
           err => err ? reject(err) : resolve()));
         return readResponse();
       } catch { return {}; }
     },
     close,
   };
+}
+
+async function verifyImageSource(entry, input) {
+  if (await hashStream(createReadStream(input, sequentialReadOptions(entry.size))) !== entry.sha256) throw new Error(`封存時來源已變動：${entry.name}`);
 }
 
 async function convertImage(entry, batch, staging, cacheKey, privateInputs) {
@@ -72,9 +76,10 @@ async function convertImage(entry, batch, staging, cacheKey, privateInputs) {
   const output = path.join(staging, cacheKey + '.webp');
   if (!privateInputs) await copyFile(entry.path, input, constants.COPYFILE_FICLONE);
   try {
-    if (await hashStream(createReadStream(input, sequentialReadOptions(entry.size))) !== entry.sha256) throw new Error(`封存時來源已變動：${entry.name}`);
+    await verifyImageSource(entry, input);
     // Recompressed aliases share a private payload. Decode each using its logical extension.
     const result = await batch.convert(input, output, privateInputs ? extension : undefined);
+    if (result.notSmaller === true) return { reason: 'not-smaller' };
     if (result.identical === false) return { reason: 'not-identical' };
     if (result.identical !== true) return { reason: 'encoder-failed' };
     const image = await fileEntry('', output, {}, entry.size);
@@ -222,6 +227,9 @@ export async function optimizeImages(entries, ledger, setting, staging, warnings
       if (!cache.has(cacheKey)) {
         if (typeof staging === 'function') staging = await staging();
         cache.set(cacheKey, await convertImage(entry, batch, staging, cacheKey, privateInputs));
+      } else if (!privateInputs && cache.get(cacheKey).image) {
+        // A second checkout file may have been edited since both were inventoried.
+        await verifyImageSource(entry, entry.path);
       }
       const { image, reason } = cache.get(cacheKey);
       if (reason) { webp.skipped.push({ file: entry.name, reason }); continue; }
