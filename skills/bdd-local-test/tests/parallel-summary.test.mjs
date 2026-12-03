@@ -804,6 +804,37 @@ test('Markdown evidence fragments must identify a report heading or explicit anc
   }
 });
 
+test('HTML report evidence reads actual element attributes and leaves code samples out', async () => {
+  const { markdownAnchors, reportEvidence } = await import('../scripts/lib/report-anchors.mjs');
+  const report = [
+    '## HTML',
+    '<img href="wrong.txt" alt="2 > 1" SRC="evidence/screen.png" src="duplicate.png">',
+    '<a src="wrong.txt" href="evidence/log.csv" title="[unused](sample.json)">log</a>',
+    '<span data.note="example id=phantom [unused](sample.txt)" id="observed">value</span>',
+    '<img-preview src="fiction.png">', '\\<img src="escaped.png">',
+    'See `a ``` [unused](example.txt) z` and [actual](extra.log).',
+    '![file](<picture>)', '[download]: <report.txt>', '[download]',
+    '## Unfilled', '<span title="a > b"></span>',
+  ].join('\n');
+  assert.deepEqual([...markdownAnchors(report)], ['html', 'observed', 'unfilled']);
+  const { populated, attachments } = reportEvidence(report);
+  assert.deepEqual([...attachments], ['evidence/screen.png', 'evidence/log.csv', 'extra.log', 'picture', 'report.txt']);
+  assert.deepEqual([...populated], ['html', 'observed']);
+  const adjacent = ['![caption]<i></i>(evidence/missing.png)', '!<span></span>[link](data:image/png;base64,AAA)',
+    '![<b>label</b>](evidence/actual.png)'].join('\n');
+  assert.deepEqual([...reportEvidence(adjacent).attachments], ['evidence/actual.png']);
+});
+
+test('literal backtick examples and thematic breaks leave later evidence sections visible', async () => {
+  const { markdownAnchors, reportEvidence } = await import('../scripts/lib/report-anchors.mjs');
+  const report = ['---', '===', '', '***', '---', '',
+    '```snippet `sample`', '## Observed', '[log](run.log)', '```md', '# Sample', '[fake](fake.log)', '```'].join('\n');
+  assert.deepEqual([...markdownAnchors(report)], ['observed']);
+  const { populated, attachments } = reportEvidence(report);
+  assert.deepEqual([...populated], ['observed']);
+  assert.deepEqual([...attachments], ['run.log']);
+});
+
 test('report-only evidence requires section contents and collects referenced local attachments', async t => {
   const { reportEvidence } = await import('../scripts/lib/report-anchors.mjs');
   const plainLine = 'Actual response contained three rows.';

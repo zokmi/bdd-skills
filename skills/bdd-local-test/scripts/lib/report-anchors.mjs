@@ -1,9 +1,38 @@
 import path from 'node:path';
 
+const htmlTag = /<(\/?)([A-Za-z][\w:-]*)(?=\s|\/?>)(?:[^>"']|"[^"]*"|'[^']*')*>/g;
+const thematicBreak = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|(?:-[ \t]*){3,})$/;
+
+function escapedAt(text, index) {
+  let start = index;
+  while (start && text[start - 1] === '\\') start--;
+  return (index - start) % 2 === 1;
+}
+
+// Only a run of exactly the same length can close a code span. Unpaired runs remain literal.
+function withoutCodeSpans(line) {
+  if (!line.includes('`')) return line;
+  const runs = [...line.matchAll(/`+/g)];
+  const nextByLength = new Map(), next = [];
+  for (let i = runs.length - 1; i >= 0; i--) {
+    const length = runs[i][0].length;
+    next[i] = nextByLength.get(length);
+    nextByLength.set(length, i);
+  }
+  let start = 0, result = '';
+  for (let i = 0; i < runs.length; i++) {
+    if (next[i] === undefined || escapedAt(line, runs[i].index)) continue;
+    result += line.slice(start, runs[i].index) + ' ';
+    i = next[i];
+    start = runs[i].index + runs[i][0].length;
+  }
+  return start ? result + line.slice(start) : line;
+}
+
 // Report evidence uses Markdown heading fragments or explicit HTML anchors.
 function headingSlug(title) {
   const visible = /[[<&*_]/.test(title) ? title.replace(/!?\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)/g, '$1')
-    .replace(/<\/?[A-Za-z][^>]*>/g, '').replace(/&(?:amp|lt|gt|quot|apos);/g, '')
+    .replace(htmlTag, '').replace(/&(?:amp|lt|gt|quot|apos);/g, '')
     .replace(/(\*\*|__)(.+?)\1/g, '$2').replace(/(?<![\p{L}\p{N}])_([^_]+)_(?![\p{L}\p{N}])/gu, '$1') : title;
   return visible.trim().toLowerCase().replace(/[^\p{L}\p{M}\p{N}\p{Pc} -]/gu, '').replaceAll(' ', '-');
 }
@@ -39,7 +68,7 @@ function scanReport(markdown, visitRow) {
     if (!visitRow && fence && !line.includes(fence[0])) continue;
     // Plain prose can still become a Setext heading or contain a Markdown link.
     if (!fence && !inComment && line && !/^[ \t>#=~`-]/.test(line) && !line.includes('<')) {
-      if (visitRow) queueRow({ line, markup: line.includes('`') ? line.replace(/(`+)(.*?)\1/g, '') : line });
+      if (visitRow) queueRow({ line, markup: withoutCodeSpans(line) });
       previous = line;
       continue;
     }
@@ -50,7 +79,9 @@ function scanReport(markdown, visitRow) {
       else if (visitRow && line.trim()) queueRow({ code: true, line });
       continue;
     }
-    if (!inComment && marker) { fence = marker[1]; previous = ''; continue; }
+    if (!inComment && marker && (marker[1][0] === '~' || !marker[2].includes('`'))) {
+      fence = marker[1]; previous = ''; continue;
+    }
     if (inComment) {
       const end = line.indexOf('-->');
       if (end === -1) continue;
@@ -66,24 +97,40 @@ function scanReport(markdown, visitRow) {
       continue;
     }
 
-    const html = line.includes('`') ? line.replace(/(`+)(.*?)\1/g, '') : line;
+    const html = withoutCodeSpans(line);
     const row = visitRow && { line, markup: html, ids: [] };
-    const tags = html.includes('<') ? html.matchAll(/<([A-Za-z][\w:-]*)\b(?:[^>"']|"[^"]*"|'[^']*')*>/g) : null;
-    if (tags) for (const tag of tags) {
-      for (const attr of tag[0].matchAll(/\s+([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)) {
-        const key = attr[1].toLowerCase();
-        if (key === 'id' || (key === 'name' && tag[1].toLowerCase() === 'a')) {
-          const id = attr[2] ?? attr[3] ?? attr[4];
-          anchors?.add(id);
-          row?.ids.push(id);
+    if (html.includes('<')) {
+      const markup = html.replace(htmlTag, (tag, closing, element, offset) => {
+        if (escapedAt(html, offset)) return tag;
+        // An angle-delimited Markdown destination can also look like a tag.
+        let before = offset;
+        while (before && (html[before - 1] === ' ' || html[before - 1] === '\t')) before--;
+        if (html[before - 2] === ']' && (html[before - 1] === '(' || html[before - 1] === ':')) return tag;
+        // Keep neighboring Markdown tokens separate when hiding a tag's attributes.
+        if (closing) return ' ';
+        element = element.toLowerCase();
+        const seen = new Set();
+        for (const attr of tag.matchAll(/\s+([^\s"'<>/=]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)) {
+          const key = attr[1].toLowerCase(), value = attr[2] ?? attr[3] ?? attr[4];
+          if (seen.has(key)) continue;
+          seen.add(key);
+          if (key === 'id' || (key === 'name' && element === 'a')) {
+            anchors?.add(value);
+            row?.ids.push(value);
+          }
+          if (row && ((element === 'img' && key === 'src') || (element === 'a' && key === 'href'))) {
+            (row.links ??= []).push({ value, image: element === 'img' });
+          }
         }
-      }
+        return ' ';
+      });
+      if (row) row.markup = markup;
     }
     const atx = /^ {0,3}(#{1,6})(?:[ \t]+(.*?)|$)[ \t]*$/.exec(line);
     let title;
     if (atx) title = (atx[2] ?? '').replace(/(?:^|\s)#+\s*$/, '');
     else if (previous && /^ {0,3}(?:=+|-+)[ \t]*$/.test(line) &&
-        !/^\s*(?:[-+*]\s|\d+[.)]\s|\||<)/.test(previous)) title = previous.trim() || undefined;
+        !thematicBreak.test(previous) && !/^\s*(?:[-+*]\s|\d+[.)]\s|\||<)/.test(previous)) title = previous.trim() || undefined;
     if (title === undefined) {
       if (visitRow) queueRow(row);
       previous = line;
@@ -159,7 +206,7 @@ function attachmentCollector() {
       }
     }
   }
-  function scan(markup) {
+  function scan(markup, links) {
     if (markup.includes('[')) {
       const def = /^ {0,3}\[([^\]]+)\]:\s*(?:<([^>]+)>|(\S+))/.exec(markup);
       if (def) {
@@ -169,11 +216,7 @@ function attachmentCollector() {
       }
       markdownLinks(markup);
     }
-    if (!markup.includes('<')) return true;
-    for (const m of markup.matchAll(/<(a|img)\b[^>]*?\s(href|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)) {
-      const image = m[1].toLowerCase() === 'img';
-      if (m[2].toLowerCase() === (image ? 'src' : 'href')) add(m[3] ?? m[4] ?? m[5], image);
-    }
+    if (links) for (const { value, image } of links) add(value, image);
     return true;
   }
   function finish() {
@@ -187,7 +230,7 @@ export function reportEvidence(markdown) {
   const populated = new Set(), sections = [], attachments = attachmentCollector();
   let pending = [];
   scanReport(markdown, row => {
-    if (!row.code && !attachments.scan(row.markup)) return;
+    if (!row.code && !attachments.scan(row.markup, row.links)) return;
     if (row.ids?.length) pending.push(...row.ids);
     if (row.heading) {
       const { level, slug } = row.heading;
@@ -198,7 +241,7 @@ export function reportEvidence(markdown) {
     }
     // Populated ancestor headings need no further body lines, but attachments still do.
     if (!sections.length && !pending.length) return;
-    const visible = row.code ? row.line : row.line.replace(/<\/?[A-Za-z][^>]*>|<填寫[^>]*>/g, '').trim();
+    const visible = row.code ? row.line : row.line.replace(htmlTag, '').replace(/<填寫[^>]*>/g, '').trim();
     if (!visible || (!row.code && /^[\s|:_*#=>~-]+$/.test(visible))) return;
     for (const { ids } of sections) for (const id of ids) populated.add(id);
     sections.length = 0;

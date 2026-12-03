@@ -96,24 +96,32 @@ function replaceData(entry, text) {
 
 const simpleImage = /^evidence\/[a-z0-9_-]+\.(?:png|jpe?g|bmp)$/i;
 
+function completeImagePath(text, start, end) {
+  // Relative Markdown links may reach the evidence folder from a nested document.
+  while (start >= 2 && text.slice(start - 2, start) === './') {
+    start -= text[start - 3] === '.' ? 3 : 2;
+  }
+  const before = text[start - 1], after = text[end];
+  if (before && !/[\s([<"'\x60=:：|]/u.test(before)) return false;
+  if (!after || after === '?' || after === '#') return true;
+  if (before === '<') return after === '>';
+  if (before === '"' || before === "'" || before === '`') return after === before;
+  return /[\s)\]>"'\x60|，。；、]/u.test(after) ||
+    (/[.,;:!]/.test(after) && (end + 1 === text.length || /\s/.test(text[end + 1])));
+}
+
 function rewriteMarkdown(text, pairs, simpleNames) {
   // Both literal and URL-encoded conversion paths start inside evidence/.
   if (!/evidence\//i.test(text)) return null;
   let count = 0;
-  if (simpleNames) {
-    // With a single plain stem there are no overlapping input paths or cascading substitutions.
-    text = text.replace(/evidence\/[a-z0-9_-]+\.(?:png|jpe?g|bmp)/gi, from => {
-      const to = pairs.get(from);
-      if (to === undefined) return from;
-      count++;
-      return to;
-    });
-  } else for (const [from, to] of pairs) {
-    const parts = text.split(from);
-    if (parts.length === 1) continue;
-    count += parts.length - 1;
-    text = parts.join(to);
+  function replace(from, offset, source) {
+    const to = pairs.get(from);
+    if (to === undefined || !completeImagePath(source, offset, offset + from.length)) return from;
+    count++;
+    return to;
   }
+  if (simpleNames) text = text.replace(/evidence\/[a-z0-9_-]+\.(?:png|jpe?g|bmp)/gi, replace);
+  else for (const from of pairs.keys()) text = text.replaceAll(from, replace);
   return count ? { text, count } : null;
 }
 
