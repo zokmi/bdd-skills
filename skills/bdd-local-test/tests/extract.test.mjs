@@ -341,10 +341,14 @@ test('consecutive aliases reuse an exact source and still reject an alias as a s
 test('limits count both payloads and aliases before publishing', async t => {
   const opts = fixture(t);
   await writeHistoricalZip(opts.archive);
-  await assert.rejects(expandArchive({ ...opts, maxOutputBytes: data.length }), /位元組上限/);
+  await assert.rejects(expandArchive({ ...opts, maxOutputBytes: 2 * data.length - 1 }), /位元組上限/);
   assert.equal(fs.existsSync(opts.to), false);
   await assert.rejects(expandArchive({ ...opts, maxEntries: 1 }), /ZIP 項目數上限/);
   assert.equal(fs.existsSync(opts.to), false);
+  const exact = await expandArchive({ ...opts, maxOutputBytes: 2 * data.length, maxEntries: 2 });
+  for (const name of ['source.txt', 'copy.txt']) {
+    assert.deepEqual(fs.readFileSync(path.join(exact.folder, name)), data);
+  }
 });
 
 test('rejects unsafe legacy evidence names before publishing earlier files', async t => {

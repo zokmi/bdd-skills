@@ -125,7 +125,8 @@ async function rewriteReferences(entries, ledger, converted, rewrittenLinks) {
     const { originalName, originalSha256 } = image.extra;
     convertedPaths.set(evidencePathKey(originalName), image.name);
     pairs.set(originalName, image.name);
-    pairs.set(urlPath(originalName), urlPath(image.name));
+    // URL encoding only changes names containing characters outside this path alphabet.
+    if (/[^A-Za-z0-9_./~-]/.test(originalName)) pairs.set(urlPath(originalName), urlPath(image.name));
     const old = maskRecord(ledger, originalName);
     if (!old || String(old.sha256).toUpperCase() !== originalSha256) continue;
     deleteMaskRecord(ledger, originalName);

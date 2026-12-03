@@ -58,7 +58,8 @@ async function expandRerun(file, exceptionsOnly) {
 export function readVerificationRound(args) {
   const string = { type: 'string' };
   const { values } = parseArgs({ args, options: {
-    file: string, index: string, head: string, part: string, path: { type: 'string', multiple: true }, 'expand-rerun': string, 'exceptions-only': { type: 'boolean' },
+    file: string, index: string, head: string, part: string,
+    check: { type: 'string', multiple: true }, path: { type: 'string', multiple: true }, 'expand-rerun': string, 'exceptions-only': { type: 'boolean' },
   } });
   if (values['expand-rerun'] !== undefined) {
     if (Object.keys(values).some(key => !['expand-rerun', 'exceptions-only'].includes(key))) {
@@ -67,6 +68,7 @@ export function readVerificationRound(args) {
     return expandRerun(values['expand-rerun'], values['exceptions-only']);
   }
   if (values['exceptions-only']) throw new Error('--exceptions-only 須搭配 --expand-rerun');
+  if (values.check && values.part !== 'engineering') throw new Error('--check 須搭配 --part engineering');
   if (values.path && !['files', 'scenarios'].includes(values.part)) throw new Error('--path 須搭配 --part files 或 scenarios');
   if (!values.file || !values.head) throw new Error('請以 --file 與 --head 指定回執的驗證紀錄及受測 HEAD');
   const index = Number(values.index);
@@ -92,7 +94,15 @@ export function readVerificationRound(args) {
   if (!Object.hasOwn(parts, values.part)) throw new Error('--part 須為 round、result、counts、snapshot、commits、scenarios、files 或 engineering');
   const result = { roundIndex: index, head: round.head };
   for (const field of parts[values.part]) result[field] = round[field];
-  if (values.path && values.part === 'scenarios') {
+  if (values.check) {
+    const selected = new Set(values.check);
+    result.engineeringChecks = (round.engineeringChecks ?? []).filter(id => selected.has(id));
+    const recorded = new Set(result.engineeringChecks);
+    for (const id of selected) {
+      if (!recorded.has(id)) throw new Error('驗證輪次未記錄工程檢查：' + id);
+    }
+    if (round.engineeringSources) result.engineeringSources = round.engineeringSources.filter(row => selected.has(row.id));
+  } else if (values.path && values.part === 'scenarios') {
     const paths = new Set(values.path);
     const found = new Set();
     result.scenarios = (round.scenarios ?? []).filter(row => {

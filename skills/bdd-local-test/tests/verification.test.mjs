@@ -34,7 +34,8 @@ test('verification-round reads the selected receipt index and projects original 
       { path: '訂單.feature', ids: ['ORD-02'], role: 'regression' },
     ],
     commits: [{ sha: head, subject: 'same' }, { sha: head, subject: 'again' }],
-    engineeringChecks: ['DB-01'], engineeringSources: [{ id: 'DB-01', path: '舊檔名.txt' }],
+    engineeringChecks: ['DB-01', 'CLI-01', 'OLD-01'],
+    engineeringSources: [{ id: 'CLI-01', path: 'tool.sh' }, { id: 'DB-01', path: '舊檔名.txt' }],
   };
   const original = '\uFEFF' + JSON.stringify({ rounds: [round, { head, files: { constructor: head }, note: 'later' }] });
   fs.writeFileSync(file, original);
@@ -75,6 +76,14 @@ test('verification-round reads the selected receipt index and projects original 
   assert.throws(() => scenarios('訂單.feature', 'missing.feature'), /missing.feature/);
   assert.equal(printed, null);
   expectPart(0, 'engineering', { engineeringChecks: round.engineeringChecks, engineeringSources: round.engineeringSources });
+  const checks = (...ids) => readVerificationRound(args('0', head, '--part', 'engineering', ...ids.flatMap(id => ['--check', id])));
+  checks('OLD-01', 'DB-01', 'DB-01');
+  assert.deepEqual(printed, { roundIndex: 0, head, engineeringChecks: ['DB-01', 'OLD-01'],
+    engineeringSources: [round.engineeringSources[1]] });
+  printed = null;
+  assert.throws(() => checks('DB-01', 'missing'), /missing/);
+  assert.equal(printed, null);
+  assert.throws(() => readVerificationRound(args('0', head, '--part', 'counts', '--check', 'DB-01')), /--part engineering/);
   expectPart(0, 'files', {
     files: round.files, fileModes: round.fileModes, fileScope: 'base', base: round.base, baseRef: 'origin/develop', dirtyPaths: round.dirtyPaths,
   });

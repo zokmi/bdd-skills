@@ -78,21 +78,16 @@ test('records stable Git patch IDs, detects cherry-picks, rewrites, missing comm
 test('empty-range records do not validate diverged histories, including repositories with the same remote', t => {
   const { run, git, base, repo } = fixture(t);
   run(0, '--record', '--base', base);
-  git('switch', '--orphan', 'unrelated');
-  fs.writeFileSync(path.join(repo, 'new'), 'new');
-  git('add', '.');
-  git('commit', '-qm', 'unrelated');
+  checkoutGraph(repo, base, [
+    ['main-change', ['base'], { change: 'main' }],
+    ['diverged', ['base'], { change: 'other' }],
+    ['unrelated', [], { new: 'new' }],
+  ]);
   assert.equal(run(1, '--check').verdict, 'rerun');
   git('remote', 'add', 'origin', 'https://example.invalid/fixture');
-  git('switch', 'main');
-  fs.writeFileSync(path.join(repo, 'change'), 'main');
-  git('add', '.');
-  git('commit', '-qm', 'main change');
+  git('switch', '--quiet', 'main-change');
   run(0, '--record', '--base', 'HEAD');
-  git('switch', '-qc', 'diverged', base);
-  fs.writeFileSync(path.join(repo, 'change'), 'other');
-  git('add', '.');
-  git('commit', '-qm', 'diverged change');
+  git('switch', '--quiet', 'diverged');
   assert.equal(run(1, '--check').verdict, 'rerun');
 });
 

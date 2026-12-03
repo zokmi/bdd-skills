@@ -92,7 +92,12 @@ const minSharedFragments = 32;
 
 function sharedMarkdownPaths(rows) {
   const shared = new Map();
-  if (rows.reduce((n, row) => n + row.evidence.length, 0) < minSharedFragments) return shared;
+  let references = 0;
+  for (const row of rows) {
+    references += row.evidence.length;
+    if (references >= minSharedFragments) break;
+  }
+  if (references < minSharedFragments) return shared;
   const counts = new Map();
   for (const row of rows) {
     for (const reference of row.evidence) {

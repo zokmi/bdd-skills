@@ -208,7 +208,8 @@ function recordedScenarioKeys(round) {
 }
 
 function checkResults(a, { root, result: r, repo, round, recorded }, historicalFeatures) {
-  const { check: checkEvidence, recheck } = groupEvidenceChecker(root, r.scenarios.concat(r.engineeringChecks ?? []));
+  const { check: checkEvidence, recheck } = groupEvidenceChecker(root,
+    r.engineeringChecks?.length ? r.scenarios.concat(r.engineeringChecks) : r.scenarios);
   const results = new Map();
   const total = counts();
   for (const s of r.scenarios) {
