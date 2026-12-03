@@ -12,6 +12,8 @@ import { promisify } from 'node:util';
 import { readArchiveStates } from '../scripts/lib/archive-index.mjs';
 import { expandArchive } from '../scripts/lib/extract.mjs';
 import { recompressCommand, stageArchiveEntries } from '../scripts/lib/recompress.mjs';
+import { maskCommand } from '../scripts/lib/mask-evidence.mjs';
+import { archiveCommandJson } from './archive-command-fixture.mjs';
 import { writeZip } from '../scripts/lib/zip-io.mjs';
 
 const execute = promisify(execFile);
@@ -348,7 +350,9 @@ test('recompression preserves historical directory layouts and rolls back a fail
     assert.deepEqual(await readFile(f.archive), f.original);
     assert.deepEqual(await readFile(f.index), initial);
     assert.deepEqual((await readdir(f.root)).sort(), ['index.jsonl', '歷史.zip']);
-    assert.equal((await f.run()).converted, 1);
+    // Cover CLI transport once. Each layout still undergoes real encoding and restoration.
+    const retry = folder ? await f.run() : await archiveCommandJson(t, recompressCommand, ['--archive', f.archive]);
+    assert.equal(retry.converted, 1);
     const to = path.join(f.root, 'restored');
     const restored = await expandArchive({ archive: f.archive, to });
     assert.equal(restored.folder, path.join(to, folder ? 'old' : '歷史'));
@@ -404,7 +408,7 @@ test('concurrent recompression keeps one index transition, historical references
   const events = beforeRetry.toString().trim().split('\n').map(line => JSON.parse(line));
   assert.equal(events.length, 3);
   assert.deepEqual(events[2].verifiedOriginalSha256, [sha(bmp)]);
-  assert.equal((await f.run()).changed, false);
+  assert.equal((await archiveCommandJson(t, recompressCommand, ['--archive', f.archive])).changed, false);
   assert.deepEqual(await readFile(f.archive), bytes);
   assert.deepEqual(await readFile(f.index), beforeRetry);
   assert.deepEqual((await readdir(f.root)).sort(), ['index.jsonl', '歷史.zip']);
@@ -417,8 +421,8 @@ test('concurrent recompression keeps one index transition, historical references
   assert.equal(report, '![](' + webp + ')');
   const savedLedger = JSON.parse(await readFile(path.join(restored.folder, 'masking.json'), 'utf8'));
   assert.equal(savedLedger.files[webp].derivedFrom.sha256, sha(bmp));
-  const mask = await execute(process.execPath, [cli, 'mask-evidence', '--dir', restored.folder, '--status']);
-  assert.ok(JSON.parse(mask.stdout).unmasked.includes('evidence/second.webp'));
+  const mask = await archiveCommandJson(t, maskCommand, ['--dir', restored.folder, '--status']);
+  assert.ok(mask.unmasked.includes('evidence/second.webp'));
   const rewritten = JSON.parse(await readFile(path.join(restored.folder, resultFile), 'utf8'));
   assert.deepEqual(rewritten.scenarios[0], { actual: source, evidence: [webp + '#detail', source + '.txt', 'REPORT.md#test'] });
   assert.equal(restored.manifest.rewrittenLinks[resultFile], 1);

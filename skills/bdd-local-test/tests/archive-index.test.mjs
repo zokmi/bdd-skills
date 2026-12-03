@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { appendIndexEvents, archiveIssue, previousArchives, readArchiveStates, withIndexLock } from '../scripts/lib/archive-index.mjs';
 import { archiveIndexCommand } from '../scripts/lib/archive-manager.mjs';
+import { archiveCommandJson } from './archive-command-fixture.mjs';
 
 const exec = promisify(execFile);
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
@@ -134,7 +135,7 @@ async function importFixture(t) {
 
 test('replays historical BOM-prefixed events, preserves the first issue hash and retains attachments', async t => {
   const { root, index, run } = await fixture(t);
-  const empty = await run('--list', '--archive-root', 'store');
+  const empty = await archiveCommandJson(t, archiveIndexCommand, ['--list', '--archive-root', path.relative(process.cwd(), root)]);
   assert.deepEqual(empty, { archiveRoot: root, count: 0, archives: [] });
   await assert.rejects(readdir(root), { code: 'ENOENT' });
   const archive = path.join(root, '42', 'legacy', 'one.zip');
@@ -160,7 +161,7 @@ test('replays historical BOM-prefixed events, preserves the first issue hash and
   const marked = await run('--mark', '--archive', archive, '--status', 'uploaded', '--attachment', ' a, b', '--attachment', 'c');
   assert.deepEqual(marked.attachments, ['a', 'b', 'c']);
   assert.equal(marked.previousStatus, 'uploaded-verified');
-  assert.equal((await run('--list', '--archive', archive)).archives[0].status, 'uploaded');
+  assert.equal((await archiveCommandJson(t, archiveIndexCommand, ['--list', '--archive', archive])).archives[0].status, 'uploaded');
 });
 
 test('resolves literal home paths for an archive root and a repository', async t => {
@@ -189,7 +190,8 @@ test('brief listings round-trip root-relative and external archive paths to indi
   ];
   await writeFile(index, events.map(event => JSON.stringify(event)).join('\n'));
   const list = ['--list', '--archive', inside];
-  const full = await run(...list);
+  const query = (...args) => archiveCommandJson(t, archiveIndexCommand, args);
+  const full = await query(...list);
   assert.deepEqual(full.archives.map(row => row.archive), [inside, outside]);
   const brief = await run(...list, '--brief', '--issue', '42', '--topic', 'orders');
   assert.deepEqual(brief, { archiveRoot: root, count: 2, archives: [
@@ -197,13 +199,6 @@ test('brief listings round-trip root-relative and external archive paths to indi
       attachments: ['att-1'], legacy: true, recompressed: true },
     { archive: outside, issue: '42', topic: 'Orders', status: 'local-only', exists: false, attachments: [] },
   ] });
-  let printed;
-  t.mock.method(console, 'log', value => { printed = JSON.parse(value); });
-  async function query(...args) {
-    printed = undefined;
-    await archiveIndexCommand(args);
-    return printed;
-  }
   for (const [i, row] of brief.archives.entries()) {
     assert.deepEqual(await query('--list', '--archive-root', root, '--entry', row.archive),
       { archiveRoot: root, count: 1, archives: [full.archives[i]] });
