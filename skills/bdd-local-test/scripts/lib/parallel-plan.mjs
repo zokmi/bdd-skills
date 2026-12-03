@@ -348,18 +348,20 @@ function report(plan, output) {
     '|---|---|---|---|---|---|---|',
   ];
   for (const group of plan.groups) {
+    const groupCell = markdownCell(group.groupId);
     scenarioCount += group.scenarios.length;
     for (const s of group.scenarios) {
+      const scenarioCell = markdownCell(s.id + ' ' + s.feature);
       assertionCount += s.assertions.length;
       for (const a of s.assertions) {
-        const cells = [group.groupId, a.requirement, s.id + ' ' + s.feature, a.action, a.expected, a.method, a.evidence];
-        rows.push('| ' + cells.map(markdownCell).join(' | ') + ' |');
+        const details = [a.action, a.expected, a.method, a.evidence].map(markdownCell).join(' | ');
+        rows.push('| ' + groupCell + ' | ' + markdownCell(a.requirement) + ' | ' + scenarioCell + ' | ' + details + ' |');
       }
     }
     for (const check of group.engineeringChecks ?? []) {
       engineeringCheckCount++;
-      const cells = [group.groupId, check.id, '不適用（工程驗證） ' + check.path, check.action, check.expected, '工程檢查', check.evidence];
-      rows.push('| ' + cells.map(markdownCell).join(' | ') + ' |');
+      const cells = [check.id, '不適用（工程驗證） ' + check.path, check.action, check.expected, '工程檢查', check.evidence];
+      rows.push('| ' + groupCell + ' | ' + cells.map(markdownCell).join(' | ') + ' |');
     }
   }
   const markdown = rows.join('\n');

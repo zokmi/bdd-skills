@@ -74,10 +74,11 @@ function scanReport(markdown, visitRow) {
     const atx = /^ {0,3}(#{1,6})(?:[ \t]+(.*?)|$)[ \t]*$/.exec(line);
     let title;
     if (atx) title = (atx[2] ?? '').replace(/(?:^|\s)#+\s*$/, '');
-    else if (previous && /^ {0,3}(?:=+|-+)[ \t]*$/.test(line)) title = previous;
+    else if (previous && /^ {0,3}(?:=+|-+)[ \t]*$/.test(line) &&
+        !/^\s*(?:[-+*]\s|\d+[.)]\s|\||<)/.test(previous)) title = previous.trim() || undefined;
     if (title === undefined) {
       if (visitRow) queueRow(row);
-      previous = /^\s*(?:[-+*]\s|\d+[.)]\s|\||<)/.test(line) ? '' : line.trim();
+      previous = line;
       continue;
     }
     previous = '';

@@ -761,6 +761,14 @@ test('numbered heading collisions keep their GitHub-style suffixes independent o
   for (const slug of ['shop', 'shop-1', 'shop-2', 'shop-1-1', 'shop-3', 'shop-2-1']) assert.ok(populated.has(slug));
 });
 
+test('Setext headings check the immediately preceding row when the underline is reached', async () => {
+  const { markdownAnchors, reportEvidence } = await import('../scripts/lib/report-anchors.mjs');
+  const lines = ['- List item', '---', '1. Item', '---', '| Table |', '---', '<span>Markup</span>', '---',
+    ' ', '---', '  **Summary**  ', '===', 'recorded'];
+  assert.deepEqual([...markdownAnchors(lines.join('\r\n'))], ['summary']);
+  assert.deepEqual([...reportEvidence(lines.join('\n')).populated], ['summary']);
+});
+
 test('Markdown evidence fragments must identify a report heading or explicit anchor', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-report-sections-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

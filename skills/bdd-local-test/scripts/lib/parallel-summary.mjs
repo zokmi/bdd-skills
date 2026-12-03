@@ -126,7 +126,7 @@ function verificationRound(root, a, r, repo, approvedRevision, queries) {
 
 function engineeringResults(assigned, submitted, round, checkEvidence, total) {
   const recorded = round.engineeringChecks ?? [];
-  if (!hasEngineeringCoverage(round)) throw new Error('Incomplete engineering source coverage. Record with --engineering-assignment.');
+  if (!round.engineeringCoverage) throw new Error('Incomplete engineering source coverage. Record with --engineering-assignment.');
   const planned = new Map(assigned.map(check => [check.id, check]));
   if (recorded.length !== planned.size ||
       recorded.some(id => !planned.has(id))) throw new Error('Engineering checks differ from verification round');
@@ -281,7 +281,6 @@ function prepareGroupResults(root, a, group, issues, versions, { repo, repoId },
   const prepared = { root, repo, result };
   try {
     const round = verificationRound(root, a, result, repo, approvedRevision, queries);
-    prepared.round = round;
     group.version = { repo: round.repo, head: round.head, serviceVersion: result.execution.serviceVersion };
     const candidate = JSON.stringify([repoId, round.head]);
     if (!versions.has(candidate)) versions.set(candidate, new Set());
@@ -290,6 +289,10 @@ function prepareGroupResults(root, a, group, issues, versions, { repo, repoId },
     if (result.artifacts.masking) artifact(root, result.artifacts.masking);
     checkModifiedPaths(result.modifiedPaths, a.permissions.editablePaths);
     prepared.recorded = recordedScenarios(round, result.scenarios);
+    // Keep the adoption inputs while other groups load. Large file manifests
+    // and worktree snapshots have already supplied their coverage evidence.
+    prepared.round = { head: round.head, result: round.result, engineeringCoverage: hasEngineeringCoverage(round),
+      engineeringChecks: round.engineeringChecks, engineeringSources: round.engineeringSources };
   } catch (err) {
     prepared.error = err;
   }

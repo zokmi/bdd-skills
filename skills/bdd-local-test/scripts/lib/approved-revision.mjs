@@ -76,7 +76,8 @@ function captureCheckout(root, checkouts, files, buffers) {
       const nested = captureCheckout(file, checkouts, files, buffers);
       hash.update(JSON.stringify(nested)).update('\0');
     } else {
-      files.set(file, stat);
+      const { dev, ino, mode, size, mtimeNs, ctimeNs } = stat;
+      files.set(file, { dev, ino, mode, size, mtimeNs, ctimeNs });
       hash.update(fileDigest(file, stat, buffers)).update('\0');
     }
   }

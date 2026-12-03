@@ -4,10 +4,18 @@ import { engineeringChecks } from './parallel-validators.mjs';
 export function hasEngineeringCoverage(round) {
   const { engineeringChecks: ids, engineeringSources: sources, files, fileModes } = round;
   if (ids === undefined && sources === undefined) return true;
-  if (!Array.isArray(ids) || !ids.length || new Set(ids).size !== ids.length ||
+  if (!Array.isArray(ids) || !ids.length ||
       !Array.isArray(sources) || sources.length !== ids.length || !files || !fileModes) return false;
-  return sources.every((source, index) => typeof source?.id === 'string' && source.id && source.id === ids[index] &&
-    typeof source.path === 'string' && source.path && Object.hasOwn(files, source.path) && Object.hasOwn(fileModes, source.path));
+  const seen = new Set();
+  for (let i = 0; i < sources.length; i++) {
+    const source = sources[i];
+    if (typeof source?.id !== 'string' || !source.id || source.id !== ids[i] || seen.has(source.id) ||
+        typeof source.path !== 'string' || !source.path || !Object.hasOwn(files, source.path) || !Object.hasOwn(fileModes, source.path)) {
+      return false;
+    }
+    seen.add(source.id);
+  }
+  return true;
 }
 
 export function validateEngineeringChecks(checks, paths) {

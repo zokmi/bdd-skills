@@ -9,7 +9,7 @@ import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { runParallelCommand } from './parallel-command-fixture.mjs';
-import { validateEngineeringChecks } from '../scripts/lib/engineering-checks.mjs';
+import { hasEngineeringCoverage, validateEngineeringChecks } from '../scripts/lib/engineering-checks.mjs';
 import { resolveNewOutput } from '../scripts/lib/write-new-file.mjs';
 import { approvedRepoKey, compareApprovedPlan, loadApprovedPlan, parallelPlan } from '../scripts/lib/parallel-plan.mjs';
 
@@ -17,6 +17,21 @@ const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
 const example = contractExample('assignment');
 const writeJson = (file, value) => fs.writeFileSync(file, '\uFEFF' + JSON.stringify(value));
 const planReference = file => ({ path: file, sha256: createHash('sha256').update(fs.readFileSync(file)).digest('hex') });
+
+test('engineering source coverage reads each recorded ID once and stops at an invalid source', () => {
+  let reads = 0;
+  const ids = ['one', 'two'];
+  const sources = ids.map(id => ({ id, path: 'source' }));
+  Object.defineProperty(ids, 1, { get() { reads++; return 'two'; } });
+  const round = { engineeringChecks: ids, engineeringSources: sources, files: { source: 'oid' }, fileModes: { source: '100644' } };
+  assert.equal(hasEngineeringCoverage(round), true);
+  assert.equal(reads, 1);
+  reads = 0;
+  sources[0].path = 'missing';
+  assert.equal(hasEngineeringCoverage(round), false);
+  assert.equal(reads, 0);
+  assert.equal(hasEngineeringCoverage({ ...round, engineeringChecks: ['two', 'two'], engineeringSources: [sources[1], sources[1]] }), false);
+});
 
 test('engineering-only feedback can be reviewed and assigned with its changed paths and exact checks', async t => {
   const { dir, repo, git, file, plan, template, run } = fixture(t);
@@ -470,8 +485,18 @@ test('normal CLI emits approved assignments and report rows and prevents partial
 });
 
 test('report file publication rechecks the plan bytes after rendering', t => {
-  const { dir, file } = fixture(t);
+  const { dir, file, plan } = fixture(t);
   const output = path.join(dir, 'review.md');
+  const scenario = plan.groups[0].scenarios[0];
+  scenario.assertions = Array(24).fill(scenario.assertions[0]);
+  writeJson(file, plan);
+  const scenarioLabel = scenario.id + ' ' + scenario.feature;
+  const replace = String.prototype.replace;
+  let escapedLabels = 0;
+  t.mock.method(String.prototype, 'replace', function(pattern, ...args) {
+    if (String(this) === scenarioLabel && pattern instanceof RegExp && pattern.source.startsWith('[&')) escapedLabels++;
+    return replace.call(this, pattern, ...args);
+  });
   fs.appendFileSync(file, ' '.repeat(2 * 1024 * 1024));
   const read = fs.readFileSync, open = fs.openSync, chunk = fs.readSync;
   let completeReads = 0, hashingFd, message;
@@ -498,6 +523,7 @@ test('report file publication rechecks the plan bytes after rendering', t => {
   assert.equal(parallelPlan(['--plan', file, '--report', '--output', output]), 2);
   assert.match(message, /changed before publication/);
   assert.equal(completeReads, 1, 'only the initial JSON parse reads the entire plan');
+  assert.equal(escapedLabels, 1, 'all assertions use the same escaped scenario label');
   assert.ok(lengths.length >= 3 && lengths.every(n => n <= 1024 * 1024));
   assert.equal(receipt.mock.callCount(), 0);
   assert.equal(fs.existsSync(output), false);
