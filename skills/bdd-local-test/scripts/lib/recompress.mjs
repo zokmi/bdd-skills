@@ -46,7 +46,7 @@ async function verifyDigest(file, expected, size) {
 }
 
 function sourceDirectory(files, root, folder) {
-  const prefix = folder && folder + path.sep;
+  let prefix = folder && folder + path.sep;
   let inferred;
   for (const { file } of files.values()) {
     // Inventory paths are resolved; keep the platform comparison for alternate spellings.
@@ -60,6 +60,7 @@ function sourceDirectory(files, root, folder) {
     } else {
       if (!parent || /^(evidence|features)$/i.test(first) || (inferred && path.relative(inferred, parent))) return root;
       inferred = parent;
+      prefix = parent + path.sep;
     }
   }
   return folder ?? inferred ?? root;
@@ -177,10 +178,15 @@ async function replaceArchive(index, archive, replacement, event) {
 
 async function recompress(archive, root) {
   const index = path.join(root, 'index.jsonl');
-  await inspectArchive(archive);
+  const initial = await inspectArchive(archive);
   const state = await indexedArchive(index, archive);
   const previousSha256 = String(state.sha256).toUpperCase();
   await checkLeftovers(archive);
+  // A size change often identifies a modified ZIP. A historical byte count alone
+  // is insufficient to reject it, so the recorded digest remains authoritative.
+  if (Number.isSafeInteger(state.bytes) && state.bytes !== initial.size) {
+    await verifyDigest(archive, previousSha256, initial.size);
+  }
   const staging = await mkdtemp(path.join(await realpath(os.tmpdir()), 'bdd-recompress-'));
   try {
     // Extract the exact bytes checked against the index, even if another process replaces the ZIP.

@@ -63,7 +63,8 @@ test('large staged ZIP payloads group small decompressor chunks into bounded dis
 test('small staged payloads use one exclusive file write after consuming all verified bytes', async t => {
   const { to } = fixture(t);
   const bytes = Buffer.from([0, 255, 7, 2]);
-  const entry = chunks => ({ size: bytes.length, name: 'sample', open: () => chunks });
+  const entry = chunks => ({ size: bytes.length, name: 'sample', chunks: () => chunks,
+    open() { assert.fail('small payload needs no stream wrapper'); } });
   const writer = t.mock.method(fs.promises, 'writeFile');
   const streams = t.mock.method(fs, 'createWriteStream');
   const expected = createHash('sha256').update(bytes).digest('hex').toUpperCase();
@@ -261,6 +262,17 @@ test('a fresh destination skips the payload prescan and preserves a concurrently
   assert.deepEqual(fs.readdirSync(folder), ['source.txt']);
 });
 
+test('a pre-existing file of a different size stops restore before staging unrelated payloads', async t => {
+  const opts = fixture(t);
+  await writeZip(opts.archive, [{ name: 'fresh', data }, { name: 'existing', data }]);
+  fs.mkdirSync(opts.to);
+  fs.writeFileSync(path.join(opts.to, 'existing'), 'x');
+  const staging = t.mock.method(fs, 'mkdtempSync');
+  await assert.rejects(expandArchive(opts), /不覆蓋/);
+  assert.equal(staging.mock.callCount(), 0);
+  assert.deepEqual(fs.readdirSync(opts.to), ['existing']);
+});
+
 test('checks the shared parent once between publishing a source and its alias', async t => {
   const opts = fixture(t);
   await writeHistoricalZip(opts.archive);
@@ -410,6 +422,13 @@ test('inventory verifies declared file and alias sizes while accepting historica
     files[key].size = data.length;
   }
   assert.equal((await inventory()).verifiedFiles, 2);
+  files.alias.sha256 = '0'.repeat(64);
+  await assert.rejects(inventory(), /SHA-256.*alias/);
+  delete files.original;
+  delete manifest.schema;
+  manifest.aliases.copy = 'original';
+  files.copy = { sha256: hash };
+  await assert.rejects(inventory(), /SHA-256.*copy/);
 });
 
 test('manifest file records look up validated names without rebuilding their directory paths', async t => {

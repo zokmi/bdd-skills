@@ -53,7 +53,7 @@ function inspectEntry(file, directory) {
 
 async function boundedBytes(entry, sizeError) {
   let data, size = 0;
-  for await (const bytes of await entry.open()) {
+  for await (const bytes of await (entry.chunks ? entry.chunks() : entry.open())) {
     if (size + bytes.length > entry.size) throw new Error(sizeError);
     if (!bytes.length) continue;
     if (!data) {
@@ -183,7 +183,15 @@ export async function planArchiveInventory(entries, destination, {
       if (dir === parent || checkedParents.size < files.size) checkedParents.add(key);
     }
   }
-  for (const { file } of files.values()) checkParents(path.dirname(file));
+  for (const item of files.values()) {
+    checkParents(path.dirname(item.file));
+    if (item.original && item.expectedHash) {
+      const source = item.original;
+      const expected = source.expectedHash ?? source.aliasHash;
+      if (expected && item.expectedHash !== expected) throw new Error('還原後內容不符（alias SHA-256）：' + item.file);
+      source.aliasHash = item.expectedHash;
+    }
+  }
   for (const dir of directories) {
     if (files.has(dir) || dir === headerKey) throw new Error('封存檔案與目錄路徑衝突：' + dir);
     checkParents(path.dirname(dir));
@@ -270,7 +278,10 @@ export async function expandArchive({
     if (destinationExists) {
       for (const item of files.values()) {
         const payload = item.original ?? item;
-        if (!payload.needsStaging && !inspect(item.file, false)) payload.needsStaging = true;
+        if (payload.needsStaging) continue;
+        const stat = inspect(item.file, false);
+        if (!stat) payload.needsStaging = true;
+        else if (stat.size !== item.size) throw new Error('目的地已有同名但內容不同的檔案，不覆蓋：' + item.file);
       }
     }
     ensureDirectory(destination, createdDirs);
@@ -301,7 +312,7 @@ export async function expandArchive({
         item.staged = stagedPath();
         item.hash = await stageEntry(item.entry, item.staged);
       } else {
-        item.hash = await hashStream(await item.entry.open());
+        item.hash = await hashStream(await item.entry.chunks());
       }
       if (item.expectedHash && item.hash !== item.expectedHash) throw new Error('還原後內容不符：' + item.file);
       item.existing = await identicalExisting(item);

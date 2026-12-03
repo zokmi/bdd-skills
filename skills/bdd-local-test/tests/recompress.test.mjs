@@ -65,10 +65,29 @@ test('an archive modified since indexing is preserved together with the existing
   const index = await readFile(f.index);
   const edited = Buffer.concat([f.original, Buffer.from('user edit')]);
   await writeFile(f.archive, edited);
-  await assert.rejects(f.run(), /SHA-256/);
+  const copy = t.mock.method(fs.promises, 'copyFile');
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(recompressCommand(['--archive', f.archive]), /SHA-256/);
+    assert.equal(copy.mock.callCount(), 0);
+  } finally { copy.mock.restore(); syncBuiltinESMExports(); }
   assert.deepEqual(await readFile(f.archive), edited);
   assert.deepEqual(await readFile(f.index), index);
   assert.deepEqual((await readdir(f.root)).sort(), ['index.jsonl', '歷史.zip']);
+});
+
+test('legacy archives sharing a topic reuse its directory and retain mixed sibling layouts', async t => {
+  const entries = Array.from({ length: 20 }, (_, i) => ({ name: 'topic/log/' + i, data: Buffer.from([i]) }));
+  const { root, archive } = await archiveFixture(t, entries);
+  const virtual = path.join(root, 'src');
+  const relative = t.mock.method(path, 'relative');
+  const planned = await stageArchiveEntries(archive, root, 'indexed', { skipStagingWithoutImages: true });
+  assert.equal(planned.topic, 'topic');
+  assert.equal(relative.mock.calls.filter(({ arguments: [from] }) => from === virtual).length, 1);
+  relative.mock.restore();
+  const mixed = path.join(root, 'mixed.zip');
+  await writeZip(mixed, [...entries, { name: 'topic-other/log', data: Buffer.from('different') }]);
+  assert.equal((await stageArchiveEntries(mixed, root, 'indexed', { skipStagingWithoutImages: true })).topic, 'indexed');
 });
 
 test('recompression drains four overlapping payload writes and reports the first inventory failure', async t => {
@@ -159,6 +178,10 @@ test('a retry without source images verifies all payloads without writing them t
   }));
   entries.push({ name: 'evidence/view.webp', data: Buffer.from('previously stored image') });
   const f = await fixture(t, entries);
+  // Historical indexes sometimes carry an obsolete size alongside a correct digest.
+  const history = (await readFile(f.index, 'utf8')).trimEnd().split('\n').map(line => JSON.parse(line));
+  history[0].bytes--;
+  await writeFile(f.index, history.map(row => JSON.stringify(row)).join('\n') + '\n');
   const index = await readFile(f.index);
   const write = fs.createWriteStream;
   const smallWrite = t.mock.method(fs.promises, 'writeFile');
