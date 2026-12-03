@@ -1,7 +1,7 @@
 import { parseArgs } from 'node:util';
 import { changedPaths, commit, repoRoot } from './git-changes.mjs';
 import { groupUnmatched } from './group-unmatched.mjs';
-import { lint } from './module-lint.mjs';
+import { visitLintProblems } from './module-lint.mjs';
 import { moduleIndex, repositoryImpact, nextId } from './module-index.mjs';
 import { probeCheckoutMetadata } from './verification-git.mjs';
 
@@ -9,37 +9,37 @@ const string = { type: 'string' };
 const boolean = { type: 'boolean' };
 const repoOption = { type: 'string', default: '.' };
 
-function groupLintProblems(problems) {
-  const groups = [];
-  for (const { module, file, ...item } of problems) {
-    let group = groups.at(-1);
+function lintOutput(index, compact, focus) {
+  const rows = [], outside = new Map();
+  let total = 0, visible = 0;
+  visitLintProblems(index, (rule, module, file, line, message) => {
+    total++;
+    // Cross-module prefix collisions and orphan files need repo-wide review.
+    if (focus !== undefined && module !== focus && rule !== 'duplicate-prefix' && module !== null) {
+      outside.set(module, (outside.get(module) ?? 0) + 1);
+      return;
+    }
+    visible++;
+    if (!compact) {
+      rows.push({ rule, module, file, line, message });
+      return;
+    }
+    let group = rows.at(-1);
     if (!group || group.module !== module || group.file !== file) {
       group = { module, file, items: [] };
-      groups.push(group);
+      rows.push(group);
     }
-    group.items.push(item);
-  }
-  return { problemCount: problems.length, problemGroups: groups };
-}
-
-function lintOutput(index, problems, compact, focus) {
-  let rows = problems;
+    group.items.push({ rule, line, message });
+  }, { retainFeatures: false });
   let scope;
   if (focus !== undefined) {
     if (!index.modules.some(module => module.name === focus)) throw new Error('找不到模組：' + focus);
-    const outside = new Map();
-    rows = problems.filter(problem => {
-      // Cross-module prefix collisions and orphan files need repo-wide review.
-      if (problem.module === focus || problem.rule === 'duplicate-prefix' || problem.module === null) return true;
-      outside.set(problem.module, (outside.get(problem.module) ?? 0) + 1);
-      return false;
-    });
     scope = {
-      focusModule: focus, totalProblemCount: problems.length,
+      focusModule: focus, totalProblemCount: total,
       outsideModules: Array.from(outside, ([module, problemCount]) => ({ module, problemCount })),
     };
   }
-  return { ...scope, ...(compact ? groupLintProblems(rows) : { problems: rows }) };
+  return { total, details: { ...scope, ...(compact ? { problemCount: visible, problemGroups: rows } : { problems: rows }) } };
 }
 
 function moduleChanges(repo, ref, head, pinnedBase) {
@@ -76,10 +76,9 @@ export function modulesCommand(args) {
   if (v['next-id'] && !v.module) throw new Error('--next-id 需要 --module');
   if (v.lint) {
     const index = moduleIndex(repo);
-    const problems = lint(index, { retainFeatures: false });
-    const result = lintOutput(index, problems, v.compact, v['focus-module']);
-    console.log(JSON.stringify({ repo, modules: index.modules.length, ...result }));
-    return problems.length ? 1 : 0;
+    const { total, details } = lintOutput(index, v.compact, v['focus-module']);
+    console.log(JSON.stringify({ repo, modules: index.modules.length, ...details }));
+    return total ? 1 : 0;
   }
   if (v['next-id']) {
     const [m] = moduleIndex(repo, { moduleName: v.module }).modules;

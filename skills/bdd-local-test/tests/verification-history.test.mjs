@@ -4,6 +4,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isAncestor, reachableCommits, repoIdentity, testedChanges } from '../scripts/lib/verification-git.mjs';
+import { verificationCommand } from '../scripts/lib/verification.mjs';
 import { fixture } from './verification-fixture.mjs';
 
 test('repository identity follows Git remote selection and fetch URL semantics', t => {
@@ -122,7 +123,16 @@ test('checks reachable commits in a batch and preserves order and duplicate expl
   // The tested checkout can include a commit omitted from the explicit selection.
   const [, ...commits] = git('rev-list', base + '..HEAD').split(/\r?\n/);
   commits.push(commits[1]);
-  run(0, '--record', '--commits', commits.join(','));
+  const recordTrace = path.join(output, 'empty-commits.ndjson');
+  const recorded = spawnSync(process.execPath, args('--record', '--commits', commits.join(',')), {
+    cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: recordTrace },
+  });
+  assert.equal(recorded.status, 0, recorded.stderr);
+  const round = JSON.parse(recorded.stdout);
+  assert.deepEqual(round.commits.map(c => [c.sha, c.patchId]), commits.map(sha => [sha, '']));
+  const startsIn = file => fs.readFileSync(file, 'utf8').trim().split(/\r?\n/).map(JSON.parse)
+    .filter(row => row.event === 'start').map(row => row.argv);
+  assert.ok(!startsIn(recordTrace).some(argv => argv.includes('--patch') || argv.includes('patch-id')));
   assert.equal(run(0, '--check').verdict, 'current');
   git('commit', '--allow-empty', '-qm', 'unrelated later commit');
   const trace = path.join(output, 'check-trace.ndjson');
@@ -132,10 +142,20 @@ test('checks reachable commits in a batch and preserves order and duplicate expl
   assert.equal(checked.status, 0, checked.stderr + checked.stdout);
   assert.equal(JSON.parse(checked.stdout).verdict, 'still-valid');
   assert.deepEqual(JSON.parse(checked.stdout).commits.map(c => [c.source, c.status]), commits.map(sha => [sha, 'same']));
-  const starts = fs.readFileSync(trace, 'utf8').trim().split(/\r?\n/).map(row => JSON.parse(row))
-    .filter(row => row.event === 'start').map(row => row.argv);
+  const starts = startsIn(trace);
   const historyCalls = starts.filter(argv => ['cat-file', 'merge-base', 'rev-list'].some(cmd => argv.includes(cmd)));
   assert.ok(historyCalls.length <= 2, JSON.stringify(historyCalls));
+  // A legacy explicit selection can carry the base of a larger range.
+  round.base = base;
+  delete round.fileScope;
+  fs.writeFileSync(path.join(output, 'verification.json'), JSON.stringify({ rounds: [round] }));
+  const legacyTrace = path.join(output, 'legacy-range.ndjson');
+  const legacy = spawnSync(process.execPath, args('--check'), {
+    cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: legacyTrace },
+  });
+  assert.equal(legacy.status, 0, legacy.stderr || legacy.stdout);
+  assert.deepEqual(JSON.parse(legacy.stdout), JSON.parse(checked.stdout));
+  assert.equal(startsIn(legacyTrace).filter(argv => argv.includes('--name-only')).length, 1);
 });
 
 test('checks one distinct recorded commit in a single ancestry query and distinguishes missing objects', t => {
@@ -377,8 +397,22 @@ test('explicit merge selections track rename endpoints and recheck incomplete hi
   assert.match(run(1, '--check').reasons.join(' '), /無法重建/);
 });
 
-test('base rounds cover merge resolutions, rename endpoints and transient paths at the tested HEAD', t => {
+test('base rounds cover merge resolutions, rename endpoints and transient paths at the tested HEAD', async t => {
   const { repo, git, base, run, output } = fixture(t);
+  // Keep the first record and final rerun on the CLI. Check the intermediate repository states in this process.
+  async function verify(code, ...options) {
+    const cwd = process.cwd();
+    const log = t.mock.method(console, 'log', () => {});
+    try {
+      process.chdir(repo);
+      assert.equal(await verificationCommand(['--dir', output, ...options]), code);
+      assert.equal(log.mock.callCount(), 1);
+      return JSON.parse(log.mock.calls[0].arguments[0]);
+    } finally {
+      process.chdir(cwd);
+      log.mock.restore();
+    }
+  }
   const write = (name, value) => fs.writeFileSync(path.join(repo, name), value);
   checkoutGraph(repo, base, [
     ['side', ['base'], { 'component.js': 'component' }],
@@ -396,12 +430,12 @@ test('base rounds cover merge resolutions, rename endpoints and transient paths 
   assert.equal(round.files.temporary, null);
   assert.equal(round.files['policy.js'], policy);
   assert.ok(!round.commits.some(c => [merge, head].includes(c.sha)));
-  assert.equal(run(0, '--check').verdict, 'current');
+  assert.equal((await verify(0, '--check')).verdict, 'current');
   write('policy.js', 'updated');
-  assert.deepEqual(run(1, '--check').dirtyPaths, ['policy.js']);
+  assert.deepEqual((await verify(1, '--check')).dirtyPaths, ['policy.js']);
   git('commit', '-qam', 'change integration policy');
-  assert.deepEqual(run(1, '--check').changedFiles, ['policy.js']);
-  assert.deepEqual(run(0, '--record', '--base', base, '--head', head).files, round.files);
+  assert.deepEqual((await verify(1, '--check')).changedFiles, ['policy.js']);
+  assert.deepEqual((await verify(0, '--record', '--base', base, '--head', head)).files, round.files);
 
   // v3.2.0 stored only the non-merge paths and lacked provenance for omitted working-tree files.
   const old = { ...round, files: { 'component.js': round.files['component.js'], 'service.js': round.files['service.js'] } };
@@ -409,19 +443,19 @@ test('base rounds cover merge resolutions, rename endpoints and transient paths 
   const recordFile = path.join(output, 'verification.json');
   const historical = JSON.stringify({ rounds: [old] });
   fs.writeFileSync(recordFile, historical);
-  const checked = run(1, '--check');
+  const checked = await verify(1, '--check');
   assert.deepEqual(checked.changedFiles, ['policy.js']);
   assert.equal(checked.verdict, 'rerun');
   assert.equal(fs.readFileSync(recordFile, 'utf8'), historical);
   git('switch', '--detach', head);
-  assert.equal(run(1, '--check').verdict, 'rerun');
+  assert.equal((await verify(1, '--check')).verdict, 'rerun');
 
-  const selected = run(0, '--record', '--base', base, '--commits', component);
+  const selected = await verify(0, '--record', '--base', base, '--commits', component);
   assert.deepEqual(Object.keys(selected.files), ['component.js']);
-  assert.equal(run(0, '--check').verdict, 'current');
+  assert.equal((await verify(0, '--check')).verdict, 'current');
   delete selected.fileScope;
   fs.writeFileSync(recordFile, JSON.stringify({ rounds: [selected] }));
-  assert.equal(run(0, '--check').verdict, 'current');
+  assert.equal((await verify(0, '--check')).verdict, 'current');
 
   fs.writeFileSync(recordFile, JSON.stringify({ rounds: [{ ...old, base: 'f'.repeat(40) }] }));
   const unavailable = run(1, '--check');

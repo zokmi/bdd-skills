@@ -186,7 +186,8 @@ async function record(file, opts) {
   const refs = (opts.commits || []).flatMap(s => s.split(/[,\s]+/)).filter(Boolean)
     .map(ref => ref === 'HEAD' ? currentHead : ref);
   const subjects = new Map();
-  const changes = testedChanges(root, refs, base, head, { resolved: true, subjects });
+  const emptyCommits = new Set();
+  const changes = testedChanges(root, refs, base, head, { resolved: true, subjects, emptyCommits });
   const paths = [...new Set([...changes.paths, ...sources.map(s => s.path)])];
   const selections = [
     ...scenarioSelections(opts['changed-scenarios'], 'changed'),
@@ -201,7 +202,7 @@ async function record(file, opts) {
   const scenarios = scenarioRecords(root, selections, tree, historicalHead);
   const round = {
     recordedAt: recordedAt(new Date()), repo: repoIdentity(root), branch,
-    head, base, baseRef: opts.base || '', dirtyPaths: dirtyPaths(root, allPaths), commits: await commitInfo(root, changes.shas, subjects),
+    head, base, baseRef: opts.base || '', dirtyPaths: dirtyPaths(root, allPaths), commits: await commitInfo(root, changes.shas, subjects, emptyCommits),
     fileScope: refs.length ? 'commits-first-parent' : 'base',
     fileModes: modes,
     files: Object.fromEntries(paths.map(p => [p, blobs[p]])), scenarios, result, note: opts.note || '',
@@ -230,9 +231,7 @@ function checkedScope(root, last, sameRepo, reasons) {
     if (!last.fileScope && last.base) {
       // Older records also kept a base when explicit commits overrode --base.
       if (!/^(?:[a-f\d]{40}|[a-f\d]{64})$/i.test(last.base)) throw new Error('基準 SHA 無效');
-      const range = testedChanges(root, [], last.base, last.head);
-      const ids = new Set(selected);
-      if (ids.size === range.shas.length && range.shas.every(sha => ids.has(sha))) paths = range.paths;
+      paths = testedChanges(root, [], last.base, last.head, { expectedShas: new Set(selected) }).paths;
     }
     paths ??= selectedCommitPaths(root, selected);
     const omitted = paths.filter(p => !Object.hasOwn(last.files, p));

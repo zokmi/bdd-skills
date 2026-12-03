@@ -179,17 +179,18 @@ function commitSubjects(root, shas) {
   return subjects;
 }
 
-export async function commitInfo(root, shas, subjects = commitSubjects(root, shas)) {
-  const patchMap = await patchIds(root, shas);
+export async function commitInfo(root, shas, subjects = commitSubjects(root, shas), emptyCommits) {
+  const patches = emptyCommits?.size ? shas.filter(sha => !emptyCommits.has(sha)) : shas;
+  const patchMap = await patchIds(root, patches);
   return shas.map(sha => {
     if (!subjects.has(sha)) throw new Error('Git did not return commit ' + sha);
     return { sha, patchId: patchMap.get(sha) || '', subject: subjects.get(sha) };
   });
 }
 
-function changedPaths(root, shas, rangeDiff, subjects, roots) {
+function changedPaths(root, shas, rangeDiff, { subjects, roots, emptyCommits }) {
   const files = new Set(rangeDiff.split('\0'));
-  const headers = subjects || roots;
+  const headers = subjects || roots || emptyCommits;
   const format = headers ? '--format=%x00%H%x00' + (roots ? '%P%x00' : '') + (subjects ? '%s' : '') : '--format=';
   const args = ['show', format, '--name-only', '-z', '--no-renames', '--diff-merges=first-parent'];
   for (const output of readCommitBatches(root, args, shas)) {
@@ -198,11 +199,14 @@ function changedPaths(root, shas, rangeDiff, subjects, roots) {
       if (headers && fields[i] === '') {
         // No path is empty. Header fields include the SHA and the possibly empty subject.
         const sha = fields[++i];
-        if (roots && !fields[++i]) roots.push(sha);
+        const parents = roots ? fields[++i] : undefined;
+        if (roots && !parents) roots.push(sha);
         const subject = fields[++i];
         if (subjects) subjects.set(sha, subject.trim());
         // Git prefixes only the first path with LF, even if its name also begins with LF.
         if (fields[i + 1]) files.add(fields[++i].slice(1));
+        // Explicit merges can use a different patch format from the first-parent path query.
+        else if (!parents?.includes(' ')) emptyCommits?.add(sha);
       } else files.add(fields[i]);
     }
   }
@@ -372,12 +376,12 @@ function assertCompleteHistory(root, candidates) {
   if (candidates.some(sha => cutoffs.has(sha))) throw new Error('受測範圍的提交歷程不完整，請取得缺少的 Git 歷程');
 }
 
-export function selectedCommitPaths(root, shas, subjects) {
+export function selectedCommitPaths(root, shas, subjects, emptyCommits) {
   if (!shas.every(sha => typeof sha === 'string' && fullCommitId.test(sha))) throw new Error('紀錄的 commit SHA 無效');
   // Git omits parents at shallow boundaries. Include parents with the path query
   // so only candidate roots need the additional shallow-file check.
   const roots = [];
-  const paths = changedPaths(root, shas, '', subjects, roots);
+  const paths = changedPaths(root, shas, '', { subjects, roots, emptyCommits });
   assertCompleteHistory(root, roots);
   return paths;
 }
@@ -403,14 +407,14 @@ function resolveCommitRefs(root, references) {
   return references.map(ref => resolved.get(ref) ?? commit(root, ref));
 }
 
-export function testedChanges(root, references, base, head, { resolved = false, subjects } = {}) {
+export function testedChanges(root, references, base, head, { resolved = false, subjects, emptyCommits, expectedShas } = {}) {
   if (references.length) {
     const pinned = resolved && references.every(ref => (ref === head || ref === base) && fullCommitId.test(ref));
     const shas = pinned ? references.map(ref => ref.toLowerCase()) : resolveCommitRefs(root, references);
-    return { shas, paths: selectedCommitPaths(root, shas, subjects) };
+    return { shas, paths: selectedCommitPaths(root, shas, subjects, emptyCommits) };
   }
   if (!base) throw new Error('記錄模式需要 --base 或 --commits');
-  if (resolved && base === head && fullCommitId.test(head)) return { shas: [], paths: [] };
+  if (resolved && base === head && fullCommitId.test(head)) return { shas: [], paths: expectedShas?.size ? null : [] };
   const history = git(root, ['rev-list', '--parents', '--reverse', base + '..' + head, '--']).trim();
   const commits = [], shas = [], roots = [];
   for (const line of history.split(/\r?\n/)) {
@@ -422,6 +426,11 @@ export function testedChanges(root, references, base, head, { resolved = false, 
     if (parent < 0 || line.indexOf(' ', parent + 1) < 0) shas.push(sha);
   }
   assertCompleteHistory(root, roots);
+  // Older explicit selections also stored a base. Their paths come from the
+  // selected commits once the range is known to contain a different set.
+  if (expectedShas && (expectedShas.size !== shas.length || shas.some(sha => !expectedShas.has(sha)))) {
+    return { shas, paths: null };
+  }
   // Keep patch/subject mapping limited to ordinary commits. Merge resolutions
   // still contribute paths, including edits subsequently reverted in the range.
   let rangeDiff = '';
@@ -436,5 +445,5 @@ export function testedChanges(root, references, base, head, { resolved = false, 
       rangeDiff = ancestor ? git(root, [...diff, ancestor, head, '--']) : '';
     }
   }
-  return { shas, paths: changedPaths(root, commits, rangeDiff, subjects) };
+  return { shas, paths: changedPaths(root, commits, rangeDiff, { subjects, emptyCommits }) };
 }

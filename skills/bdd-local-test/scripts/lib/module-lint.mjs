@@ -1,8 +1,6 @@
 import { reviewableScenarios } from './module-index.mjs';
 
-export function lint({ modules, orphans }, { retainFeatures = true } = {}) {
-  const problems = [];
-  const add = (rule, module, file, line, message) => problems.push({ rule, module, file, line, message });
+export function visitLintProblems({ modules, orphans }, add, { retainFeatures = true } = {}) {
   const prefixes = new Map();
   for (const m of modules) {
     if (m.error) {
@@ -44,5 +42,12 @@ export function lint({ modules, orphans }, { retainFeatures = true } = {}) {
       }
     }
   }
+}
+
+export function lint(index, options) {
+  const problems = [];
+  visitLintProblems(index, (rule, module, file, line, message) => {
+    problems.push({ rule, module, file, line, message });
+  }, options);
   return problems;
 }

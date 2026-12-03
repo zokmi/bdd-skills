@@ -226,8 +226,7 @@ test('successive feedback commits select their own cases and reviewed dependenci
     fs.writeFileSync(path.join(repo, file), text);
   };
   const commit = message => {
-    git('add', '.');
-    git('-c', 'commit.gpgsign=false', 'commit', '-qm', message);
+    git('-c', 'commit.gpgsign=false', 'commit', '-qam', message);
     return git('rev-parse', 'HEAD');
   };
   const planArgs = (base, ...args) => ['--base', base, '--review-reason', 'Reviewed the feedback and its callers',
@@ -260,6 +259,7 @@ test('successive feedback commits select their own cases and reviewed dependenci
     '@IN-02 @#42 @API\nScenario: Prior invoice feedback can be viewed\n@IN-03 @#7 @core @API\nScenario: An invoice can be sent\n');
   const refund = 'src/payments/refund.js', receipt = 'src/payments/receipt.js', rounding = 'src/payments/rounding.js';
   for (const file of [refund, receipt, rounding]) write(file, '// original\n');
+  git('add', '.');
   const initial = commit('baseline');
 
   write(refund, '// first feedback: refund receipt\n');
@@ -664,6 +664,13 @@ test('compact module lint round-trips ordered diagnostics and preserves exit sta
   assert.deepEqual(empty.problems, []);
   assert.equal(empty.totalProblemCount, 2);
   assert.deepEqual(empty.outsideModules, [{ module: 'returns', problemCount: 2 }]);
+  fs.writeFileSync(path.join(root, 'returns', '查詢.feature'),
+    Array.from({ length: 512 }, (_, i) => 'Scenario: needs an ID ' + i).join('\n'));
+  assert.equal(focus('--compact'), 1);
+  assert.equal(empty.totalProblemCount, 512);
+  assert.deepEqual(empty.outsideModules, [{ module: 'returns', problemCount: 512 }]);
+  assert.equal(empty.problemCount, 0);
+  assert.deepEqual(empty.problemGroups, []);
   const invalid = run('--path', 'src/file.js', '--compact');
   assert.equal(invalid.status, 2);
   assert.match(invalid.stderr, /--lint/);
