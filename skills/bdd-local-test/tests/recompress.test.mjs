@@ -255,7 +255,19 @@ test('a source image found only through an evidence alias is converted alongside
   const f = await fixture(t, [{ name: 'old/' + stored, data }, { name: 'old/' + conflict, data: Buffer.from('bmp') },
     { name: 'old/' + destination, data: Buffer.from('webp') },
     { name: 'old/bdd-manifest.json', data: Buffer.from(JSON.stringify(manifest)) }]);
-  const result = await f.run();
+  const copy = t.mock.method(fs.promises, 'copyFile');
+  const log = t.mock.method(console, 'log', () => {});
+  syncBuiltinESMExports();
+  let result;
+  try {
+    await recompressCommand(['--archive', f.archive]);
+    result = JSON.parse(log.mock.calls[0].arguments[0]);
+    assert.equal(copy.mock.calls.filter(({ arguments: [source] }) => /^payload-\d+$/.test(path.basename(source))).length, 0);
+  } finally {
+    copy.mock.restore();
+    log.mock.restore();
+    syncBuiltinESMExports();
+  }
   assert.equal(result.converted, 1);
   assert.deepEqual(result.skipped, [{ file: conflict, reason: 'name-conflict' }]);
   const restored = await expandArchive({ archive: f.archive, to: path.join(f.root, 'restored') });

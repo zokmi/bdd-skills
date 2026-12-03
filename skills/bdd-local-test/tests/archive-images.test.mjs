@@ -87,6 +87,26 @@ test('archive batches conversions, reuses validated images by content and format
     assert.equal(first.originalName, 'evidence/alias.png');
     assert.equal(first.originalSha256, hashBytes(Buffer.from('valid')));
     for (const [name, value] of inputFiles) assert.equal(await readFile(path.join(dir, name), 'utf8'), value);
+
+    const common = await fileEntry('evidence/view-0.png', path.join(dir, 'alias.png'));
+    const many = Array.from({ length: 12 }, (_, i) => ({ ...common, name: 'evidence/view-' + i + '.png' }));
+    const markdown = many.map(e => e.name).join(' ') + ' evidence/view-0.png#sample EVIDENCE/view-1.png evidence/other.png';
+    const refs = ['evidence/view-0.png#sample', './evidence/view-2.png', 'x/../evidence/view-3.png', 'evidence\\view-4.png', 'report.md'];
+    function textEntry(name, text) {
+      const data = Buffer.from(text);
+      return { name, data, sha256: hashBytes(data), size: data.length };
+    }
+    many.push(textEntry('REPORT.md', markdown), textEntry('coordination/attempt-1/result.json',
+      JSON.stringify({ contractVersion: 1, scenarios: [{ evidence: refs }] })));
+    const normalize = t.mock.method(path.posix, 'normalize');
+    const { rewrittenLinks } = await optimizeImages(many, ledger, 'auto', dir, []);
+    assert.deepEqual(many.at(-2).data.toString(), markdown.replace(/evidence\/view-\d+\.png/g, s => s.replace('.png', '.webp')));
+    assert.deepEqual(JSON.parse(many.at(-1).data).scenarios[0].evidence,
+      ['evidence/view-0.webp#sample', 'evidence/view-2.webp', 'evidence/view-3.webp', 'evidence/view-4.webp', 'report.md']);
+    assert.equal(rewrittenLinks['REPORT.md'], 13);
+    assert.equal(rewrittenLinks['coordination/attempt-1/result.json'], 4);
+    assert.ok(!normalize.mock.calls.some(({ arguments: [ref] }) => ref === 'evidence/view-0.png'));
+    normalize.mock.restore();
     const invalidSource = path.join(dir, 'bad.png');
     await writeFile(invalidSource, 'directory');
     const invalid = await fileEntry('evidence/bad.png', invalidSource);
@@ -153,6 +173,7 @@ test('Pillow keeps transparent RGB exact and rejects unsupported depths, oversiz
   const dir = await temp(t);
   const check = childProcess.spawnSync(python[0], [...python.slice(1), '-c', [
     'import pathlib, runpy, sys',
+    'from unittest.mock import patch',
     'from PIL import Image',
     'helper, folder = sys.argv[1], pathlib.Path(sys.argv[2])',
     'codec = runpy.run_path(helper)',
@@ -180,6 +201,19 @@ test('Pillow keeps transparent RGB exact and rejects unsupported depths, oversiz
     'with Image.new("RGBA", (200,100), (51,102,153,255)) as image:',
     '    image.putpixel((3,3),(10,20,30,0))',
     '    image.save(src)',
+    'with patch.object(Image.Image,"convert",side_effect=AssertionError("redundant RGBA conversion")):',
+    '    with codec["_rgba"](str(src), "PNG") as loaded: assert loaded.getpixel((3,3)) == (10,20,30,0)',
+    'for mode, color in [("RGB", (4,5,6)), ("P", 2), ("LA", (10,0)), ("1", 1)]:',
+    '    with Image.new(mode,(3,4),color) as image:',
+    '        opts = {"transparency": color} if mode in ("RGB","P") else {}',
+    '        test_file = folder / (mode + ".png")',
+    '        image.save(test_file, **opts)',
+    '    with Image.open(test_file) as stored, codec["_rgba"](test_file,"PNG") as checked:',
+    '        assert checked.mode == "RGBA" and checked.tobytes() == stored.convert("RGBA").tobytes()',
+    'for channel in range(4):',
+    '    with Image.new("RGBA",(9,7)) as a, a.copy() as b:',
+    '        values=[0,0,0,0]; values[channel]=1; b.putpixel((8,6),tuple(values))',
+    '        assert codec["_same_rgba"](a,b) == (a.tobytes() == b.tobytes())',
     'result = codec["convert"](str(src),str(dst))',
     'assert result["identical"] and result["webpBytes"] < result["sourceBytes"]',
   ].join('\n'), helper, dir], { encoding: 'utf8', windowsHide: true });

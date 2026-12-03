@@ -16,6 +16,7 @@ import json
 import os
 import re
 import sys
+from contextlib import contextmanager
 
 
 INPUT_FORMATS = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG", ".bmp": "BMP"}
@@ -28,8 +29,9 @@ def _supported_pillow(version):
     return match is not None and tuple(map(int, match.groups())) >= MIN_PILLOW_VERSION
 
 
+@contextmanager
 def _rgba(path, image_format):
-    """讀取圖片並轉成 RGBA，回傳已載入的 Image。"""
+    """提供已載入的 RGBA 像素，原生 RGBA 不需複製整張圖。"""
     from PIL import Image
     with open(path, "rb") as source:
         # Pillow 可能先把 16 位元 RGB PNG 降位再呈現為 RGB，必須檢查原始 IHDR。
@@ -45,7 +47,14 @@ def _rgba(path, image_format):
                 raise ValueError("only single-frame images can be converted to lossless WebP")
             if im.mode not in ("1", "L", "LA", "P", "RGB", "RGBA"):
                 raise ValueError("unsupported image mode for lossless WebP: " + im.mode)
-            return im.convert("RGBA")
+            if im.mode == "RGBA":
+                im.load()
+                source.close()
+                yield im
+                return
+            converted = im.convert("RGBA")
+    with converted:
+        yield converted
 
 
 def check():
@@ -61,25 +70,31 @@ def check():
 
 
 def _same_rgba(original, restored):
+    from PIL import ImageChops
     if original.size != restored.size:
         return False
     # Limit each RGBA comparison buffer to about 1 MiB, including the last partial strip.
     rows = max(1, (1024 * 1024) // (4 * original.width))
+    def identical(left, right):
+        # Count RGB differences even in fully transparent pixels.
+        return ImageChops.difference(left, right).getbbox(alpha_only=False) is None
+
     if original.height <= rows:
-        return original.tobytes() == restored.tobytes()
+        return identical(original, restored)
     for top in range(0, original.height, rows):
         box = (0, top, original.width, min(top + rows, original.height))
-        if original.crop(box).tobytes() != restored.crop(box).tobytes():
+        if not identical(original.crop(box), restored.crop(box)):
             return False
     return True
 
 
-def convert(src, dst):
+def convert(src, dst, source_extension=None):
     """把 src 無損轉成 dst（WebP），回報是否逐像素一致與前後大小。"""
     from PIL import __version__
     if not _supported_pillow(__version__):
         raise ValueError("lossless WebP requires Pillow 13.0.0 or later")
-    image_format = INPUT_FORMATS.get(os.path.splitext(src)[1].lower())
+    extension = os.path.splitext(src)[1] if source_extension is None else source_extension
+    image_format = INPUT_FORMATS.get(extension.lower())
     if image_format is None:
         raise ValueError("unsupported image file extension for lossless WebP")
     with _rgba(src, image_format) as original:
@@ -98,7 +113,7 @@ def batch():
     for line in sys.stdin:
         try:
             request = json.loads(line)
-            result = convert(request["source"], request["destination"])
+            result = convert(request["source"], request["destination"], request.get("sourceExtension"))
         except Exception as exc:
             result = {"error": str(exc)}
         print(json.dumps(result), flush=True)

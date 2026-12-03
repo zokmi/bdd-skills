@@ -183,7 +183,7 @@ async function recompress(archive, root) {
       await stageArchiveEntries(snapshot, staging, state.topic, { skipStagingWithoutImages: true });
     await unlink(snapshot);
     const { webp, rewrittenLinks, verifiedOriginalSha256 } =
-      await optimizeImages(entries, () => loadLedger(entries), 'required', staging, []);
+      await optimizeImages(entries, () => loadLedger(entries), 'required', staging, [], { privateInputs: true });
     const { converted } = webp;
     const summary = { archive, previousBytes, converted, skipped: skipped ?? webp.skipped };
     if (!converted) return { ...summary, changed: false, bytes: previousBytes, savedBytes: 0, sha256: previousSha256 };
