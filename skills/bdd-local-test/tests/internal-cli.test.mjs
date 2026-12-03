@@ -10,6 +10,8 @@ import vm from 'node:vm';
 import { promisify } from 'node:util';
 import { captureEvidence } from '../scripts/lib/evidence-screenshot.mjs';
 import { compactGitignoreResult, ensureGitignore } from '../scripts/lib/gitignore.mjs';
+import { resolveNewOutput } from '../scripts/lib/write-new-file.mjs';
+import { copyEmptyGitDir } from './empty-git-fixture.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
 const compatibilityCli = fileURLToPath(new URL('../scripts/bdd.cjs', import.meta.url));
@@ -60,7 +62,7 @@ function fixture(t, env = process.env) {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd cli 測試-'));
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', ['-C', repo, ...args]);
-  git('init', '-q', '--template=');
+  copyEmptyGitDir(repo);
   const run = (...args) => {
     const result = spawnSync(process.execPath, [cli, 'gitignore', '--repo', repo, ...args], { encoding: 'utf8', env });
     assert.ok(result.stdout, result.stderr);
@@ -158,6 +160,8 @@ test('gitignore checks without writing, preserves bytes, and is idempotent', t =
   assert.equal(ok, 0);
   assert.equal(clean.failureCount, 0);
   assert.deepEqual(clean.failureGroups, []);
+  assert.deepEqual(run('--check', '--brief'), [0, { repo: clean.repo, updated: false, failureCount: 0,
+    firstFailure: null, trackedOutputCount: 0, firstTrackedOutput: null }]);
 });
 
 test('gitignore reports tracked output and rolls back a conflicting nested rule', t => {
@@ -234,6 +238,9 @@ test('gitignore batches quoted failure details without changing Git display text
     displayQueries = 0;
     assert.deepEqual(details(), expected);
     assert.equal(displayQueries, 3, 'one overflowing query and two successful batches');
+    const brief = ensureGitignore(repo, true, 'brief');
+    assert.ok(brief.failureCount >= expected.length);
+    assert.equal(displayQueries, 3, 'the brief receipt requires no quoted display rules');
   } finally {
     spy.mock.restore();
     syncBuiltinESMExports();
@@ -263,6 +270,30 @@ test('gitignore apply stops at the first mismatch and verifies every path after 
   }
 });
 
+test('output preflight queries an aliased checkout once', t => {
+  const { repo } = fixture(t);
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-output-alias-'));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const alias = path.join(parent, 'via-link');
+  fs.symlinkSync(repo, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  fs.writeFileSync(path.join(repo, '.gitignore'), '*.json\n');
+  const original = childProcess.spawnSync;
+  let checked = 0;
+  const spy = t.mock.method(childProcess, 'spawnSync', (command, args, options) => {
+    if (args.includes('check-ignore')) checked++;
+    return original(command, args, options);
+  });
+  syncBuiltinESMExports();
+  try {
+    const out = resolveNewOutput([repo, alias, repo], path.join(repo, 'result.json'), '--output');
+    assert.equal(path.dirname(out.staged), path.dirname(out.file));
+    assert.equal(checked, 1);
+  } finally {
+    spy.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
 test('gitignore --check --compact preserves ordered diagnostics and Git display text', t => {
   const { repo, git, run } = fixture(t);
   ensureGitignore(repo, false);
@@ -274,6 +305,11 @@ test('gitignore --check --compact preserves ordered diagnostics and Git display 
   fs.writeFileSync(path.join(repo, prefix, '.gitignore'), rules.join('\n') + '\n');
   git('add', '-f', '--', prefix + 'keep.txt');
   const full = ensureGitignore(repo, true);
+  const [briefCode, brief] = run('--check', '--brief', '--compact', '--group-tracked');
+  assert.equal(briefCode, 1);
+  assert.deepEqual(brief, { repo: full.repo, updated: false, failureCount: full.failures.length,
+    firstFailure: { path: full.failures[0].path, expectedIgnored: full.failures[0].expectedIgnored },
+    trackedOutputCount: full.trackedOutputs.length, firstTrackedOutput: full.trackedOutputs[0] });
   const [compactStatus, compact] = run('--check', '--compact');
   assert.equal(compactStatus, 1);
   assert.deepEqual(compact.trackedOutputs, [prefix + 'keep.txt']);

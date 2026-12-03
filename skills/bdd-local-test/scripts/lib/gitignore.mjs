@@ -50,28 +50,34 @@ export function checkIgnoredPaths(repo, relatives) {
 
 function* ignoreFieldBatches(repo, files) {
   let maxPaths = 4096;
-  for (let start = 0; start < files.length;) {
-    let end = start;
-    let bytes = 0;
-    while (end < files.length && end - start < maxPaths) {
-      const size = Buffer.byteLength(files[end]) + 1;
-      if (end > start && bytes + size > 256 * 1024) break;
-      bytes += size;
-      end++;
-    }
-    const input = files.slice(start, end).join('\0') + '\0';
+  function* query(batch) {
+    const input = batch.join('\0') + '\0';
     let output;
     try {
       output = git(repo, ['check-ignore', '--no-index', '-z', '-v', '--non-matching', '--stdin'], [0, 1], input).stdout;
     } catch (error) {
       // Verbose output repeats the matching rule for each path. Long rules can exceed maxBuffer.
-      if (error.code !== 'ENOBUFS' || end - start === 1) throw error;
-      maxPaths = Math.ceil((end - start) / 2);
-      continue;
+      if (error.code !== 'ENOBUFS' || batch.length === 1) throw error;
+      const middle = Math.ceil(batch.length / 2);
+      maxPaths = Math.min(maxPaths, middle);
+      yield* query(batch.slice(0, middle));
+      yield* query(batch.slice(middle));
+      return;
     }
     yield output;
-    start = end;
   }
+  let batch = [], bytes = 0;
+  for (const file of files) {
+    const size = Buffer.byteLength(file) + 1;
+    if (batch.length && (batch.length >= maxPaths || bytes + size > 256 * 1024)) {
+      yield* query(batch);
+      batch = [];
+      bytes = 0;
+    }
+    batch.push(file);
+    bytes += size;
+  }
+  if (batch.length) yield* query(batch);
 }
 
 function fillQuotedRules(repo, rows) {
@@ -101,8 +107,9 @@ function fillQuotedRules(repo, rows) {
   if (detail) rows[0].rule.push(detail);
 }
 
-function* findFailures(repo, paths, firstOnly = false) {
-  const files = [...paths].sort();
+function* findFailures(repo, paths, format = 'full') {
+  // Apply only needs a yes/no decision. Consume probes first and avoid sorting the entire inventory.
+  const files = format === 'stop' ? paths : [...paths].sort();
   for (const output of ignoreFieldBatches(repo, files)) {
     const failures = [];
     const quoted = [];
@@ -119,14 +126,21 @@ function* findFailures(repo, paths, firstOnly = false) {
       const expectedIgnored = !isSource(file);
       const ignored = sourceEnd !== sourceStart && output[lineEnd + 1] !== '!';
       if (ignored === expectedIgnored) continue;
-      const row = { path: file, expectedIgnored, rule: [] };
-      if (firstOnly) { yield row; return; }
-      failures.push(row);
-      if (sourceStart !== sourceEnd) {
-        const source = output.slice(sourceStart, sourceEnd);
-        if (/[\x00-\x1f\x7f"\\]/.test(file + source)) quoted.push(row);
-        else row.rule.push((source + ':' + output.slice(sourceEnd + 1, lineEnd) + ':' +
-          output.slice(lineEnd + 1, patternEnd) + '\t' + file).trimEnd());
+      if (format === 'stop') { yield file; return; }
+      if (format === 'brief') { yield file; continue; }
+      if (sourceStart === sourceEnd) {
+        failures.push(format === 'compact' ? { path: file, expectedIgnored, rulePrefix: null } : { path: file, expectedIgnored, rule: [] });
+        continue;
+      }
+      const source = output.slice(sourceStart, sourceEnd);
+      if (/[\x00-\x1f\x7f"\\]/.test(file + source)) {
+        const row = { path: file, expectedIgnored, rule: [] };
+        failures.push(row);
+        quoted.push(row);
+      } else {
+        const prefix = source + ':' + output.slice(sourceEnd + 1, lineEnd) + ':' + output.slice(lineEnd + 1, patternEnd);
+        failures.push(format === 'compact' && !/\s$/.test(file) ? { path: file, expectedIgnored, rulePrefix: prefix }
+          : { path: file, expectedIgnored, rule: [(prefix + '\t' + file).trimEnd()] });
       }
     }
     if (quoted.length) fillQuotedRules(repo, quoted);
@@ -134,22 +148,28 @@ function* findFailures(repo, paths, firstOnly = false) {
   }
 }
 
-function preflight(repo) {
+function preflight(repo, brief) {
   const paths = new Set(probes);
-  const trackedOutputs = [];
+  const tracked = brief ? { trackedOutputCount: 0, firstTrackedOutput: null } : { trackedOutputs: [] };
+  function addTracked(file) {
+    if (brief) {
+      tracked.trackedOutputCount++;
+      tracked.firstTrackedOutput ??= file;
+    } else tracked.trackedOutputs.push(file);
+  }
   try {
     for (const row of listPaths(repo, '-t', '--cached', '--others')) {
       const file = row.slice(2);
       paths.add(file);
-      if (row[0] !== '?' && !isSource(file)) trackedOutputs.push(file);
+      if (row[0] !== '?' && !isSource(file)) addTracked(file);
     }
   } catch (error) {
     // Status tags can push a formerly readable inventory past Git's output buffer.
     if (error.code !== 'ENOBUFS') throw error;
-    for (const file of listPaths(repo)) if (!isSource(file)) trackedOutputs.push(file);
+    for (const file of listPaths(repo)) if (!isSource(file)) addTracked(file);
     for (const file of listPaths(repo, '--cached', '--others')) paths.add(file);
   }
-  return { trackedOutputs, paths };
+  return { tracked, paths };
 }
 
 export function compactGitignoreResult({ failures, ...result }) {
@@ -158,13 +178,16 @@ export function compactGitignoreResult({ failures, ...result }) {
   for (const failure of failures) {
     failureCount++;
     const { path, expectedIgnored, rule } = failure;
-    const suffix = '\t' + path;
-    // Git may quote or trim the displayed path. Keep the row if its exact text cannot be reconstructed.
-    if (rule.length && (rule.length !== 1 || !rule[0].endsWith(suffix))) {
-      groups.push(failure);
-      continue;
+    let { rulePrefix } = failure;
+    if (rulePrefix === undefined) {
+      const suffix = '\t' + path;
+      // Quoted or trimmed display paths may require the entire original row.
+      if (rule.length && (rule.length !== 1 || !rule[0].endsWith(suffix))) {
+        groups.push(failure);
+        continue;
+      }
+      rulePrefix = rule.length ? rule[0].slice(0, -suffix.length) : null;
     }
-    const rulePrefix = rule.length ? rule[0].slice(0, -suffix.length) : null;
     const previous = groups.at(-1);
     if (previous?.rulePrefix === rulePrefix && previous.expectedIgnored === expectedIgnored) {
       previous.paths.push(path);
@@ -175,17 +198,26 @@ export function compactGitignoreResult({ failures, ...result }) {
   return { ...result, failureCount, failureGroups: groups };
 }
 
-export function ensureGitignore(repo, check, compact = false) {
+export function ensureGitignore(repo, check, format = 'full') {
+  if (format === true) format = 'compact';
   const top = git(repo, ['rev-parse', '--show-toplevel'], [0, 128]);
   if (top.status !== 0) throw new Error('Repo must be a Git working tree.');
   const root = top.stdout.replace(/\r?\n$/, '');
-  const { trackedOutputs, paths } = preflight(root);
+  const { tracked, paths } = preflight(root, check && format === 'brief');
   if (check) {
-    const failures = findFailures(root, paths);
-    return compact ? compactGitignoreResult({ repo: root, updated: false, failures, trackedOutputs })
-      : { repo: root, updated: false, failures: [...failures], trackedOutputs };
+    const failures = findFailures(root, paths, format);
+    if (format === 'brief') {
+      let failureCount = 0, firstFailure = null;
+      for (const file of failures) {
+        failureCount++;
+        firstFailure ??= { path: file, expectedIgnored: !isSource(file) };
+      }
+      return { repo: root, updated: false, failureCount, firstFailure, ...tracked };
+    }
+    return format === 'compact' ? compactGitignoreResult({ repo: root, updated: false, failures, ...tracked })
+      : { repo: root, updated: false, failures: [...failures], ...tracked };
   }
-  if (findFailures(root, paths, true).next().done) return { repo: root, updated: false, failures: [], trackedOutputs };
+  if (findFailures(root, paths, 'stop').next().done) return { repo: root, updated: false, failures: [], ...tracked };
 
   const ignore = path.join(root, '.gitignore');
   const originalStat = fs.lstatSync(ignore, { throwIfNoEntry: false });
@@ -211,7 +243,7 @@ export function ensureGitignore(repo, check, compact = false) {
       fs.writeFileSync(handle, addition);
       const currentPaths = new Set(probes);
       for (const file of listPaths(root, '--cached', '--others')) currentPaths.add(file);
-      if (!findFailures(root, currentPaths, true).next().done) throw new Error('Conflicting nested ignore rules; automatic changes rolled back.');
+      if (!findFailures(root, currentPaths, 'stop').next().done) throw new Error('Conflicting nested ignore rules; automatic changes rolled back.');
     } catch (error) {
       const current = fs.lstatSync(ignore, { throwIfNoEntry: false });
       if (current && current.dev === opened.dev && current.ino === opened.ino && current.nlink === 1) {
@@ -227,5 +259,5 @@ export function ensureGitignore(repo, check, compact = false) {
   } finally {
     fs.closeSync(handle);
   }
-  return { repo: root, updated: true, failures: [], trackedOutputs };
+  return { repo: root, updated: true, failures: [], ...tracked };
 }

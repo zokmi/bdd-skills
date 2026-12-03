@@ -2,6 +2,8 @@
 
 ## 忽略規則
 
+只需判定能否建立輸出時，用 `gitignore --check --brief`。回執包含 `failureCount`、`trackedOutputCount` 及各自的首筆 `firstFailure`、`firstTrackedOutput`，沒有問題時首筆為 `null`。需要修正時再讀完整或分組明細。同時指定分組選項時以精簡回執為準，三種格式的退出碼相同。
+
 每次開始 BDD、切換 repo/worktree 或整合分支後，建立輸出前執行：
 
 ```text

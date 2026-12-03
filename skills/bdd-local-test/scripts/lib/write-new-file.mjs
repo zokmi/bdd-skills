@@ -14,7 +14,8 @@ export function resolveNewOutput(repos, requested, option) {
   if (!requested.trim()) throw new Error(option + ' 須指定新檔案');
   const parent = fs.realpathSync.native(path.dirname(path.resolve(requested)));
   const file = path.join(parent, path.basename(requested));
-  const roots = [...new Set(repos)].map(repo => fs.realpathSync.native(repo));
+  // Distinct checkout spellings can resolve to the same physical worktree.
+  const roots = [...new Set(Array.from(new Set(repos), repo => fs.realpathSync.native(repo)))];
   const affected = roots.filter(repo => within(path.relative(repo, file)));
   // A rule may ignore just the destination. A concurrent Git status must not see the staging name either.
   const extension = path.extname(file);

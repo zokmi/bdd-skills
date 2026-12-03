@@ -66,19 +66,21 @@ async function dispatch(command, args) {
       const { parseArgs } = await import('node:util');
       const { ensureGitignore } = await import('./lib/gitignore.mjs');
       const { values } = parseArgs({
-        args, options: { repo: { type: 'string', default: '.' }, check: { type: 'boolean' }, compact: { type: 'boolean' }, 'group-tracked': { type: 'boolean' } },
+        args, options: { repo: { type: 'string', default: '.' }, check: { type: 'boolean' }, brief: { type: 'boolean' },
+          compact: { type: 'boolean' }, 'group-tracked': { type: 'boolean' } },
       });
       if (values.compact && !values.check) throw new Error('--compact requires --check.');
+      if (values.brief && !values.check) throw new Error('--brief requires --check.');
       if (values['group-tracked'] && !values.check) throw new Error('--group-tracked requires --check.');
-      const result = ensureGitignore(values.repo, values.check, values.compact);
+      const result = ensureGitignore(values.repo, values.check, values.brief ? 'brief' : values.compact ? 'compact' : 'full');
       let output = result;
-      if (values['group-tracked']) {
+      if (values['group-tracked'] && !values.brief) {
         const { groupPathsByDirectory } = await import('./lib/group-unmatched.mjs');
         const { trackedOutputs, ...diagnostics } = output;
         output = { ...diagnostics, trackedOutputCount: trackedOutputs.length, trackedOutputGroups: groupPathsByDirectory(trackedOutputs) };
       }
       console.log(JSON.stringify(output));
-      return (result.failureCount ?? result.failures.length) || result.trackedOutputs.length ? 1 : 0;
+      return (result.failureCount ?? result.failures.length) || (result.trackedOutputCount ?? result.trackedOutputs.length) ? 1 : 0;
     }
     case 'cli-screenshot': {
       const { runScreenshotCli } = await import('./lib/evidence-screenshot.mjs');
