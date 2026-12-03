@@ -144,12 +144,17 @@ export function parseFeature(bytes, feature, hashFeatures = false) {
 
 // Include supported tagged headings that required full-file review in the quick index.
 export function reviewableScenarios(feature) {
-  const legacy = (feature.unindexedScenarios ?? []).filter(s => !s.unattached);
+  if (!feature.unindexedScenarios?.length) return feature.scenarios;
+  const legacy = feature.unindexedScenarios.filter(s => !s.unattached);
   return legacy.length ? feature.scenarios.concat(legacy).sort((a, b) => a.line - b.line) : feature.scenarios;
 }
 
 export function declaredScenarioIds(feature) {
-  return new Set(reviewableScenarios(feature).flatMap(s => s.ids));
+  const ids = new Set();
+  for (const scenario of reviewableScenarios(feature)) {
+    for (const id of scenario.ids) ids.add(id);
+  }
+  return ids;
 }
 
 export function checkScenarioIds(available, selected, feature) {

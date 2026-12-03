@@ -15,16 +15,21 @@ function checkedBlobs(paths, commit, snapshots, output) {
   if (lines.pop() !== '' || lines.length !== paths.length) {
     throw new Error(`無法核對受測 commit ${commit} 的情境版本`);
   }
-  const records = new Map(paths.map((name, index) => [name, lines[index]]));
+  const records = new Map();
+  for (const [index, name] of paths.entries()) records.set(name, lines[index]);
   const blobs = new Map();
   for (const { scenarioPath, blob } of snapshots) {
-    const match = /^([0-9a-f]{40}|[0-9a-f]{64}) blob (\d+)$/.exec(records.get(scenarioPath));
+    const record = records.get(scenarioPath);
+    // A repeated scenario must still match the OID verified for this exact path.
+    if (typeof record === 'object' && record.blob === blob) continue;
+    const match = /^([0-9a-f]{40}|[0-9a-f]{64}) blob (\d+)$/.exec(record);
     if (!match || match[1] !== blob) {
       throw new Error(`情境檔在受測 commit ${commit} 的版本與紀錄不符：${scenarioPath}`);
     }
     const size = Number(match[2]);
     if (!Number.isSafeInteger(size) || size > byteLimit) throw new Error('封存超出還原位元組上限：' + byteLimit);
     blobs.set(blob, size);
+    records.set(scenarioPath, { blob });
   }
   return blobs;
 }

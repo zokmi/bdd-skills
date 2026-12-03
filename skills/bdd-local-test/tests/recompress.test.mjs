@@ -19,13 +19,18 @@ const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
 const helper = fileURLToPath(new URL('../scripts/lib/bdd_webp.py', import.meta.url));
 const sha = data => createHash('sha256').update(data).digest('hex').toUpperCase();
 
-async function fixture(t, entries) {
+async function archiveFixture(t, entries) {
   const tmp = await realpath(os.tmpdir());
   const root = await mkdtemp(path.join(tmp, 'bdd-test-recompress-'));
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 3 }));
   const archive = path.join(root, '歷史.zip');
-  const index = path.join(root, 'index.jsonl');
   await writeZip(archive, entries);
+  return { root, archive };
+}
+
+async function fixture(t, entries) {
+  const { root, archive } = await archiveFixture(t, entries);
+  const index = path.join(root, 'index.jsonl');
   const original = await readFile(archive);
   const created = { event: 'created', archive, topic: '歷史', issue: '123', legacy: true, sha256: sha(original), bytes: original.length };
   const status = { event: 'status', archive, status: 'uploaded-verified', attachments: ['42'] };
@@ -76,7 +81,7 @@ test('stages one physical payload for 64 logical files and checks the hash of ea
   const manifest = { schema: 2, topic: '歷史', files, aliases };
   const archiveEntries = () => [{ name: '歷史/' + names[0], data, mtime },
     { name: '歷史/bdd-manifest.json', data: Buffer.from(JSON.stringify(manifest)) }];
-  const f = await fixture(t, archiveEntries());
+  const f = await archiveFixture(t, archiveEntries());
   const staging = path.join(f.root, 'stage');
   await mkdir(staging);
   const folder = path.join(staging, 'src', manifest.topic);

@@ -724,15 +724,14 @@ test('batch dispatch rejects a real but stale ID at review, template, preflight 
   fs.writeFileSync(featureFile, 'Feature: Orders\n@OR-01 @#42 @API\nScenario: First feedback\n@OR-02 @#42 @API\nScenario: Second feedback\n');
   fs.writeFileSync(path.join(path.dirname(featureFile), 'MODULE.md'), '---\nprefix: OR\npaths:\n  - receipt.txt\n---\n');
   fs.writeFileSync(path.join(repo, 'receipt.txt'), 'old amount\n');
-  const commit = () => git('-c', 'user.name=Test', '-c', 'user.email=bdd@example.invalid', '-c', 'commit.gpgsign=false',
-    'commit', '--quiet', '-m', 'feedback');
+  const commit = (...args) => git('-c', 'user.name=Test', '-c', 'user.email=bdd@example.invalid', '-c', 'commit.gpgsign=false',
+    'commit', '--quiet', '-m', 'feedback', ...args);
   git('add', '-f', '--', '.bdd', 'receipt.txt');
   commit();
-  const base = git('rev-parse', 'HEAD');
   fs.writeFileSync(path.join(repo, 'receipt.txt'), 'correct amount\n');
-  git('add', '--', 'receipt.txt');
-  commit();
-  template.target.head = git('rev-parse', 'HEAD');
+  commit('--only', '--', 'receipt.txt');
+  const [base, head] = git('rev-parse', 'HEAD^', 'HEAD').split(/\r?\n/);
+  template.target.head = head;
   plan.groups[0].revision.head = template.target.head;
   const source = path.join(dir, 'quality-plan.json');
   const saved = JSON.parse(execFileSync(process.execPath, [cli, 'quality-plan', '--repo', repo, '--issue', '42',
