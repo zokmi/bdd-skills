@@ -263,6 +263,55 @@ function mockHttp(t, handler) {
   });
 }
 
+test('an absent role reads as anonymous without allocating a private cache', t => {
+  const api = createApi({ ip: '127.0.0.2' });
+  const create = t.mock.method(fs, 'mkdtempSync', () => assert.fail('read allocated a token cache'));
+  assert.equal(api.token('reader'), null);
+  assert.throws(() => api.token('../reader'), /role/);
+  assert.equal(create.mock.callCount(), 0);
+});
+
+test('token reads validate shared cache records and preserve missing role semantics', t => {
+  const dir = temp(t);
+  const api = createApi({ ip: '127.0.0.2', tokenDir: dir });
+  assert.equal(api.token('missing'), null);
+  for (const record of [{}, { token: 2 }, { token: '' }, { token: 'two words' }, null]) {
+    fs.writeFileSync(path.join(dir, 'reader.json'), JSON.stringify(record));
+    assert.throws(() => api.token('reader'), /Invalid token/);
+  }
+  api.saveToken('reader', 'sample-valid');
+  assert.equal(api.token('reader'), 'sample-valid');
+});
+
+test('partial writes preserve the previous role and allow the evidence filename to be retried', t => {
+  const dir = temp(t);
+  const api = createApi({ ip: '127.0.0.2', tokenDir: dir, evidenceDir: dir });
+  api.saveToken('reader', 'old-value');
+  const originalWrite = fs.writeFileSync;
+  const write = t.mock.method(fs, 'writeFileSync', (target, _text, options) => {
+    originalWrite(target, 'partial', options);
+    throw new Error('simulated write failure');
+  });
+  assert.throws(() => api.saveToken('reader', 'new-value'), /simulated write failure/);
+  assert.deepEqual(fs.readdirSync(dir), ['reader.json']);
+  assert.equal(api.token('reader'), 'old-value');
+  assert.throws(() => api.saveEvidence('result.json', { ok: true }), /simulated write failure/);
+  assert.deepEqual(fs.readdirSync(dir), ['reader.json']);
+  write.mock.restore();
+  api.saveEvidence('result.json', { ok: true });
+  assert.throws(() => api.saveEvidence('result.json', 'different'), /EEXIST/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'result.json'))), { ok: true });
+});
+
+test('evidence filenames reject Windows devices and trailing dots before writing', t => {
+  const api = createApi({ ip: '127.0.0.2', evidenceDir: temp(t) });
+  const write = t.mock.method(fs, 'mkdirSync', () => assert.fail('unexpected filesystem access'));
+  for (const name of ['NUL', 'con.json', 'LpT9.result.json', 'report.json.']) {
+    assert.throws(() => api.saveEvidence(name, 'ok'), /basename/);
+  }
+  assert.equal(write.mock.callCount(), 0);
+});
+
 test('login uses mapped explicit/env inputs, stores only in temp, and API never follows redirects', async (t) => {
   const env = 'BDD_FIXTURE_PASSWORD';
   const beforeTls = process.env.NODE_TLS_REJECT_UNAUTHORIZED;

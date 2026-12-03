@@ -5,7 +5,21 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { assertSlotIp, effectivePortMap } from './lib/routing.mjs';
-import { assertRoleName, resolveApiUrl, extractToken, assertNoCredentials } from './lib/api-helpers.mjs';
+import { assertRoleName, assertEvidenceName, resolveApiUrl, extractToken, isValidToken, assertNoCredentials } from './lib/api-helpers.mjs';
+
+function writeNewFile(file, text, mode) {
+  const fd = fs.openSync(file, 'wx', mode);
+  try {
+    try {
+      fs.writeFileSync(fd, text);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch (error) {
+    fs.unlinkSync(file);
+    throw error;
+  }
+}
 
 function createApi({ ip, ports = {}, portMappings = [], login: profiles = {}, tokenDir, evidenceDir, timeoutMs = 30000 }) {
   assertSlotIp(ip);
@@ -30,18 +44,22 @@ function createApi({ ip, ports = {}, portMappings = [], login: profiles = {}, to
     return cache = real;
   }
 
-  function tokenFile(role) {
+  function tokenFile(role, createDir = true) {
     assertRoleName(role);
     if (role === 'none') throw new Error('Role none is reserved for anonymous calls');
+    if (!createDir && !cache && !tokenDir) return null;
     return path.join(cacheDir(), role + '.json');
   }
 
   function token(role) {
     if (role === undefined || role === null || role === 'none') return null;
-    const file = tokenFile(role);
+    const file = tokenFile(role, false);
+    if (!file) return null;
     try {
       if (!fs.lstatSync(file).isFile()) throw new Error('Expected a regular token file');
-      return JSON.parse(fs.readFileSync(file, 'utf8')).token;
+      const value = JSON.parse(fs.readFileSync(file, 'utf8'))?.token;
+      if (!isValidToken(value)) throw new Error('Invalid token in role cache');
+      return value;
     } catch (error) {
       if (error.code === 'ENOENT') return null;
       throw error;
@@ -49,14 +67,15 @@ function createApi({ ip, ports = {}, portMappings = [], login: profiles = {}, to
   }
 
   function saveToken(role, value) {
-    if (typeof value !== 'string' || !/^[\x21-\x7E]+$/.test(value)) throw new Error('Invalid token');
+    if (!isValidToken(value)) throw new Error('Invalid token');
     const file = tokenFile(role);
     const temporary = path.join(cacheDir(), randomUUID() + '.tmp');
-    fs.writeFileSync(temporary, JSON.stringify({ token: value }), { mode: 0o600, flag: 'wx' });
+    writeNewFile(temporary, JSON.stringify({ token: value }), 0o600);
     try {
       fs.renameSync(temporary, file);
-    } finally {
+    } catch (error) {
       fs.rmSync(temporary, { force: true });
+      throw error;
     }
   }
 
@@ -115,13 +134,11 @@ function createApi({ ip, ports = {}, portMappings = [], login: profiles = {}, to
 
   function saveEvidence(file, value) {
     if (!evidenceDir) throw new Error('Missing evidenceDir');
-    if (typeof file !== 'string' || !/^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(file)) {
-      throw new Error('Evidence filename must be a single safe basename');
-    }
+    assertEvidenceName(file);
     const text = assertNoCredentials(value);
     fs.mkdirSync(evidenceDir, { recursive: true });
     const output = path.resolve(evidenceDir, file);
-    fs.writeFileSync(output, text, { flag: 'wx' });
+    writeNewFile(output, text, 0o666);
     return output;
   }
 
