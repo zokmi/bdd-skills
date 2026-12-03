@@ -10,6 +10,7 @@ import test from 'node:test';
 import { prepareWorktreeCli } from '../scripts/lib/prepare-worktree-cli.mjs';
 import { worktreeInfo } from '../scripts/lib/loopback-slot.mjs';
 import { listProcesses, withAllocationLocks } from '../scripts/lib/windows-host.mjs';
+import { copyEmptyGitDir } from './empty-git-fixture.mjs';
 import { worktreeFixture } from './worktree-fixture.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
@@ -21,7 +22,8 @@ function fixture(t) {
   const registry = path.join(tmp, 'registry');
   const repo = path.join(tmp, 'repo');
   const git = (...args) => execFileSync('git', args, { cwd: tmp, encoding: 'utf8' }).trim();
-  git('init', '-q', '--template=', repo);
+  fs.mkdirSync(repo);
+  copyEmptyGitDir(repo);
   const env = { ...process.env, BDD_LOOPBACK_REGISTRY_DIR: registry };
   const allocate = async (...args) => {
     const { stdout } = await run(process.execPath, [cli, 'loopback-slot', ...args], { cwd: repo, env });

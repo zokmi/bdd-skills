@@ -72,6 +72,19 @@ export const scenarioIds = tags => tags.filter(t => scenarioIdTag.test(t)).map(t
 const isMethodTag = tag => tag === '@UI' || tag === '@API' || tag === '@DB';
 export const scenarioMethods = tags => tags.filter(isMethodTag).map(t => t.slice(1));
 
+// A stored preview may omit derived fields only when its tags reproduce them in order.
+export function hasMatchingScenarioTags({ tags, ids, methods }) {
+  if (!Array.isArray(tags) || !Array.isArray(ids) || !Array.isArray(methods)) return false;
+  let id = 0, method = 0;
+  for (const tag of tags) {
+    if (typeof tag !== 'string') return false;
+    if (isMethodTag(tag)) {
+      if (methods[method++] !== tag.slice(1)) return false;
+    } else if (scenarioIdTag.test(tag) && ids[id++] !== tag.slice(1)) return false;
+  }
+  return id === ids.length && method === methods.length;
+}
+
 export function parseFeature(bytes, feature, hashFeatures = false) {
   const scenarios = [];
   const unindexedScenarios = [];

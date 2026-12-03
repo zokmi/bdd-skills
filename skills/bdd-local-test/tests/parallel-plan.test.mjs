@@ -760,11 +760,14 @@ test('batch dispatch rejects a real but stale ID at review, template, preflight 
   plan.groups[0].scenarios = [prior];
   writeJson(file, plan);
   const output = path.join(dir, 'must-not-exist.json');
+  const errors = t.mock.method(console, 'error', () => {});
   for (const args of [['--report'], ['--template', templateFile, '--output', output], ['--assignment', dispatched]]) {
-    const failed = run(...args);
-    assert.equal(failed.status, 2);
-    assert.match(failed.stderr, /Missing selected scenario: .*OR-02/);
-    assert.match(failed.stderr, /Unexpected approved scenario: .*OR-01/);
+    errors.mock.resetCalls();
+    assert.equal(parallelPlan(['--plan', file, ...args]), 2);
+    assert.equal(errors.mock.callCount(), 1);
+    const message = errors.mock.calls[0].arguments[0];
+    assert.match(message, /Missing selected scenario: .*OR-02/);
+    assert.match(message, /Unexpected approved scenario: .*OR-01/);
   }
   assert.equal(fs.existsSync(output), false);
   assert.equal(spawnSync(process.execPath, [cli, 'parallel-summary', '--assignment', dispatched,

@@ -67,7 +67,7 @@ export function readVerificationRound(args) {
     return expandRerun(values['expand-rerun'], values['exceptions-only']);
   }
   if (values['exceptions-only']) throw new Error('--exceptions-only 須搭配 --expand-rerun');
-  if (values.path && values.part !== 'files') throw new Error('--path 須搭配 --part files');
+  if (values.path && !['files', 'scenarios'].includes(values.part)) throw new Error('--path 須搭配 --part files 或 scenarios');
   if (!values.file || !values.head) throw new Error('請以 --file 與 --head 指定回執的驗證紀錄及受測 HEAD');
   const index = Number(values.index);
   if (!Number.isSafeInteger(index) || index < 0 || String(index) !== values.index) throw new Error('roundIndex 無效');
@@ -91,7 +91,18 @@ export function readVerificationRound(args) {
   if (!Object.hasOwn(parts, values.part)) throw new Error('--part 須為 round、result、snapshot、commits、scenarios、files 或 engineering');
   const result = { roundIndex: index, head: round.head };
   for (const field of parts[values.part]) result[field] = round[field];
-  if (values.path) {
+  if (values.path && values.part === 'scenarios') {
+    const paths = new Set(values.path);
+    const found = new Set();
+    result.scenarios = (round.scenarios ?? []).filter(row => {
+      if (!paths.has(row?.path)) return false;
+      found.add(row.path);
+      return true;
+    });
+    for (const name of paths) {
+      if (!found.has(name)) throw new Error('驗證輪次未記錄情境路徑：' + name);
+    }
+  } else if (values.path) {
     const paths = new Set(values.path);
     for (const name of paths) {
       if (!Object.hasOwn(round.files ?? {}, name)) throw new Error('驗證輪次未記錄路徑：' + name);

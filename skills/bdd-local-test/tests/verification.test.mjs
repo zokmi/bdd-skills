@@ -29,7 +29,11 @@ test('verification-round reads the selected receipt index and projects original 
     recordedAt: '2026-01-02T03:04:05Z', repo: { name: 'orders', url: '' }, branch: 'main', note: 'reviewed',
     result: { passed: 0, failed: 1, blocked: 0, notRun: 0 }, revision: { head, dirtySha256: null },
     fileModes: { '舊檔名.txt': null, 'tool.sh': '100755' }, files: { '舊檔名.txt': null, 'tool.sh': head, config: head },
-    dirtyPaths: ['config', '舊檔名.txt'], scenarios: [],
+    dirtyPaths: ['config', '舊檔名.txt'], scenarios: [
+      { path: '訂單.feature', ids: ['ORD-01'], blob: head, role: 'changed' },
+      { path: 'other.feature', ids: ['OTHER-01'], role: 'regression' },
+      { path: '訂單.feature', ids: ['ORD-02'], role: 'regression' },
+    ],
     commits: [{ sha: head, subject: 'same' }, { sha: head, subject: 'again' }],
     engineeringChecks: ['DB-01'], engineeringSources: [{ id: 'DB-01', path: '舊檔名.txt' }],
   };
@@ -60,7 +64,15 @@ test('verification-round reads the selected receipt index and projects original 
     result: round.result, dirtyPaths: round.dirtyPaths, revision: round.revision, note: round.note,
   });
   expectPart(1, 'result', { note: 'later' });
-  expectPart(0, 'scenarios', { scenarios: [] });
+  expectPart(0, 'scenarios', { scenarios: round.scenarios });
+  const scenarios = (...names) => readVerificationRound(args('0', head, '--part', 'scenarios', ...names.flatMap(name => ['--path', name])));
+  scenarios('訂單.feature', '訂單.feature');
+  assert.deepEqual(printed, { roundIndex: 0, head, scenarios: [round.scenarios[0], round.scenarios[2]] });
+  scenarios('other.feature', '訂單.feature');
+  assert.deepEqual(printed.scenarios, round.scenarios);
+  printed = null;
+  assert.throws(() => scenarios('訂單.feature', 'missing.feature'), /missing.feature/);
+  assert.equal(printed, null);
   expectPart(0, 'engineering', { engineeringChecks: round.engineeringChecks, engineeringSources: round.engineeringSources });
   expectPart(0, 'files', {
     files: round.files, fileModes: round.fileModes, fileScope: 'base', base: round.base, baseRef: 'origin/develop', dirtyPaths: round.dirtyPaths,

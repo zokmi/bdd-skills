@@ -56,7 +56,19 @@ export function archiveKey(archive) {
   return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
 }
 
-async function* indexEvents(index, stat, priorIssue, digest) {
+function replayKeys() {
+  let previousArchive, previousKey;
+  return archive => {
+    if (previousKey && archive === previousArchive) return previousKey;
+    const key = archiveKey(archive);
+    // A relative path can resolve differently if the working directory changes between reads.
+    previousArchive = path.isAbsolute(archive) ? archive : undefined;
+    previousKey = previousArchive && key;
+    return key;
+  };
+}
+
+async function* indexEvents(index, stat, priorIssue, keyFor, digest) {
   if (!stat?.size) return;
   const input = createReadStream(index, { ...sequentialReadOptions(stat.size), end: Number(stat.size) - 1 });
   // Hash the exact bytes replayed below, before readline decodes UTF-8 and removes line endings.
@@ -71,7 +83,7 @@ async function* indexEvents(index, stat, priorIssue, digest) {
       // replacement statuses in one write. Older writers matched only repo/topic.
       if (replacement && event.event === 'status' && event.status === 'superseded' &&
           event.by === replacement.archive && event.at === replacement.at) {
-        const previous = priorIssue(archiveKey(event.archive));
+        const previous = priorIssue(keyFor(event.archive));
         if (previous && replacement.issue && previous !== replacement.issue) continue;
       } else {
         replacement = event.event === 'created' && typeof event.at === 'string' && event.at ?
@@ -100,16 +112,10 @@ export async function readArchiveStates(index, { archive, issue, topic, topics, 
   const states = new Map();
   const wanted = archive && archiveKey(archive);
   const wantedIssue = issue?.toLowerCase(), wantedTopic = topic?.toLowerCase();
-  let previousArchive, previousKey;
+  const keyFor = replayKeys();
   const stat = lockedStat === undefined ? await indexStat(index) : lockedStat;
-  for await (const event of indexEvents(index, stat, key => states.get(key)?.issue, digest)) {
-    let key = previousKey;
-    if (!key || event.archive !== previousArchive) {
-      key = archiveKey(event.archive);
-      // Only absolute names remain independent of the caller's working directory between reads.
-      previousArchive = path.isAbsolute(event.archive) ? event.archive : undefined;
-      previousKey = previousArchive && key;
-    }
+  for await (const event of indexEvents(index, stat, key => states.get(key)?.issue, keyFor, digest)) {
+    const key = keyFor(event.archive);
     if (wanted && wanted !== key) continue;
     if (event.event === 'created') {
       const eventIssue = archiveIssue(event) || (event.issue ?? null);
@@ -162,8 +168,9 @@ export async function readArchiveStates(index, { archive, issue, topic, topics, 
 export async function previousArchives(index, stat, created) {
   const active = new Map();
   const issue = archiveIssue(created);
-  for await (const event of indexEvents(index, stat, key => active.has(key) ? issue : null)) {
-    const key = archiveKey(event.archive);
+  const keyFor = replayKeys();
+  for await (const event of indexEvents(index, stat, key => active.has(key) ? issue : null, keyFor)) {
+    const key = keyFor(event.archive);
     if (event.event === 'created') {
       if (event.topic?.toLowerCase() === created.topic.toLowerCase() && archiveIssue(event) === issue && event.repo &&
           path.relative(event.repo, created.repo) === '' && path.relative(event.archive, created.archive) !== '') {

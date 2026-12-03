@@ -1,4 +1,4 @@
-import { isDeepStrictEqual, parseArgs } from 'node:util';
+import { parseArgs } from 'node:util';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -8,7 +8,7 @@ import { readGitBlobs } from './git-blobs.mjs';
 import { groupUnmatched } from './group-unmatched.mjs';
 import { changedPaths, commit, hasCollationTies, repoRoot, worktreePaths } from './git-changes.mjs';
 import { lint } from './module-lint.mjs';
-import { moduleIndex, findImpact, parseFeature, reviewableScenarios, scenarioIds, scenarioMethods } from './module-index.mjs';
+import { moduleIndex, findImpact, parseFeature, reviewableScenarios, hasMatchingScenarioTags } from './module-index.mjs';
 import { git, probeCheckoutMetadata, treeEntriesAt } from './verification-git.mjs';
 import { previousWorktreeChanges } from './worktree-snapshot.mjs';
 import { resolveNewOutput, writeNewFile } from './write-new-file.mjs';
@@ -31,10 +31,7 @@ function compactRow(row) {
 
 function compactStoredRow(row) {
   // Older or externally produced previews may carry fields that their tags cannot reconstruct.
-  const tags = row?.tags;
-  if (!Array.isArray(tags) || !tags.every(tag => typeof tag === 'string') ||
-      !isDeepStrictEqual(row.ids, scenarioIds(tags)) || !isDeepStrictEqual(row.methods, scenarioMethods(tags))) return row;
-  return compactRow(row);
+  return row && !row.unattached && hasMatchingScenarioTags(row) ? compactRow(row) : row;
 }
 
 function compactFeature({ reason, scenarios, unindexedScenarios, ...feature }, reduceRow, inheritedReason) {
