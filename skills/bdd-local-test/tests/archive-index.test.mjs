@@ -83,8 +83,8 @@ test('large filtered index replay hashes only the captured bytes in bounded sequ
   const ignored = { event: 'created', archive: 'other.zip', issue: '7', topic: 'UI' };
   const status = { event: 'status', archive: created.archive, status: 'uploaded-verified', attachments: ['1234'] };
   const header = Buffer.from('\uFEFF' + row(created) + row(ignored));
-  const other = row({ ...status, archive: ignored.archive, attachments: ['x'.repeat(1000)] });
-  const block = Buffer.from(other.repeat(256));
+  const other = row({ ...status, archive: ignored.archive, attachments: ['x'.repeat(16 * 1024)] });
+  const block = Buffer.from(other.repeat(16));
   const blocks = [header, ...Array(Math.ceil(8 * 1024 ** 2 / block.length)).fill(block), Buffer.from(row(status))];
   await writeFile(index, blocks);
   const expected = createHash('sha256');
