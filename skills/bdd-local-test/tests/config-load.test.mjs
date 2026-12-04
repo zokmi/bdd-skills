@@ -69,6 +69,18 @@ test('invalid config stops CLI before emitting executable snippet and does not l
   assert.equal(result.stdout, '');
   assert.match(result.stderr, /Invalid BDD config/);
   assert.ok(!result.stderr.includes(secret));
+  const file = path.join(root, '.bdd', 'config.json');
+  fs.writeFileSync(file, '{"api":"' + secret + '"');
+  assert.throws(() => loadKitConfig(root), error => error.message === 'Invalid JSON in ' + file);
+});
+
+test('validation reports independent invalid fields together', t => {
+  const root = fixture(t, { kit: { unknownField: true, api: { timeoutMs: 0 } } });
+  assert.throws(() => loadKitConfig(root), error => {
+    assert.match(error.message, /^\/kit\/unknownField: /m);
+    assert.match(error.message, /^\/kit\/api\/timeoutMs: /m);
+    return true;
+  });
 });
 
 test('disabled database does not require connection settings', t => {

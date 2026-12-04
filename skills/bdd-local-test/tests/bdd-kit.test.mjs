@@ -309,6 +309,11 @@ test('partial writes preserve the previous role and allow the evidence filename 
   assert.throws(() => api.saveEvidence('result.json', { ok: true }), /simulated write failure/);
   assert.deepEqual(fs.readdirSync(dir), ['reader.json']);
   write.mock.restore();
+  const rename = t.mock.method(fs, 'renameSync', () => { throw new Error('cache publication failed'); });
+  assert.throws(() => api.saveToken('reader', 'replacement'), /cache publication failed/);
+  assert.deepEqual(fs.readdirSync(dir), ['reader.json']);
+  assert.equal(api.token('reader'), 'old-value');
+  rename.mock.restore();
   api.saveEvidence('result.json', { ok: true });
   assert.throws(() => api.saveEvidence('result.json', 'different'), /EEXIST/);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'result.json'))), { ok: true });
@@ -333,6 +338,10 @@ test('login uses mapped explicit/env inputs, stores only in temp, and API never 
       loginBytes = Buffer.byteLength(body);
       const input = JSON.parse(body);
       result = { session: { value: input.account === '測試帳號' && input.pass === 'fixture-placeholder' ? 'opaque' : null } };
+      if (input.account === 'denied') {
+        response.statusCode = 401;
+        result = { session: { value: 'rejected-session' } };
+      }
     } else {
       response.statusCode = 302;
       response.headers = { location: 'http://example.invalid/' };
@@ -369,6 +378,9 @@ test('login uses mapped explicit/env inputs, stores only in temp, and API never 
   assert.deepEqual(result.body, { accepted: true });
   assert.deepEqual(await api.login('reader', 'primary', { name: 'bad' }), { status: 200, ok: false });
   assert.equal(api.token('reader'), null);
+  api.saveToken('reader', 'previous-session');
+  assert.deepEqual(await api.login('reader', 'primary', { name: 'denied' }), { status: 401, ok: false });
+  assert.equal(api.token('reader'), null);
   await assert.rejects(api.login('../reader', 'primary'), /role/);
   await assert.rejects(api.login('reader', 'primary'), /Missing credential input/);
   assert.equal(process.env.NODE_TLS_REJECT_UNAUTHORIZED, beforeTls);
@@ -391,6 +403,16 @@ test('timeout is a total deadline even if HTTP response keeps producing data', a
   t.mock.timers.tick(1);
   assert.equal(closed, true);
   await deadline;
+});
+
+test('a completed API request cancels its deadline before the connection can be reused', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const transport = mockHttp(t, (_url, _options, _body, response) => response.emit('end'));
+  const api = createApi({ ip: '127.0.0.2', timeoutMs: 30 });
+  assert.equal((await api.call('none', 'GET', 'http://127.0.0.2/')).status, 200);
+  const destroy = t.mock.method(transport.mock.calls[0].result, 'destroy');
+  t.mock.timers.tick(30);
+  assert.equal(destroy.mock.callCount(), 0);
 });
 
 test('API reuses the slot connection per client and can release it before a service restart', async t => {
