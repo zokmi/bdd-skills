@@ -76,8 +76,9 @@ test('verified ZIPs store already-compressed browser assets and still deflate te
 
 test('direct buffer writes bound queued bytes and deflate jobs and preserve ZIP contents', async t => {
   const { dir, zip } = await fixture(t);
-  const data = Buffer.alloc(64 * 1024, 42);
-  const entries = Array.from({ length: 18 }, (_, i) => ({ name: i + '.bin', data, compress: false }));
+  const entries = Array.from({ length: 18 }, (_, i) => ({
+    name: i + '.bin', data: Buffer.alloc(64 * 1024, i), compress: false,
+  }));
   const direct = t.mock.method(ZipWriter.prototype, 'addBuffer');
   const lazy = t.mock.method(ZipWriter.prototype, 'addReadStreamLazy');
   await writeZip(zip, entries);
@@ -85,7 +86,10 @@ test('direct buffer writes bound queued bytes and deflate jobs and preserve ZIP 
   assert.deepEqual(lazy.mock.calls.map(call => call.arguments[0]), ['16.bin', '17.bin']);
   const reader = await openZip(zip);
   try {
-    for (const entry of reader.entries) assert.deepEqual(await buffer(await entry.open()), data);
+    assert.deepEqual(reader.entries.map(entry => entry.name), entries.map(entry => entry.name));
+    for (const [i, entry] of reader.entries.entries()) {
+      assert.ok((await buffer(await entry.open())).equals(entries[i].data), 'payload mismatch for ' + entry.name);
+    }
   } finally { await reader.close(); }
   direct.mock.resetCalls();
   lazy.mock.resetCalls();

@@ -10,7 +10,7 @@ import { expandArchive, planArchiveInventory, stageEntry } from '../scripts/lib/
 
 function fixture(t) {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-extract-test-')));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 3 }));
   return { archive: path.join(dir, 'old.zip'), to: path.join(dir, 'restored') };
 }
 
@@ -167,10 +167,10 @@ test('identical restores verify legacy payloads and manifest aliases without wri
       const entries = Array.from({ length: 8 }, (_, i) => ({
         name: 'topic/file-' + i, data: Buffer.alloc(4096, i), compress: false,
       }));
-      const files = Object.fromEntries(entries.map(e => [path.posix.basename(e.name),
-        { sha256: createHash('sha256').update(e.data).digest('hex') }]));
       let count = entries.length;
       if (format === 'schema-2') {
+        const files = Object.fromEntries(entries.map(e => [path.posix.basename(e.name),
+          { sha256: createHash('sha256').update(e.data).digest('hex') }]));
         files['alias'] = files['file-0'];
         const manifest = { topic: 'topic', schema: 2, files, aliases: { alias: 'file-0' } };
         entries.push({ name: 'topic/bdd-manifest.json', data: Buffer.from(JSON.stringify(manifest)) });
