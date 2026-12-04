@@ -18,7 +18,7 @@ import { parallelSummary } from '../scripts/lib/parallel-summary.mjs';
 import { runParallelCommand } from './parallel-command-fixture.mjs';
 import { loadBddOutputConfig } from '../scripts/lib/bdd-output-config.mjs';
 import { verifyReportEvidence } from '../scripts/lib/archive-report.mjs';
-import { archiveLocation, outsideWorktrees, repository, resolveArchiveRoot, storeArchive, writeVerifiedArchive } from '../scripts/lib/archive-store.mjs';
+import { archiveLocation, copyVerifiedFile, outsideWorktrees, repository, resolveArchiveRoot, storeArchive, writeVerifiedArchive } from '../scripts/lib/archive-store.mjs';
 import { byteLimit, manifestLimit } from '../scripts/lib/archive-limits.mjs';
 import { expandArchive } from '../scripts/lib/extract.mjs';
 import { openZip, writeZip } from '../scripts/lib/zip-io.mjs';
@@ -87,8 +87,8 @@ test('a hard-link limit falls back to an exclusive, digest-checked archive copy'
       const write = handle.writeFile.bind(handle);
       handle.writeFile = async input => {
         const chunks = [];
-        for await (const chunk of input) chunks.push(chunk);
-        const bytes = Buffer.concat(chunks);
+        if (!Buffer.isBuffer(input)) for await (const chunk of input) chunks.push(chunk);
+        const bytes = Buffer.isBuffer(input) ? Buffer.from(input) : Buffer.concat(chunks);
         if (fault === 'corrupt') {
           bytes[0] ^= 1;
           await write(bytes);
@@ -117,6 +117,69 @@ test('a hard-link limit falls back to an exclusive, digest-checked archive copy'
     assert.equal(result.sha256, createHash('sha256').update(await readFile(target)).digest('hex').toUpperCase());
     assert.equal(JSON.parse(await readFile(index, 'utf8')).sha256, result.sha256);
   } finally { intercept.mock.restore(); link.mock.restore(); syncBuiltinESMExports(); }
+});
+
+test('verified copy rejects a replaced source even when its content and timestamp match', async t => {
+  const { root, target } = await publication(t);
+  const source = path.join(root, 'source');
+  for (const size of [8192, 512 * 1024]) {
+    const bytes = Buffer.alloc(size, 5);
+    await writeFile(source, bytes);
+    const version = await fs.promises.stat(source, { bigint: true });
+    const sha256 = createHash('sha256').update(bytes).digest('hex').toUpperCase();
+    await rename(source, source + size);
+    await writeFile(source, bytes);
+    await fs.promises.utimes(source, version.mtime, version.mtime);
+    await assert.rejects(copyVerifiedFile(source, target, { version, sha256 }), /變動/);
+    assert.equal(fs.existsSync(target), false);
+  }
+});
+
+test('large fallback copies stop after one extra byte if a verified source grows', async t => {
+  const { root, target } = await publication(t);
+  const source = path.join(root, 'source'), size = 512 * 1024;
+  const bytes = Buffer.alloc(size, 5);
+  await writeFile(source, bytes);
+  const version = await fs.promises.stat(source, { bigint: true });
+  const sha256 = createHash('sha256').update(bytes).digest('hex').toUpperCase();
+  const read = fs.createReadStream;
+  let consumed = 0;
+  const intercept = t.mock.method(fs, 'createReadStream', (file, options) => {
+    if (file === source) fs.appendFileSync(source, bytes);
+    const stream = read(file, options);
+    if (file === source) stream.on('close', () => { consumed = stream.bytesRead; });
+    return stream;
+  });
+  syncBuiltinESMExports();
+  try { await assert.rejects(copyVerifiedFile(source, target, { version, sha256 }), /SHA-256/); }
+  finally { intercept.mock.restore(); syncBuiltinESMExports(); }
+  assert.equal(consumed, size + 1);
+  assert.equal(fs.existsSync(target), false);
+});
+
+test('restoring archived timestamps checks the actual bytes after stamping and preserves a concurrent edit', async t => {
+  const { root, target } = await publication(t);
+  const source = path.join(root, 'source');
+  const bytes = Buffer.from('original'), edit = Buffer.from('external');
+  await writeFile(source, bytes);
+  const version = await fs.promises.stat(source, { bigint: true });
+  const sha256 = createHash('sha256').update(bytes).digest('hex').toUpperCase();
+  const open = fs.promises.open;
+  const intercept = t.mock.method(fs.promises, 'open', async (file, ...options) => {
+    const handle = await open(file, ...options);
+    if (file === target) {
+      const stamp = handle.utimes.bind(handle);
+      handle.utimes = async (...times) => {
+        await stamp(...times);
+        await writeFile(target, edit);
+      };
+    }
+    return handle;
+  });
+  syncBuiltinESMExports();
+  try { await assert.rejects(copyVerifiedFile(source, target, { version, sha256 }, new Date(2020, 1, 1)), /SHA-256|變動/); }
+  finally { intercept.mock.restore(); syncBuiltinESMExports(); }
+  assert.deepEqual(await readFile(target), edit);
 });
 
 test('an index failure leaves a replacement at the published path intact', async t => {

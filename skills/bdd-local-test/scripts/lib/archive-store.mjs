@@ -1,10 +1,10 @@
-import { createReadStream, statSync } from 'node:fs';
+import { closeSync, constants, createReadStream, fstatSync, openSync, readSync, statSync } from 'node:fs';
 import { link, lstat, mkdir, open, realpath, unlink } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { appendIndexEvents, previousArchives, withIndexLock } from './archive-index.mjs';
-import { git, hashStream } from './archive-pack.mjs';
+import { git, hashBytes, hashStream } from './archive-pack.mjs';
 import { byteLimit, entryLimit, manifestLimit, safePathComponent, sequentialReadOptions } from './archive-limits.mjs';
 import { loadBddOutputConfig } from './bdd-output-config.mjs';
 
@@ -148,28 +148,75 @@ async function publishFile(temporary, target, verified) {
   return saved;
 }
 
+const smallCopyLimit = 256 * 1024;
+
+function readCopyBytes(fd, size) {
+  const bytes = Buffer.allocUnsafe(size);
+  let offset = 0;
+  while (offset < size) {
+    const count = readSync(fd, bytes, offset, size - offset, offset);
+    if (!count) break;
+    offset += count;
+  }
+  return bytes.subarray(0, offset);
+}
+
+async function writeVerifiedSource(temporary, version, output) {
+  const fd = openSync(temporary, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  let stream;
+  try {
+    if (!sameArchive(version, fstatSync(fd, { bigint: true }))) throw new Error('發布前封存檔已變動：' + temporary);
+    const size = Number(version.size);
+    if (size <= smallCopyLimit) {
+      const bytes = readCopyBytes(fd, size);
+      if (bytes.length !== size || !sameArchive(version, fstatSync(fd, { bigint: true }))) {
+        throw new Error('發布期間封存檔已變動：' + temporary);
+      }
+      await output.writeFile(bytes);
+    } else {
+      // At most one extra byte can enter the copy if the verified source grows.
+      stream = createReadStream(temporary, { fd, end: size, ...sequentialReadOptions(size) });
+      await output.writeFile(stream);
+    }
+  } finally {
+    if (stream) stream.destroy();
+    else closeSync(fd);
+  }
+}
+
+function copiedHash(target, fd, size) {
+  if (size <= smallCopyLimit) return hashBytes(readCopyBytes(fd, size));
+  return hashStream(createReadStream(target, { ...sequentialReadOptions(size), fd, autoClose: false, start: 0, end: size - 1 }));
+}
+
 export async function copyVerifiedFile(temporary, target, verified, mtime) {
   const output = await open(target, 'wx+', Number(verified.version.mode & 0o777n));
-  let written;
+  const size = Number(verified.version.size);
+  let written, stamped = false;
   try {
-    const options = sequentialReadOptions(verified.version.size);
-    const source = createReadStream(temporary, options);
-    try { await output.writeFile(source); }
-    finally { source.destroy(); }
-    written = await output.stat({ bigint: true });
-    await output.sync();
-    const hash = await hashStream(createReadStream(target, { ...options, fd: output.fd, autoClose: false, start: 0 }));
-    if (hash !== verified.sha256) throw new Error('發布副本 SHA-256 不符：' + target);
-    if (!sameArchive(written, await statIfPresent(target, { bigint: true }))) throw new Error('發布期間封存檔已變動：' + target);
+    await writeVerifiedSource(temporary, verified.version, output);
+    written = fstatSync(output.fd, { bigint: true });
+    if (written.size !== verified.version.size) throw new Error('發布副本 SHA-256 不符：' + target);
     if (mtime) {
-      // Apply the archived timestamp to the owned descriptor, even if the path is renamed.
+      // Stamp the owned descriptor before verifying the final data and path version.
       await output.utimes(mtime, mtime);
-      written = await output.stat({ bigint: true });
-      if (!sameArchive(written, await statIfPresent(target, { bigint: true }))) throw new Error('發布期間封存檔已變動：' + target);
+      stamped = true;
+      written = fstatSync(output.fd, { bigint: true });
     }
+    await output.sync();
+    if (written.size !== verified.version.size || await copiedHash(target, output.fd, size) !== verified.sha256) {
+      throw new Error('發布副本 SHA-256 不符：' + target);
+    }
+    if (!sameArchive(written, await statIfPresent(target, { bigint: true }))) throw new Error('發布期間封存檔已變動：' + target);
     return written;
   } catch (error) {
-    if (written) await unlinkOwned(target, written);
+    if (stamped) {
+      // A concurrent edit could have completed while the timestamp was being set.
+      const actual = fstatSync(output.fd, { bigint: true });
+      if (actual.size === verified.version.size && await copiedHash(target, output.fd, size) === verified.sha256) {
+        await unlinkOwned(target, actual);
+      }
+    } else if (written) await unlinkOwned(target, written);
     else {
       // writeFile may fail after writing some bytes. Only remove a verified prefix of our staged ZIP.
       const partial = await output.stat({ bigint: true });
