@@ -185,8 +185,17 @@ test('CLI reads BOM config and isolated preflight port mappings', async (t) => {
   }));
   const run = (...args) => spawnSync(process.execPath, [path.join(scripts, 'route-snippet.mjs'), ...args],
     { cwd, encoding: 'utf8' });
-  const result = run('127.0.0.3');
-  assert.equal(result.status, 0, result.stderr);
+  const originalDir = process.cwd();
+  const output = t.mock.method(console, 'log', () => {});
+  try {
+    process.chdir(cwd);
+    routeSnippet(['127.0.0.3']);
+    assert.match(output.mock.calls[0].arguments[0], /127\.0\.0\.3/);
+    assert.throws(() => routeSnippet(['127.0.0.1']), /Slot IP/);
+  } finally {
+    process.chdir(originalDir);
+    output.mock.restore();
+  }
   const file = path.join(cwd, 'prepare.json');
   fs.writeFileSync(file, JSON.stringify({
     preflight: { isolated: true, ip: routeSettings.ip }, portMappings: routeSettings.portMappings,
@@ -197,7 +206,6 @@ test('CLI reads BOM config and isolated preflight port mappings', async (t) => {
   await vm.runInNewContext(prepared.stdout, { URL })({ context: () => fixture.context });
   await fixture.visit('https://localhost:82/');
   assert.equal(fixture.events[0][1], 'https://127.0.0.3:83/');
-  assert.equal(run('127.0.0.1').status, 2);
   assert.throws(() => routeSnippet(['--prepared']), /Usage:/);
   fs.writeFileSync(file, '{}');
   assert.throws(() => routeSnippet(['--prepared', file]), /isolated preflight/);

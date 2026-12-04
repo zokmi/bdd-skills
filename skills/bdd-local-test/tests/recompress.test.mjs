@@ -90,16 +90,27 @@ test('legacy archives sharing a topic reuse its directory and retain mixed sibli
   assert.equal((await stageArchiveEntries(mixed, root, 'indexed', { skipStagingWithoutImages: true })).topic, 'indexed');
 });
 
-test('recompression drains four overlapping payload writes and reports the first inventory failure', async t => {
+test('recompression schedules four payloads together and drains their writes before reporting the first inventory failure', async t => {
   const files = Array.from({ length: 9 }, (_, i) => ({ name: i + '.txt', data: Buffer.from([i]) }));
   const { archive, root } = await archiveFixture(t, files);
-  let started = 0, finished = 0, release;
+  let scheduled = 0, started = 0, finished = 0, release;
   const batch = new Promise(resolve => { release = resolve; });
-  const timeout = setTimeout(release, 5000);
+  let timeout, timedOut = false;
   t.after(() => clearTimeout(timeout));
+  const join = path.join;
+  t.mock.method(path, 'join', (...parts) => {
+    if (parts[0] === root && /^payload-\d+$/.test(parts[1])) scheduled++;
+    return join(...parts);
+  });
   const write = fs.promises.writeFile;
   t.mock.method(fs.promises, 'writeFile', async (file, ...args) => {
-    if (++started === 4) release();
+    assert.equal(scheduled, 4, 'schedule the full batch before waiting for its writes');
+    started++;
+    if (started === 1) timeout = setTimeout(() => { timedOut = true; release(); }, 5000);
+    if (started === 4) {
+      clearTimeout(timeout);
+      release();
+    }
     await batch;
     try {
       if (/^payload-[01]$/.test(path.basename(file))) throw new Error('failed ' + path.basename(file));
@@ -107,6 +118,7 @@ test('recompression drains four overlapping payload writes and reports the first
     } finally { finished++; }
   });
   await assert.rejects(stageArchiveEntries(archive, root, 'topic'), /failed payload-0/);
+  assert.equal(timedOut, false, 'all four writes must overlap');
   assert.deepEqual({ started, finished }, { started: 4, finished: 4 });
 });
 
