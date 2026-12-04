@@ -14,7 +14,7 @@
 ## 處置與回報
 
 1. 一般 checkout 與隔離工作區都從啟動目錄執行 `playwright-cli -s=<本輪名稱> close`，逐一關閉本輪登入／測試瀏覽器。確認退出後才清理各組 CLI 暫存。
-2. 一般主 checkout 保留 localhost 服務。隔離 worktree 或本輪明確以 `--isolate` 啟動的多專案主 checkout，依[隔離服務停止與查核](service-stop-isolated.md)處理自有程序。
+2. 借用的既有服務保留運行，各組釋放使用權即可。一般主 checkout 保留 localhost 服務。隔離 worktree 或明確以 `--isolate` 啟動的多專案主 checkout，僅將本輪自有且所有使用者已釋放的服務交給[隔離服務停止與查核](service-stop-isolated.md)。
 3. 最終回覆前核對埠與瀏覽器程序。在 `REPORT.md` 標題表的「服務狀態」記停止結果與保留原因。無法取得主機程序資訊時列阻塞，應停而未成功時保留程序資訊。須詢問[收尾模式](closeout-mode.md)時先完成停止判定及核對。[最終報告](closeout-report.md)
 
 保留工作區、瀏覽器 profile、非圖片紀錄與必要 issue 證據。核准圖存本輪 `evidence/`，交付圖依附件核對流程清理。診斷暫存圖另存，判讀後即刪，不進封存。既有 `evidence.zip` 依[封存涵蓋與清理](archive-cleanup.md)處理。

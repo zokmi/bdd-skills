@@ -30,9 +30,9 @@ Feature 新增、修改、刪除、改名、整併，或 `MODULE.md` 異動影�
 
 1. 依[驗證階段](references/execution-workflow.md)及[送審前準備](references/scenario-planning.md)列逐項手段與證據。小型 TARGETED 一次派唯讀規劃者，其餘依序派兩次；獨立於規劃與執行者審核 PASS 才實測。合併文件合規審核時分記結論。
 2. 派實測、啟動可能連庫寫入的服務前，依[環境確認](references/environment-confirmation.md)展示實際主機／執行個體、庫名、環境、設定來源與讀寫範圍，取得明確確認，含本機與唯讀。僅在同任務、同 repo、目標與範圍相同時沿用；缺確認或必要帳密列阻塞。純讀檔或建置的工程組查明全程無 DB 相依，記不適用及依據。
-3. 依[派工契約](references/parallel-bdd.md)先派核心異動及必要前置，再派其餘核准項。一組也派子代理，無法派工記阻塞；主代理監督彙整。服務與測資都需準備且有兩個名額時[並行準備](references/service-data-preparation.md)。
+3. 依[派工契約](references/parallel-bdd.md)先派核心異動及必要前置，一組也派子代理，無法派工記阻塞。優先共用已就緒的相容服務與符合前置的測資。只補缺口，兩者都缺且有兩個名額時[並行準備](references/service-data-preparation.md)。各組按資源 ID 引用證據，主代理記範圍核准到首個情境開跑的時間。
 4. Web UI 用具名 Microsoft Playwright CLI 實際操作；一般 checkout 依[工作階段準備](references/worktree-playwright.md)，隔離工作區另驗[路由](references/playwright-session.md#啟動專用-cli-工作階段)。需要登入再讀[登入指引](references/authentication.md)。CLI 無法操作時記該項阻塞。純 [API](references/test-kit-api.md)／[SQL](references/test-kit-sql.md)按斷言執行，API 核對角色。
-5. 依[本機實測](references/local-execution.md)用 locator／快照驗文字與狀態，同情境相容操作合用 `run-code`，保留個別斷言與失敗位置。可零截圖；必要目視或核准交付圖才保留，同畫面共用，遮罩登記後入報告。修正後重啟受影響服務並複測。
+5. 依[本機實測](references/local-execution.md)用 locator／快照驗文字與狀態，同情境相容操作合用 `run-code`，保留個別斷言與失敗位置。可零截圖；必要目視或核准交付圖才保留，同畫面共用，遮罩登記後入報告。修正後核對實際提供的版本再複測。
 
 ## 報告、接續與交付
 

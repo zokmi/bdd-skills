@@ -149,13 +149,17 @@ async function bind(host, port) {
 
 const close = server => new Promise(resolve => server.close(resolve));
 
-async function mapPorts(ip, requested, occupied, allowFallback) {
-  if (!allowFallback) return Array.from(requested, port => ({ originalPort: port, effectivePort: port }));
+async function mapPorts(ip, requested, occupied, fixedPorts) {
+  if (fixedPorts.size === requested.size) return Array.from(requested, port => ({ originalPort: port, effectivePort: port }));
   const busy = new Set(occupied.map(l => l.port));
   const held = [];
   const mappings = [];
   try {
     for (const originalPort of requested) {
+      if (fixedPorts.has(originalPort)) {
+        mappings.push({ originalPort, effectivePort: originalPort });
+        continue;
+      }
       let effectivePort = originalPort;
       if (!busy.has(originalPort)) {
         try { held.push(await bind(ip, originalPort)); }
@@ -184,8 +188,14 @@ async function mapPorts(ip, requested, occupied, allowFallback) {
   return mappings;
 }
 
-export async function allocateSlot({ cwd = '.', ports = [], isolate = false, keepOriginalPorts = false } = {}) {
+export async function allocateSlot({ cwd = '.', ports = [], isolate = false, keepOriginalPorts = false, keepPorts } = {}) {
   const portList = parsePorts(ports);
+  const requested = new Set(portList);
+  const fixedPorts = new Set(parsePorts(keepPorts));
+  if (keepPorts !== undefined && !fixedPorts.size) throw new Error('Expected a port for --keep-port.');
+  for (const port of fixedPorts) {
+    if (!requested.has(port)) throw new Error('--keep-port ' + port + ' must be listed in --ports.');
+  }
   const info = worktreeInfo(cwd);
   const isolated = info.isWorktree || isolate;
   let snapshot;
@@ -200,8 +210,7 @@ export async function allocateSlot({ cwd = '.', ports = [], isolate = false, kee
     occupied = await occupiedPorts('127.0.0.1', portList, await listeners(), processNames);
   }
   const ip = '127.0.0.' + slot;
-  const requested = new Set(portList);
-  const portMappings = await mapPorts(ip, requested, occupied, isolated && !keepOriginalPorts);
+  const portMappings = await mapPorts(ip, requested, occupied, isolated && !keepOriginalPorts ? fixedPorts : requested);
   const chromiumArg = isolated ? '--host-resolver-rules=MAP localhost ' + ip : '';
   const profile = path.join(os.tmpdir(), 'bdd-chrome-slot' + slot);
   return {
@@ -226,9 +235,12 @@ async function occupiedPorts(ip, ports, listeners, namesFor) {
 
 export async function loopbackCommand(args) {
   const { values } = parseArgs({ args, options: {
-    ports: { type: 'string', multiple: true }, isolate: { type: 'boolean' }, 'keep-original-ports': { type: 'boolean' },
+    ports: { type: 'string', multiple: true }, isolate: { type: 'boolean' },
+    'keep-original-ports': { type: 'boolean' }, 'keep-port': { type: 'string', multiple: true },
   } });
-  const result = await allocateSlot({ ports: values.ports, isolate: values.isolate, keepOriginalPorts: values['keep-original-ports'] });
+  const result = await allocateSlot({
+    ports: values.ports, isolate: values.isolate, keepOriginalPorts: values['keep-original-ports'], keepPorts: values['keep-port'],
+  });
   console.log(JSON.stringify(result));
   return 0;
 }

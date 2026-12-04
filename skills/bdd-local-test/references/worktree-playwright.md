@@ -14,7 +14,7 @@ UI 需要 Node.js 20 以上。先用 `playwright-cli --version` 核對本機版�
 node "<skill 目錄>/scripts/bdd.mjs" prepare-worktree-cli --ports "<原埠號，逗號分隔>" --output-dir ".bdd/.playwright-cli/<本輪-組別>" --manifest ".bdd/.playwright-cli/<本輪-組別>/prepared.json" --brief
 ```
 
-用 `occupied` 核對占用程序，依 `ip`、`portMappings`、`effectivePorts` 啟動服務。Chrome resolver 只對應瀏覽器 localhost 的 IP，服務啟動、埠與 proxy 路由仍須以實際命令核對。回執的 `status=configuration-only` 表示尚待探測。`manifest` 供啟動、轉送與清理共用，`configPath` 是 CLI 設定，`isolationId` 是 session 名稱。
+用 `occupied` 核對占用程序，按[服務與 slot](worktree-loopback.md#服務與-slot)沿用相容端點或啟動缺少的服務。若同 slot 沿用 API 5000、UI 4200 遇占用，準備時用 `--ports 4200,5000 --keep-port 5000`，批次也可放入對應項目的 `args`。回執的 `status=configuration-only` 表示尚待探測。Chrome resolver 只對應瀏覽器 localhost 的 IP，借用其他 slot 的上游要核對實際請求目的地。`configPath` 是 CLI 設定，`isolationId` 是 session 名稱。
 
 CLI 不在 PATH 時加 `--cli-path "<playwright-cli.js 絕對路徑>"`，後續用 `node "<同一 playwright-cli.js>"` 操作。沿用私有登入狀態時加 `--storage-state "<檔案>"`。[登入自動化](authentication.md)
 

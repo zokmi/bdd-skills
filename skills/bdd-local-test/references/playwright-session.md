@@ -4,7 +4,7 @@
 
 ### 啟動專用 CLI 工作階段
 
-先核對服務監聽程序、版本、IP 與有效埠。從受測 worktree 執行：
+從 owner 的[本輪就緒證據](service-startup.md#交付就緒資訊)核對監聽程序、版本、IP 與有效埠，再從本組受測 worktree 執行：
 
 ```sh
 node "<skill 目錄>/scripts/bdd.mjs" cli-session ".bdd/.playwright-cli/<本輪-組別>/prepared.json"

@@ -4,15 +4,15 @@
 
 ## 開始前
 
-- 對照 `target.repo`、`target.workDir`、`target.head` 與 `target.serviceVersion`。有 `dirtyPaths` 時核對快照及雜湊。版本不符或 `dependsOn` 尚未就緒時，暫停受影響項目。
+- 對照 `target.repo`、`target.workDir`、`target.head` 與 `target.serviceVersion`。有 `dirtyPaths` 時核對快照及雜湊。按 `resources[].id` 與 `owner` 讀 `instructions` 指向的本輪就緒證據，核對派工目標及版本。只收到設定回執、證據失效或 `dependsOn` 尚未就緒時，告知主代理並暫停相依項目。
 - UI／API／DB 情境及連庫工程檢查（含唯讀）均須核對 `environment.databaseTarget` 的主機／執行個體、庫名及讀寫範圍。`confirmationBasis` 須可追溯使用者對該目標的明確確認。只有 `writeAuthorized: true` 仍缺確認。缺確認、目標不符或缺合法帳密時回報阻塞。純工程組無資料庫操作時填 `databaseTarget: null`、`writeAuthorized: false`，並在 `confirmationBasis` 註明原因。未使用的瀏覽器與服務目標可填 `null`。
 - 依 `dataScope`、`resources`、`permissions` 行事。資源 ID 不分大小寫須唯一，只由 owner 管理。`shared-read` 限唯讀，API 寫入另須授權資料範圍。歸屬未知的資料須保留。檔案、服務及外部操作各依 `editablePaths`、`manageServiceIds`、`externalActions` 與既有授權。結果只引用帳密來源，避免記入憑證、連線字串及個資。
-- UI 使用本組 `browser.isolationId`、具名 CLI session、設定檔與有效埠。在隔離工作區先做[路由探測](playwright-session.md)，核對 UI／API 實際目標與版本。
+- 優先用派工或前組交接的測資 ID，以自己的角色核對租戶、可見性及前置狀態。共用資料不符時回報具體差異，由 owner 協調重設或補建。UI 使用本組 `browser.isolationId`、具名 CLI session、設定檔與有效埠，在隔離工作區先做[路由探測](playwright-session.md)，留下本組實際 UI／API 目標與版本證據。
 - 依 `assertions` 記下操作與觀察。同一情境即使用多種手段仍回一筆，全部斷言都有證據才填 `passed`。核准的目視或交付圖須遮罩登記。診斷暫存圖判讀後刪除。
 
 ## 結果回傳
 
-完成或停止 attempt 時，依[本組結果指引](parallel-worker-result.md)寫入逐項結果與證據，再交付可讀路徑。
+開始本組首個核准情境時，以既有實測紀錄或進度訊息回報情境 ID 與實際開始時刻（含時區），主代理取各組最早者。完成或停止 attempt 時，依[本組結果指引](parallel-worker-result.md)寫入逐項結果與證據，再交付可讀路徑。
 
 ## 收到停止要求時
 

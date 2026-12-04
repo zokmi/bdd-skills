@@ -15,7 +15,7 @@ function existingFile(input, label, cwd) {
 
 const singleOptions = {
   ports: { type: 'string', multiple: true }, 'output-dir': { type: 'string' },
-  isolate: { type: 'boolean' }, 'keep-original-ports': { type: 'boolean' },
+  isolate: { type: 'boolean' }, 'keep-original-ports': { type: 'boolean' }, 'keep-port': { type: 'string', multiple: true },
   'storage-state': { type: 'string' }, 'cli-path': { type: 'string' }, manifest: { type: 'string' },
   brief: { type: 'boolean' },
 };
@@ -39,7 +39,9 @@ async function prepare(values, cwd) {
   }
   const existingOutput = fs.statSync(output, { throwIfNoEntry: false });
   if (existingOutput && !existingOutput.isDirectory()) throw new Error('Output must be a directory: ' + output);
-  const preflight = await allocateSlot({ cwd, ports, isolate: values.isolate, keepOriginalPorts: values['keep-original-ports'] });
+  const preflight = await allocateSlot({
+    cwd, ports, isolate: values.isolate, keepOriginalPorts: values['keep-original-ports'], keepPorts: values['keep-port'],
+  });
   const isolationId = 'bdd-cli-' + randomUUID().replaceAll('-', '');
   const configPath = path.join(output, isolationId + '.json');
   const config = {
@@ -50,7 +52,7 @@ async function prepare(values, cwd) {
   const { isolated, ip, occupied, portMappings, effectivePorts } = preflight;
   const prepared = {
     isolationId, configPath, ports, portMappings, effectivePorts, preflight, status,
-    verificationRequired: ['獨立 Playwright CLI 工作階段與瀏覽器', '前端及 API 的實際目標 IP、本輪有效埠與受測版本', '帳號及資料範圍隔離'],
+    verificationRequired: ['獨立 Playwright CLI 工作階段與瀏覽器', '前端及 API 的實際目標 IP、本輪有效埠與受測版本', '帳號、資料可見範圍與衝突寫入的隔離或順序'],
     ...(state ? { storageState: state } : {}),
     ...(cliPath ? { cliPath } : {}),
   };

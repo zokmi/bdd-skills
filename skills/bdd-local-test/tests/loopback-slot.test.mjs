@@ -56,6 +56,8 @@ test('ordinary checkout keeps default localhost and port validation happens befo
   assert.deepEqual(slot.portMappings, []);
   assert.equal(path.relative(fs.realpathSync.native(slot.root), fs.realpathSync.native(repo)), '');
   await assert.rejects(allocate('--isolate', '--ports', '65536'));
+  await assert.rejects(allocateSlot({ cwd: repo, isolate: true, ports: [5000], keepPorts: [5001] }), /--keep-port.*--ports/);
+  await assert.rejects(allocateSlot({ cwd: repo, isolate: true, ports: [5000], keepPorts: [''] }), /--keep-port/);
   assert.equal(fs.existsSync(registry), false);
 });
 
@@ -338,6 +340,19 @@ test('worktree preparation isolates sessions and uses a bindable port on collisi
   assert.deepEqual(fixed.portMappings, [{ originalPort: port, effectivePort: port }]);
   assert.equal(fixed.occupied.filter(listener => listener.pid === process.pid && listener.port === port).length, 2);
   assert.equal(owner.address().port, port);
+
+  // The API is already in use by this batch. Only the conflicting UI listener needs a new port.
+  const uiPort = mapping.effectivePort;
+  const mixed = await prepare(a, [port, uiPort].join(','), '--keep-port', String(port));
+  assert.deepEqual(mixed.portMappings[0], { originalPort: port, effectivePort: port });
+  assert.equal(mixed.portMappings[1].originalPort, uiPort);
+  assert.notEqual(mixed.portMappings[1].effectivePort, uiPort);
+  assert.notEqual(mixed.portMappings[1].effectivePort, port);
+  await listen(mixed.preflight.ip, mixed.portMappings[1].effectivePort);
+  const pinned = await fixture.bdd(a, 'loopback-slot', '--ports', [uiPort, port].join(','),
+    '--keep-port', String(port), '--keep-port', [port, uiPort].join(','));
+  assert.deepEqual(pinned.effectivePorts, [uiPort, port]);
+  await assert.rejects(prepare(a, String(port), '--keep-port', String(uiPort)), /--keep-port.*--ports/);
 
   const main = await prepare(repo, '4200');
   assert.deepEqual(JSON.parse(fs.readFileSync(main.configPath, 'utf8')).browser.launchOptions.args, []);
