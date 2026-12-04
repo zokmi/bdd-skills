@@ -24,9 +24,16 @@ test('engineering source coverage reads each recorded ID once and stops at an in
   const ids = ['one', 'two'];
   const sources = ids.map(id => ({ id, path: 'source' }));
   Object.defineProperty(ids, 1, { get() { reads++; return 'two'; } });
-  const round = { engineeringChecks: ids, engineeringSources: sources, files: { source: 'oid' }, fileModes: { source: '100644' } };
+  let objectReads = 0;
+  const round = { engineeringChecks: ids, engineeringSources: sources,
+    files: { get source() { objectReads++; return 'a'.repeat(40); } }, fileModes: { source: '100644' } };
   assert.equal(hasEngineeringCoverage(round), true);
   assert.equal(reads, 1);
+  assert.equal(objectReads, 1);
+  for (const [oid, mode, expected] of [[null, null, true], ['f'.repeat(64), '160000', true],
+    [null, '100644', false], ['a'.repeat(40), null, false], ['bad', '100644', false], ['a'.repeat(40), '000000', false]]) {
+    assert.equal(hasEngineeringCoverage({ ...round, files: { source: oid }, fileModes: { source: mode } }), expected);
+  }
   reads = 0;
   sources[0].path = 'missing';
   assert.equal(hasEngineeringCoverage(round), false);
@@ -236,9 +243,17 @@ test('dispatch validates dependency names and cycles while permitting a known la
   const first = JSON.parse(fs.readFileSync(a, 'utf8').replace(/^\uFEFF/, ''));
   const second = JSON.parse(fs.readFileSync(b, 'utf8').replace(/^\uFEFF/, ''));
   writeJson(a, { ...first, dependsOn: ['absent'] });
+  const read = fs.readFileSync;
+  let featureReads = 0;
+  const observe = t.mock.method(fs, 'readFileSync', function (file, ...rest) {
+    if (typeof file === 'string' && file.endsWith('.feature')) featureReads++;
+    return read.call(this, file, ...rest);
+  });
   assert.match(f.run('--template', a).stderr, /Unknown dependency: A depends on absent/);
   writeJson(a, { ...first, dependsOn: ['A'] });
   assert.match(f.run('--template', a).stderr, /dependency cycle: A/);
+  assert.equal(featureReads, 0, 'invalid templates need no live Feature read');
+  observe.mock.restore();
   writeJson(a, { ...first, dependsOn: ['B'] });
   assert.equal(f.run('--template', a).status, 0);
   writeJson(b, { ...second, dependsOn: ['A'] });
@@ -333,25 +348,28 @@ test('dispatch checks nested checkout visibility and delegates a tracked gitlink
   assert.equal(f.git('status', '--porcelain', '--ignore-submodules=none'), '');
 });
 
-test('report and assignment preflight reject a plan replaced during the live Feature check', t => {
+test('report, preflight and multi-template publication reject a plan replaced during the live Feature check', t => {
   const f = fixture(t);
   const { args } = prepareTemplates(f, path.join(f.dir, 'out'));
   const delivered = f.run(...args);
   assert.equal(delivered.status, 0, delivered.stderr);
   const assignments = JSON.parse(delivered.stdout).assignments;
+  const staleOutput = path.join(f.dir, 'stale-batch');
+  const secondBatch = prepareTemplates(f, staleOutput);
   const read = fs.readFileSync;
   t.mock.method(fs, 'readFileSync', function(file, ...rest) {
     const bytes = read.call(this, file, ...rest);
     if (typeof file === 'string' && file.endsWith('.feature')) fs.appendFileSync(f.file, ' ');
     return bytes;
   });
-  for (const query of [['--report'], assignments.flatMap(file => ['--assignment', file])]) {
+  for (const query of [['--report'], assignments.flatMap(file => ['--assignment', file]), secondBatch.args]) {
     writeJson(f.file, f.plan);
     const response = f.run(...query);
     assert.equal(response.status, 2);
     assert.equal(response.stdout, '');
     assert.match(response.stderr, /changed before publication/);
   }
+  assert.equal(fs.existsSync(staleOutput), false);
 });
 
 test('single dispatch preserves the reviewed checkout and checks the plan before publishing', t => {
