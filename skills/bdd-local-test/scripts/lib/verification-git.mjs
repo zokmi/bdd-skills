@@ -9,7 +9,8 @@ import { commit, fullCommitId, readStatus, repoRoot } from './git-changes.mjs';
 const gitText = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 function command(root, args) {
-  return ['-C', root, '--no-optional-locks', '--literal-pathspecs', '-c', 'core.quotepath=false', ...args];
+  return ['-C', root, '--no-optional-locks', '--literal-pathspecs',
+    '-c', 'core.quotepath=false', '-c', 'i18n.logOutputEncoding=UTF-8', ...args];
 }
 
 export function git(root, args, allowed = [0], input) {
@@ -162,8 +163,11 @@ async function patchIds(root, shas) {
   if (!shas.length) return new Map();
   const child = args => spawn('git', command(root, args), { windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] });
   // Fingerprint the stored change independently of presentation settings or external text converters.
-  const show = child(['show', '--stdin', '--no-walk=unsorted', '--no-color', '--no-textconv', '--no-ext-diff',
-    '--unified=3', '--diff-algorithm=myers', '--ignore-submodules=none', '--submodule=short', '--format=commit %H', '--patch']);
+  // Binary patch IDs include the displayed blob IDs. Use Git's default abbreviation
+  // so existing verification records keep matching when core.abbrev is customized.
+  const show = child(['-c', 'core.abbrev=auto', 'show', '--stdin', '--no-walk=unsorted', '--no-color', '--no-textconv', '--no-ext-diff',
+    '--src-prefix=a/', '--dst-prefix=b/', '--find-renames=50%', '--inter-hunk-context=0', '--unified=3',
+    '--diff-algorithm=myers', '--ignore-submodules=none', '--submodule=short', '--format=commit %H', '--patch']);
   const ids = child(['patch-id', '--stable']);
   function completed(proc) {
     return new Promise((resolve, reject) => {
