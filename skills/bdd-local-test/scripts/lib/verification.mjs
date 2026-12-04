@@ -27,21 +27,41 @@ async function appendRound(file, round, root) {
       await delay(40);
     }
   }
-  let published = false;
+  let owned, published = false;
   try {
-    const doc = readVerificationDocument(file) ?? { rounds: [] };
+    owned = fs.fstatSync(fd, { bigint: true });
+    let source, previous;
+    try { source = fs.openSync(file, 'r'); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    let doc = { rounds: [] };
+    if (source !== undefined) {
+      try {
+        previous = fs.fstatSync(source, { bigint: true });
+        doc = readVerificationDocument(source);
+      } finally { fs.closeSync(source); }
+    }
     doc.rounds.push(round);
     fs.writeFileSync(fd, JSON.stringify(doc, null, 2) + '\n');
     fs.fsyncSync(fd);
-    fs.closeSync(fd);
-    fd = undefined;
     if (round.worktreeSnapshot) pinWorktreeSnapshot(root, round.worktreeSnapshot);
+    const current = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+    if (previous ? !current || !sameFileVersion(previous, current) : current) {
+      throw new Error('寫入期間驗證紀錄已變更，請重試：' + file);
+    }
+    const staged = fs.lstatSync(lock, { bigint: true, throwIfNoEntry: false });
+    if (!staged || staged.ino !== owned.ino || staged.dev !== owned.dev || !staged.isFile()) {
+      throw new Error('驗證紀錄鎖檔已更換，請重試：' + lock);
+    }
     fs.renameSync(lock, file);
     published = true;
     return doc.rounds.length - 1;
   } finally {
-    if (fd !== undefined) fs.closeSync(fd);
-    if (!published) fs.unlinkSync(lock);
+    try {
+      if (!published && owned) {
+        const current = fs.lstatSync(lock, { bigint: true, throwIfNoEntry: false });
+        if (current?.isFile() && current.dev === owned.dev && current.ino === owned.ino) fs.unlinkSync(lock);
+      }
+    } finally { fs.closeSync(fd); }
   }
 }
 
@@ -78,7 +98,7 @@ function historicalScenarioIds(root, selections, { blobs, sizes }) {
   return ids;
 }
 
-function sameFeatureVersion(a, b) {
+function sameFileVersion(a, b) {
   return a.dev === b.dev && a.ino === b.ino && a.mode === b.mode && a.size === b.size &&
     a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
 }
@@ -96,16 +116,17 @@ function workingScenarioIds(root, rel, cache) {
     throw new Error('情境檔解析至 checkout 以外：' + rel);
   }
   const changed = () => new Error('讀取期間情境檔已變更：' + rel);
-  const cached = cache?.get(name);
-  if (cached && file === cached.file && sameFeatureVersion(cached.stat, fs.statSync(file, { bigint: true }))) return cached.ids;
+  const cached = cache?.get(file);
+  if (cached && sameFileVersion(cached.stat, fs.statSync(file, { bigint: true })) &&
+      fs.realpathSync.native(name) === file) return cached.ids;
   // A named pipe is not a Feature and must not block the verification command.
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
   try {
     const stat = fs.fstatSync(fd, { bigint: true });
     if (!stat.isFile()) throw new Error('找不到情境檔：' + rel);
     const ids = readDeclaredScenarioIds(fs.readFileSync(fd));
-    if (fs.realpathSync.native(name) !== file || !sameFeatureVersion(stat, fs.statSync(file, { bigint: true }))) throw changed();
-    if (cache?.has(name)) cache.set(name, { file, stat, ids });
+    if (fs.realpathSync.native(name) !== file || !sameFileVersion(stat, fs.statSync(file, { bigint: true }))) throw changed();
+    if (stat.ino !== 0n) cache?.set(file, { stat, ids });
     return ids;
   } finally {
     fs.closeSync(fd);
@@ -115,17 +136,9 @@ function workingScenarioIds(root, rel, cache) {
 function scenarioRecords(root, selections, tree, historicalHead) {
   if (!selections.length) return [];
   const historical = historicalHead ? historicalScenarioIds(root, selections, tree) : null;
-  let legacyPaths, working;
+  let legacyPaths;
   if (!historical) root = fs.realpathSync.native(root);
-  if (!historical && selections.length > 1) {
-    const seen = new Set();
-    working = new Map();
-    for (const selection of selections) {
-      const name = path.join(root, selection.path);
-      if (seen.has(name)) working.set(name, null);
-      seen.add(name);
-    }
-  }
+  const working = !historical && selections.length > 1 ? new Map() : undefined;
   return selections.map(({ path: rel, ids, role }) => {
     const blob = tree.blobs[rel];
     let available;
@@ -178,6 +191,8 @@ async function record(file, opts) {
     ...scenarioSelections(opts['changed-scenarios'], 'changed'),
     ...scenarioSelections(opts['regression-scenarios'], 'regression'),
   ];
+  const selectedRefs = (opts.commits || []).flatMap(s => s.split(/[,\s]+/)).filter(Boolean);
+  if (!opts.base && !selectedRefs.length) throw new Error('記錄模式需要 --base 或 --commits');
   const checkout = checkoutMetadata('.', {
     forWorktreeSnapshot: !opts.head || opts.head === 'HEAD', testedRef: opts.head,
     baseRef: opts.base === opts.head ? undefined : opts.base,
@@ -198,8 +213,7 @@ async function record(file, opts) {
     if (revision.head !== head) throw new Error('記錄受測快照時，指定的 HEAD 須與實際 checkout 相同');
   }
   const base = opts.base ? (opts.base === opts.head ? head : resolveCommit(opts.base)) : null;
-  const refs = (opts.commits || []).flatMap(s => s.split(/[,\s]+/)).filter(Boolean)
-    .map(ref => ref === 'HEAD' ? currentHead : ref);
+  const refs = selectedRefs.map(ref => ref === 'HEAD' ? currentHead : ref);
   const subjects = new Map();
   const emptyCommits = new Set();
   const changes = testedChanges(root, refs, base, head, { resolved: true, subjects, emptyCommits });
