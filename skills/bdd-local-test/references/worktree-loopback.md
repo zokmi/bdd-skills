@@ -9,7 +9,7 @@
 ## 服務與 slot
 
 - **全輪純 API**　從受測根目錄執行 `node "<skill 目錄>/scripts/bdd.mjs" loopback-slot --ports "<所需原埠，逗號分隔>"`，保存 `slot`、`ip`、`occupied`、`portMappings`。
-- **UI 或混合**　從[同輪 CLI 準備回執](worktree-playwright.md#準備-playwright-cli-設定)取 `ip`、`occupied`、`portMappings` 與 `effectivePorts`，需完整 `preflight` 時讀 manifest。準備命令已配置 slot，不另分配。
+- **UI 或混合**　服務負責者從[本輪 CLI 準備回執](worktree-playwright.md#準備-playwright-cli-設定)取 IP、占用資訊與有效埠對應。服務就緒後，同一工作樹的其他 UI 組[從該 manifest 沿用端點](worktree-playwright.md#同一工作樹共用服務端點)，包括因占用而另配的有效埠。
 - **分配異常**　多專案先核對共用 `preflight.registryPath` 與其他監聽者。Windows 無法讀 TCP 監聽表、slot 無效／重複／與登記不符時，依[登記排查](loopback-registry.md)處理。拿不到 IP 就阻塞，保留其他工作區的服務。
 
 依 `occupied` 的位址、埠、PID 查占用者，按[服務沿用條件](service-startup.md#選擇本輪啟動方式)選定實際端點。借用其他 slot 的服務時，直接 API 呼叫或本組 proxy upstream 可指向其已核對的 IP／埠。瀏覽器的 localhost resolver 仍只指向本組 slot，須在實際呼叫鏈驗證可達。

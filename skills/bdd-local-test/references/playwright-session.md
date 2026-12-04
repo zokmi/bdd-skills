@@ -21,7 +21,7 @@ playwright-cli -s="<isolationId>" snapshot
 
 用瀏覽器網路請求、服務日誌、程序與版本端點核對前端及 API 的 IP、埠和版本。Chromium resolver 只處理瀏覽器流量，proxy、SSR 與後端須另設本輪目標。記錄設定檔路徑、探測結果及專案設定前後 diff；任何一層無法核對時阻塞相關情境。
 
-每個平行 UI 組驗證自己的登入及儲存狀態。共用已確認的服務版本與埠時，可複製設定並保留 resolver，各組使用私有絕對路徑 `outputDir` 與唯一名稱執行 `playwright-cli -s=<名稱> open --config="<該組設定檔>"`，再各自探測。共用 session 時序列操作；切換 worktree 或重啟瀏覽器後重新開啟並探測。
+同一工作樹的平行 UI 組可[沿用負責者已核對的端點](worktree-playwright.md#同一工作樹共用服務端點)。各組以自己的 `prepared.json` 開啟具名 session，分別驗證路由、登入及儲存狀態。共用 session 時序列操作；切換 worktree 或重啟瀏覽器後重新開啟並探測。
 
 符合[停止條件](service-stop.md)時，由管理者執行 `playwright-cli -s=<名稱> close`，確認關閉再停本輪自有服務。程序退出後清理臨時設定，保留共用分配鎖。
 

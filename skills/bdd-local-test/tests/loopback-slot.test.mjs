@@ -273,6 +273,82 @@ test('batch prepares each checkout and port with one private compiler launch and
   assert.ok(fs.existsSync(resumed.completed[0].manifest));
 });
 
+test('single and batch sessions reuse the owner service endpoint with private browser settings', {
+  skip: process.platform !== 'win32',
+}, async t => {
+  const f = worktreeFixture();
+  t.after(f.clean);
+  const repo = f.init('project');
+  const checkout = f.worktree(repo, 'feature');
+  async function listen(host, port) {
+    const server = net.createServer();
+    await new Promise((resolve, reject) => server.once('error', reject).listen({ host, port, exclusive: true }, resolve));
+    t.after(() => new Promise(resolve => server.close(resolve)));
+    return server.address().port;
+  }
+  const originalPort = await listen('0.0.0.0', 0);
+  const ownerFile = path.join(checkout, 'owner', 'prepared.json');
+  const ownerState = path.join(checkout, 'owner-state.json'), ownerCli = path.join(checkout, 'owner-cli.js');
+  fs.writeFileSync(ownerState, '{}');
+  fs.writeFileSync(ownerCli, '// fixture');
+  const prepare = (cwd, ...args) => f.bdd(cwd, 'prepare-worktree-cli', ...args);
+  const owner = await prepare(checkout, '--ports', [originalPort, originalPort].join(','), '--output-dir', 'owner', '--manifest', ownerFile,
+    '--storage-state', ownerState, '--cli-path', ownerCli);
+  const ownerBytes = fs.readFileSync(ownerFile);
+  const [effectivePort] = owner.effectivePorts;
+  assert.notEqual(effectivePort, originalPort);
+  await listen(owner.preflight.ip, effectivePort);
+
+  const reuse = ['--reuse-endpoints', path.relative(checkout, ownerFile)];
+  const single = await prepare(checkout, ...reuse, '--output-dir', 'single');
+  const batchFile = path.join(f.root, 'sessions.json');
+  const consumerState = path.join(checkout, 'consumer-state.json');
+  fs.writeFileSync(consumerState, '{}');
+  fs.writeFileSync(batchFile, JSON.stringify([{ cwd: 'feature', args: [...reuse, '--output-dir', 'batch',
+    '--manifest', 'batch/prepared.json', '--brief', '--storage-state', consumerState] }]));
+  const { completed: [receipt] } = await prepare(repo, '--batch', batchFile);
+  const batch = JSON.parse(fs.readFileSync(receipt.manifest));
+  assert.equal(receipt.endpointSource, ownerFile);
+  assert.equal(receipt.occupied, null);
+  assert.deepEqual(receipt.effectivePorts, [effectivePort]);
+  assert.deepEqual(receipt.portMappings, batch.portMappings);
+  assert.equal(single.storageState, undefined);
+  assert.equal(batch.storageState, consumerState);
+  assert.equal(new Set([owner, single, batch].map(session => session.isolationId)).size, 3);
+  for (const [session, dir] of [[single, 'single'], [batch, 'batch']]) {
+    assert.equal(session.status, 'configuration-only');
+    assert.equal(session.endpointSource, ownerFile);
+    assert.equal(session.preflight.occupied, null);
+    assert.deepEqual(session.ports, owner.ports);
+    assert.deepEqual(session.portMappings, owner.portMappings);
+    assert.deepEqual(session.preflight.portMappings, owner.portMappings);
+    assert.equal(session.preflight.ip, owner.preflight.ip);
+    assert.equal(session.cliPath, undefined);
+    assert.equal(path.dirname(session.configPath), path.join(checkout, dir));
+    const config = JSON.parse(fs.readFileSync(session.configPath));
+    assert.equal(config.outputDir, path.join(checkout, dir, session.isolationId));
+    assert.deepEqual(config.browser.launchOptions.args, [owner.preflight.chromiumArg]);
+  }
+
+  const invalidOut = path.join(f.root, 'invalid-output');
+  const rejectArgs = ['--reuse-endpoints', ownerFile, '--output-dir', invalidOut];
+  await assert.rejects(prepare(repo, ...rejectArgs), /different worktree/i);
+  for (const args of [['--ports', String(originalPort)], ['--keep-original-ports'], ['--keep-port', String(originalPort)], ['--isolate']]) {
+    await assert.rejects(prepareWorktreeCli([...rejectArgs, ...args]), /port allocation options/i);
+  }
+  const inconsistent = path.join(checkout, 'inconsistent.json');
+  fs.writeFileSync(inconsistent, JSON.stringify({ ...owner, effectivePorts: [originalPort] }));
+  await assert.rejects(prepareWorktreeCli(['--reuse-endpoints', inconsistent, '--output-dir', invalidOut]), /mapping/i);
+  fs.writeFileSync(inconsistent, JSON.stringify({ ...owner, preflight: { ...owner.preflight, chromiumArg: '' } }));
+  await assert.rejects(prepare(checkout, '--reuse-endpoints', inconsistent, '--output-dir', invalidOut), /resolver/i);
+  await assert.rejects(prepareWorktreeCli([...rejectArgs, '--manifest', ownerFile]), /already exists/i);
+  const marker = path.join(f.git('-C', checkout, 'rev-parse', '--absolute-git-dir'), 'bdd-loopback-slot');
+  fs.writeFileSync(marker, String(owner.preflight.slot === 254 ? 253 : 254));
+  await assert.rejects(prepare(checkout, ...rejectArgs), /slot/i);
+  assert.equal(fs.existsSync(invalidOut), false);
+  assert.deepEqual(fs.readFileSync(ownerFile), ownerBytes);
+});
+
 test('worktree preparation isolates sessions and uses a bindable port on collision', {
   skip: process.platform !== 'win32',
 }, async t => {
@@ -354,8 +430,14 @@ test('worktree preparation isolates sessions and uses a bindable port on collisi
   assert.deepEqual(pinned.effectivePorts, [uiPort, port]);
   await assert.rejects(prepare(a, String(port), '--keep-port', String(uiPort)), /--keep-port.*--ports/);
 
-  const main = await prepare(repo, '4200');
+  const mainManifest = path.join(output, 'main.json');
+  const main = await prepare(repo, '4200', '--manifest', mainManifest);
   assert.deepEqual(JSON.parse(fs.readFileSync(main.configPath, 'utf8')).browser.launchOptions.args, []);
+  const mainSession = await fixture.bdd(repo, 'prepare-worktree-cli', '--reuse-endpoints', mainManifest, '--output-dir', output);
+  assert.equal(mainSession.preflight.registryPath, null);
+  assert.equal(mainSession.preflight.isolated, false);
+  assert.deepEqual(mainSession.portMappings, main.portMappings);
+  assert.deepEqual(JSON.parse(fs.readFileSync(mainSession.configPath, 'utf8')).browser.launchOptions.args, []);
   function marker(checkout) {
     const pointer = fs.readFileSync(path.join(checkout, '.git'), 'utf8').trimEnd();
     assert.ok(pointer.startsWith('gitdir: '), 'expected a linked worktree');
