@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import nativeFs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
@@ -40,16 +41,18 @@ test('streams file and memory entries, retaining their names, content and source
   // Keep more than two 64 KiB source reads, including a partial final one.
   const content = Buffer.from('測試報告\n'.repeat(11000));
   const mtime = new Date('2021-02-03T04:05:06Z');
+  const overridden = new Date('2024-03-04T05:06:08Z');
   await fs.writeFile(source, content);
   await fs.utimes(source, mtime, mtime);
   await writeZip(zip, [
     { name: '主題/report.md', path: source },
     { name: '主題/empty.txt', data: Buffer.alloc(0), mtime },
+    { name: '主題/dated.md', path: source, mtime: overridden },
   ]);
   const reader = await openZip(zip);
   try {
-    assert.deepEqual(reader.entries.map(e => e.name), ['主題/report.md', '主題/empty.txt']);
-    assert.deepEqual(reader.entries.map(e => e.mtime), [mtime, mtime]);
+    assert.deepEqual(reader.entries.map(e => e.name), ['主題/report.md', '主題/empty.txt', '主題/dated.md']);
+    assert.deepEqual(reader.entries.map(e => e.mtime), [mtime, mtime, overridden]);
     assert.deepEqual(await buffer(await reader.entries[0].open()), content);
     assert.equal((await buffer(await reader.entries[1].open())).length, 0);
   } finally { await reader.close(); }
@@ -152,7 +155,15 @@ test('only output verification skips decoding entry modification times', async t
   try {
     assert.equal(decode.mock.callCount(), 2);
     assert.deepEqual(reader.entries.find(entry => entry.name === 'sample/report.txt').mtime, mtime);
-  } finally { await reader.close(); }
+  } finally {
+    const close = t.mock.method(Object.getPrototypeOf(raw), 'close');
+    const pending = [reader.close(), reader.close()];
+    assert.equal(close.mock.callCount(), 1);
+    await Promise.all(pending);
+    const repeated = reader.close();
+    assert.equal(close.mock.callCount(), 1);
+    await repeated;
+  }
 });
 
 test('archive limits precede serialization and the ZIP must contain the exact manifest bytes', async t => {
@@ -227,7 +238,9 @@ test('large evidence uses larger sequential reads and changed sources still fail
     const plan = deduplicate([await fileEntry('trace.zip', large), await fileEntry('notes.txt', small)]);
     const manifest = { topic: 'test', schema: 2, files: plan.files, aliases: plan.aliases };
     const saved = await writeVerifiedArchive(zip, plan, manifest);
-    assert.equal(saved.sha256, hashBytes(await fs.readFile(zip)));
+    const digest = createHash('sha256');
+    for await (const chunk of open(zip, { highWaterMark: 64 * 1024 })) digest.update(chunk);
+    assert.equal(saved.sha256, digest.digest('hex').toUpperCase());
     assert.deepEqual(reads.get(large), [1024 ** 2, 1024 ** 2]);
     assert.deepEqual(reads.get(zip), [1024 ** 2]);
     assert.ok(reads.get(small).every(size => size < 1024 ** 2));
@@ -254,5 +267,13 @@ test('retains an existing target and removes an incomplete new ZIP on input fail
     { name: 'ok.txt', data: content },
     { name: 'missing.txt', path: path.join(dir, 'missing.txt') },
   ]), { code: 'ENOENT' });
+  await assert.rejects(fs.stat(partial), { code: 'ENOENT' });
+  const readable = path.join(dir, 'readable.txt');
+  await fs.writeFile(readable, content);
+  t.mock.method(nativeFs, 'createReadStream', () => Readable.from((async function* () {
+    yield content.subarray(0, 1);
+    throw Object.assign(new Error('input read failed'), { code: 'EIO' });
+  })()));
+  await assert.rejects(writeZip(partial, [{ name: 'readable.txt', path: readable }]), { code: 'EIO' });
   await assert.rejects(fs.stat(partial), { code: 'ENOENT' });
 });

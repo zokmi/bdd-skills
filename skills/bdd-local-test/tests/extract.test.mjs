@@ -523,6 +523,21 @@ test('a schema 2 archive cannot publish a payload omitted from its hash manifest
   assert.equal(fs.existsSync(opts.to), false);
 });
 
+test('extract reads Unix and Windows link attributes before publishing regular entries', async t => {
+  const opts = fixture(t);
+  const name = 'flagged.txt';
+  await writeZip(opts.archive, [{ name: 'first.txt', data }, { name, data }]);
+  const zip = fs.readFileSync(opts.archive);
+  const header = zip.lastIndexOf(Buffer.from(name)) - 46;
+  assert.equal(zip.readUInt32LE(header), 0x02014b50);
+  for (const attributes of [0xa0000000, 0x400]) {
+    zip.writeUInt32LE(attributes, header + 38);
+    fs.writeFileSync(opts.archive, zip);
+    await assert.rejects(expandArchive(opts), /不可為連結.*flagged\.txt/);
+    assert.equal(fs.existsSync(opts.to), false);
+  }
+});
+
 test('invalid manifest references never publish payloads or read an existing file as an alias', async t => {
   const { archive, to } = fixture(t);
   const existing = path.join(to, 'topic', 'on-disk.txt');
