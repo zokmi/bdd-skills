@@ -154,7 +154,7 @@ export async function writeVerifiedArchive(temporary, plan, manifest) {
     const name = prefix + entry.name;
     if (name === metadata.name || expected.has(name)) throw new Error(`封存內容不符：${name}`);
     expected.set(name, { ...entry, name,
-      compress: !/\.(png|jpe?g|webp|gif|zip|gz|7z|br|bz2|xz|zst|woff2|mp4|webm|pdf)$/i.test(entry.name) });
+      compress: !/\.(png|jpe?g|webp|gif|avif|zip|gz|7z|br|bz2|xz|zst|woff2|mp4|webm|mp3|aac|flac|opus|pdf)$/i.test(entry.name) });
   }
   expected.set(metadata.name, metadata);
   await writeZip(temporary, expected.values());

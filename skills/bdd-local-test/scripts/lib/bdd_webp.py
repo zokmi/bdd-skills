@@ -30,8 +30,8 @@ def _supported_pillow(version):
 
 
 @contextmanager
-def _rgba(path, image_format):
-    """提供已載入的 RGBA 像素，原生 RGBA 不需複製整張圖。"""
+def _rgba(path, image_format, allow_rgb=False):
+    """提供已載入的像素；編碼可直接使用沒有透明色的原生 RGB。"""
     from PIL import Image
     with open(path, "rb") as source:
         # Pillow 可能先把 16 位元 RGB PNG 降位再呈現為 RGB，必須檢查原始 IHDR。
@@ -49,7 +49,7 @@ def _rgba(path, image_format):
                 raise ValueError("EXIF orientation affects the displayed image")
             if im.mode not in ("1", "L", "LA", "P", "RGB", "RGBA"):
                 raise ValueError("unsupported image mode for lossless WebP: " + im.mode)
-            if im.mode == "RGBA":
+            if im.mode == "RGBA" or (allow_rgb and im.mode == "RGB" and "transparency" not in im.info):
                 im.load()
                 source.close()
                 yield im
@@ -75,6 +75,11 @@ def _same_rgba(original, restored):
     from PIL import ImageChops
     if original.size != restored.size:
         return False
+    if original.mode != restored.mode:
+        # An opaque RGB input may be restored with an explicit alpha channel.
+        rgb, rgba = (original, restored) if original.mode == "RGB" else (restored, original)
+        with rgb.convert("RGBA") as expanded:
+            return _same_rgba(expanded, rgba)
     # Limit each RGBA comparison buffer to about 1 MiB, including the last partial strip.
     rows = max(1, (1024 * 1024) // (4 * original.width))
     def identical(left, right):
@@ -101,14 +106,14 @@ def convert(src, dst, source_extension=None, only_smaller=False):
         raise ValueError("unsupported image file extension for lossless WebP")
     if os.path.exists(dst) and os.path.samefile(src, dst):
         raise ValueError("source and destination refer to the same file")
-    with _rgba(src, image_format) as original:
+    with _rgba(src, image_format, allow_rgb=True) as original:
         os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
         profile = original.info.get("icc_profile") or b""
         original.save(dst, "WEBP", lossless=True, quality=100, method=4, exact=True, icc_profile=profile)
         sizes = {"sourceBytes": os.path.getsize(src), "webpBytes": os.path.getsize(dst)}
         if only_smaller and sizes["webpBytes"] >= sizes["sourceBytes"]:
             return {"notSmaller": True, **sizes}
-        with _rgba(dst, "WEBP") as restored:
+        with _rgba(dst, "WEBP", allow_rgb=original.mode == "RGB") as restored:
             identical = profile == (restored.info.get("icc_profile") or b"") and _same_rgba(original, restored)
     return {"identical": identical, **sizes}
 

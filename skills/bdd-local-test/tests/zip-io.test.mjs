@@ -59,7 +59,7 @@ test('verified ZIPs store already-compressed browser assets and still deflate te
   const { zip } = await fixture(t);
   const css = Buffer.from('body{color:blue}\n'.repeat(1024));
   const compressed = brotliCompressSync(css);
-  const extensions = ['BR', 'bz2', 'xz', 'zst', 'woff2'];
+  const extensions = ['BR', 'bz2', 'xz', 'zst', 'woff2', 'AVIF', 'mp3', 'aac', 'FLAC', 'opus'];
   // Make each payload distinct so deduplication keeps every extension in the ZIP.
   const files = extensions.map((ext, i) => ['assets/site.' + ext, Buffer.concat([compressed, Buffer.from([i])])]);
   files.push(['assets/site.css', css]);
@@ -73,8 +73,8 @@ test('verified ZIPs store already-compressed browser assets and still deflate te
   assert.equal(methods.get('sample/assets/site.css'), 8);
 });
 
-test('direct stored-buffer writes stop at the shared budget and preserve ZIP contents', async t => {
-  const { zip } = await fixture(t);
+test('direct buffer writes bound queued bytes and deflate jobs and preserve ZIP contents', async t => {
+  const { dir, zip } = await fixture(t);
   const data = Buffer.alloc(64 * 1024, 42);
   const entries = Array.from({ length: 18 }, (_, i) => ({ name: i + '.bin', data, compress: false }));
   const direct = t.mock.method(ZipWriter.prototype, 'addBuffer');
@@ -86,6 +86,17 @@ test('direct stored-buffer writes stop at the shared budget and preserve ZIP con
   try {
     for (const entry of reader.entries) assert.deepEqual(await buffer(await entry.open()), data);
   } finally { await reader.close(); }
+  direct.mock.resetCalls();
+  lazy.mock.resetCalls();
+  const textZip = path.join(dir, 'text.zip');
+  const texts = Array.from({ length: 6 }, (_, i) => ({ name: i + '.txt', data: Buffer.from('text ' + i) }));
+  await writeZip(textZip, texts);
+  assert.equal(direct.mock.callCount(), 4);
+  assert.deepEqual(lazy.mock.calls.map(call => call.arguments[0]), ['4.txt', '5.txt']);
+  const archive = await openZip(textZip);
+  try {
+    for (const [i, entry] of archive.entries.entries()) assert.deepEqual(await buffer(await entry.open()), texts[i].data);
+  } finally { await archive.close(); }
 });
 
 test('ZIP verification drains four ordered reads before removing a failed archive', async t => {
