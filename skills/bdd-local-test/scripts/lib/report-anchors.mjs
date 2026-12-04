@@ -192,7 +192,7 @@ function attachmentCollector() {
   const opening = /\(\s*/y;
   const closing = /(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\)/y;
   const delimiter = /[()\\\s]/g;
-  const reference = /\[((?:\\.|[^\]\\])*)\]/y;
+  const reference = /\[((?:\\.|[^\]\\])*)\]/sy;
   function inlineDestination(markup, offset) {
     opening.lastIndex = offset;
     if (!opening.test(markup)) return null;
@@ -246,8 +246,10 @@ function attachmentCollector() {
   function markdownLinks(markup) {
     // Link text can itself contain bracketed button names or an image.
     const openings = [];
-    for (let i = 0; i < markup.length; i++) {
-      if (markup[i] === '\\') { i++; continue; }
+    const tokens = /[\\[\]]/g;
+    for (let token; (token = tokens.exec(markup));) {
+      const i = token.index;
+      if (markup[i] === '\\') { tokens.lastIndex++; continue; }
       if (markup[i] === '[') { openings.push(i); continue; }
       if (markup[i] !== ']' || !openings.length) continue;
       const start = openings.pop();
@@ -256,18 +258,18 @@ function attachmentCollector() {
       const direct = markup[i + 1] === '(' && inlineDestination(markup, i + 1);
       if (direct) {
         add(direct.value, image);
-        i = direct.end - 1;
+        tokens.lastIndex = direct.end;
       } else {
         const ref = reference.exec(markup);
         const key = labelKey(ref?.[1] || markup.slice(start + 1, i));
         references.set(key, references.get(key) || image);
-        if (ref) i = reference.lastIndex - 1;
+        if (ref) tokens.lastIndex = reference.lastIndex;
       }
     }
   }
   function scan(markup, links) {
     if (markup.includes('[')) {
-      const def = /^ {0,3}\[([^\]]+)\]:\s*(?:<([^>]+)>|(\S+))/.exec(markup);
+      const def = /^ {0,3}\[((?:\\.|[^\]\\])+)\]:\s*(?:<([^>]+)>|(\S+))/s.exec(markup);
       if (def) {
         const key = labelKey(def[1]);
         if (!definitions.has(key)) definitions.set(key, def[2] ?? def[3]);

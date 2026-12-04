@@ -7,14 +7,18 @@ import { archiveKey, readArchiveStates, withIndexLock } from './archive-index.mj
 import { sequentialReadOptions } from './archive-limits.mjs';
 import { git, hashStream } from './archive-pack.mjs';
 import { outsideWorktrees, repository, resolveArchiveRoot } from './archive-store.mjs';
-import { planArchiveInventory } from './extract.mjs';
 import { pathspecBatches } from './verification-git.mjs';
-import { openZip } from './zip-io.mjs';
 
 const samePath = (a, b) => a === b || path.relative(a, b) === '';
 const stat = file => fs.lstatSync(file, { throwIfNoEntry: false, bigint: true });
 const sameIdentity = (a, b) => b && a.dev === b.dev && a.ino === b.ino && a.mode === b.mode;
 const sameVersion = (a, b) => sameIdentity(a, b) && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
+
+let archiveReaders;
+function loadArchiveReaders() {
+  return archiveReaders ??= Promise.all([import('./zip-io.mjs'), import('./extract.mjs')])
+    .then(([{ openZip }, { planArchiveInventory }]) => ({ openZip, planArchiveInventory }));
+}
 
 function checkPhysical(file, entry) {
   if (entry?.isSymbolicLink() || !samePath(fs.realpathSync.native(file), file)) {
@@ -128,6 +132,7 @@ async function missingSourceCount(topic, files, known) {
     checkPhysical(full);
     if (!sameVersion(version, stat(full))) throw new Error('證據已變動：' + full);
     if (name.toLowerCase() === 'evidence.zip') {
+      const { openZip, planArchiveInventory } = await loadArchiveReaders();
       const zip = await openZip(full, { readTimestamps: false });
       try {
         const inventory = await planArchiveInventory(zip.entries, path.parse(full).root, { evidenceZip: true });
@@ -149,6 +154,7 @@ async function archiveCoverage(state, worktrees) {
   if (!version?.isFile() || await hashStream(fs.createReadStream(file, sequentialReadOptions(version.size))) !== state.sha256.toUpperCase()) {
     throw new Error('封存 SHA-256 不符');
   }
+  const { openZip, planArchiveInventory } = await loadArchiveReaders();
   const zip = await openZip(file, { readTimestamps: false });
   const hashes = new Set();
   try {

@@ -39,18 +39,7 @@ async function entryText(entry) {
   return decodeArchiveText(bytes);
 }
 
-async function dispatches(entries) {
-  const folders = new Map();
-  for (const entry of entries) {
-    if (/(?:^|\/)groups\/[^/]+\/(?:coordination\/attempt-[1-9]\d*\/)?(?:assignment|result)\.json$/i.test(entry.name)) {
-      throw new Error('輸出內含分組派工，請從各組的輸出目錄封存：' + entry.name);
-    }
-    const match = coordination.exec(entry.name);
-    if (!match) continue;
-    const folder = match[1] ?? '';
-    if (!folders.has(folder)) folders.set(folder, {});
-    folders.get(folder)[match[2].toLowerCase()] = entry;
-  }
+async function dispatches(folders) {
   const attempts = new Map();
   let validResult;
   for (const [folder, files] of folders) {
@@ -92,7 +81,21 @@ function selectedChecks(round) {
 
 export async function verifyReportEvidence(entries, ledger, rounds, smallReport) {
   const selected = selectedChecks(rounds?.at(-1));
-  const inventory = new Map(entries.map(entry => [pathKey(entry.name), entry]));
+  const inventory = new Map(), folders = new Map();
+  let image, grouped;
+  for (const entry of entries) {
+    const { name } = entry;
+    inventory.set(pathKey(name), entry);
+    if (!image && isEvidenceImage(name)) image = entry;
+    if (!/(?:assignment|result)\.json$/i.test(name)) continue;
+    if (!grouped && /(?:^|\/)groups\/[^/]+\/(?:coordination\/attempt-[1-9]\d*\/)?(?:assignment|result)\.json$/i.test(name)) grouped = name;
+    const match = coordination.exec(name);
+    if (match) {
+      const folder = match[1] ?? '';
+      if (!folders.has(folder)) folders.set(folder, {});
+      folders.get(folder)[match[2].toLowerCase()] = entry;
+    }
+  }
   function required(name) {
     if (typeof name !== 'string' || !name) throw new Error('缺少本機報告或證據引用');
     if (path.win32.isAbsolute(name) || name.includes(':')) throw new Error('封存缺少引用的本機證據：' + name);
@@ -103,7 +106,6 @@ export async function verifyReportEvidence(entries, ledger, rounds, smallReport)
   }
 
   for (const name of Object.keys(ledger.files)) required(name);
-  const image = entries.find(entry => isEvidenceImage(entry.name));
   if (image) throw new Error('圖片須放在 evidence/ 並核對遮罩：' + image.name);
   const report = required('REPORT.md');
   let text;
@@ -114,8 +116,8 @@ export async function verifyReportEvidence(entries, ledger, rounds, smallReport)
   }
   const { populated, attachments } = reportEvidence(text ?? await entryText(report));
   for (const name of attachments) required(name);
-  const anchors = new Map();
-  async function checkReference(reference) {
+  const anchors = new Map(), references = new Map();
+  async function resolveReference(reference) {
     const hash = reference.indexOf('#');
     const entry = required(hash < 0 ? reference : reference.slice(0, hash));
     if (hash < 0 || !/\.(?:md|markdown)$/i.test(entry.name)) return false;
@@ -151,7 +153,8 @@ export async function verifyReportEvidence(entries, ledger, rounds, smallReport)
       end = title.lastIndexOf('-', end - 1);
     }
   }
-  const results = new Set(), attempts = await dispatches(entries);
+  if (grouped) throw new Error('輸出內含分組派工，請從各組的輸出目錄封存：' + grouped);
+  const results = new Set(), attempts = await dispatches(folders);
   const latestAttempt = Math.max(...attempts.keys());
   for (const [attempt, { plan, record, name }] of attempts) {
     const current = attempt === latestAttempt;
@@ -186,7 +189,15 @@ export async function verifyReportEvidence(entries, ledger, rounds, smallReport)
     }
     for (const row of [...record.scenarios, ...(record.engineeringChecks ?? [])]) {
       let linked = false;
-      for (const ref of row.evidence) if (await checkReference(ref)) linked = true;
+      for (const ref of row.evidence) {
+        let inReport = references.get(ref);
+        if (inReport === undefined) {
+          inReport = await resolveReference(ref);
+          if (references.size >= 512) references.clear();
+          references.set(ref, inReport);
+        }
+        if (inReport) linked = true;
+      }
       if (!current) continue;
       const key = row.feature ? scenarioKey(row.feature, row.id, row.kind) : JSON.stringify([row.id.toLowerCase()]);
       if (!selected.has(key) || results.has(key)) throw new Error('派工項目與最後驗證輪次不符：' + row.id);

@@ -374,9 +374,16 @@ test('text evidence respects explicit screenshot retention and conditional or ex
   const normalize = t.mock.method(path.posix, 'normalize');
   await check('核對金額與訂單編號');
   assert.equal(normalize.mock.calls.filter(({ arguments: [name] }) => name === 'REPORT.md').length, 0);
-  scenario.evidence = ['./REPORT.md#ss-13'];
+  scenario.evidence = ['./REPORT.md#ss-13', './REPORT.md#ss-13'];
   await check('核對金額與訂單編號');
-  assert.ok(normalize.mock.calls.some(({ arguments: [name] }) => name === './REPORT.md'));
+  assert.equal(normalize.mock.calls.filter(({ arguments: [name] }) => name === './REPORT.md').length, 1);
+  await assert.rejects(check(String.raw`[receipt][log\]2026]
+[log\]2026]: evidence/missing.csv`), /evidence\/missing\.csv/);
+  for (const separator of ['\u2028', '\u2029']) {
+    const label = 'log\\' + separator + '2026';
+    await assert.rejects(check('![' + label + ']\n[' + label + ']: evidence/missing.png'), /evidence\/missing\.png/);
+  }
+  await check(String.raw`\[label](evidence/ignored.csv) and ` + 'a long observation '.repeat(1000) + '[report](REPORT.md)');
 });
 
 test('archive and recompress validate matching image bytes by extension before writing ZIP aliases', async t => {
