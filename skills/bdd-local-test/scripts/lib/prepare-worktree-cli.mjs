@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { parseArgs } from 'node:util';
-import { allocateSlot, parsePorts } from './loopback-slot.mjs';
+import { isDeepStrictEqual, parseArgs } from 'node:util';
+import { allocateSlot, existingSlot, parsePorts } from './loopback-slot.mjs';
+import { effectivePortMap } from './routing.mjs';
 import { writeNewFile } from './write-new-file.mjs';
 
 function existingFile(input, label, cwd) {
@@ -15,14 +16,42 @@ function existingFile(input, label, cwd) {
 
 const singleOptions = {
   ports: { type: 'string', multiple: true }, 'output-dir': { type: 'string' },
+  'reuse-endpoints': { type: 'string' },
   isolate: { type: 'boolean' }, 'keep-original-ports': { type: 'boolean' }, 'keep-port': { type: 'string', multiple: true },
   'storage-state': { type: 'string' }, 'cli-path': { type: 'string' }, manifest: { type: 'string' },
   brief: { type: 'boolean' },
 };
 
+function reuseEndpoints(file, cwd) {
+  const source = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(fs.readFileSync(file)));
+  if (source?.status !== 'configuration-only' || !Array.isArray(source.ports) || !source.ports.length ||
+      !Array.isArray(source.portMappings)) throw new Error('Expected a full prepare-worktree-cli endpoint manifest.');
+  const mapping = effectivePortMap(source.portMappings);
+  const originals = [...new Set(source.ports)];
+  const effectivePorts = [...mapping.values()];
+  if (!isDeepStrictEqual(originals, [...mapping.keys()]) || new Set(effectivePorts).size !== mapping.size ||
+      !isDeepStrictEqual(source.effectivePorts, effectivePorts) ||
+      !isDeepStrictEqual(source.preflight?.portMappings, source.portMappings) ||
+      !isDeepStrictEqual(source.preflight.effectivePorts, effectivePorts)) throw new Error('Inconsistent source port mappings.');
+
+  const details = existingSlot(cwd, source.preflight);
+  const portMappings = [];
+  for (const [originalPort, effectivePort] of mapping) {
+    if (originalPort !== effectivePort && (!details.isolated || mapping.has(effectivePort))) {
+      throw new Error('Invalid fallback port in source manifest.');
+    }
+    portMappings.push({ originalPort, effectivePort });
+  }
+  return { ports: source.ports, preflight: { ...details, occupied: null, portMappings, effectivePorts } };
+}
+
 async function prepare(values, cwd) {
-  const ports = parsePorts(values.ports ?? []);
-  if (!ports.length || !values['output-dir']) throw new Error('Expected --ports and --output-dir.');
+  const reuse = values['reuse-endpoints'];
+  if (reuse !== undefined && (!reuse || values.ports || values.isolate || values['keep-original-ports'] || values['keep-port'])) {
+    throw new Error('--reuse-endpoints needs a manifest without port allocation options (--ports, --isolate, --keep-port, --keep-original-ports).');
+  }
+  const requested = parsePorts(values.ports);
+  if ((!reuse && !requested.length) || !values['output-dir']) throw new Error('Expected --ports or --reuse-endpoints and an --output-dir.');
   const state = existingFile(values['storage-state'], 'StorageState', cwd);
   const cliPath = existingFile(values['cli-path'], 'CliPath', cwd);
   const output = path.resolve(cwd, values['output-dir']);
@@ -39,7 +68,10 @@ async function prepare(values, cwd) {
   }
   const existingOutput = fs.statSync(output, { throwIfNoEntry: false });
   if (existingOutput && !existingOutput.isDirectory()) throw new Error('Output must be a directory: ' + output);
-  const preflight = await allocateSlot({
+  const endpointSource = reuse ? path.resolve(cwd, reuse) : undefined;
+  const shared = endpointSource ? reuseEndpoints(endpointSource, cwd) : undefined;
+  const ports = shared?.ports ?? requested;
+  const preflight = shared?.preflight ?? await allocateSlot({
     cwd, ports, isolate: values.isolate, keepOriginalPorts: values['keep-original-ports'], keepPorts: values['keep-port'],
   });
   const isolationId = 'bdd-cli-' + randomUUID().replaceAll('-', '');
@@ -51,7 +83,7 @@ async function prepare(values, cwd) {
   const status = 'configuration-only';
   const { isolated, ip, occupied, portMappings, effectivePorts } = preflight;
   const prepared = {
-    isolationId, configPath, ports, portMappings, effectivePorts, preflight, status,
+    isolationId, configPath, ports, portMappings, effectivePorts, preflight, status, endpointSource,
     verificationRequired: ['獨立 Playwright CLI 工作階段與瀏覽器', '前端及 API 的實際目標 IP、本輪有效埠與受測版本', '帳號、資料可見範圍與衝突寫入的隔離或順序'],
     ...(state ? { storageState: state } : {}),
     ...(cliPath ? { cliPath } : {}),
@@ -66,7 +98,7 @@ async function prepare(values, cwd) {
     throw error;
   }
   return values.brief ? {
-    manifest, isolationId, configPath, status, isolated, ip, occupied, portMappings, effectivePorts,
+    manifest, isolationId, configPath, status, isolated, ip, occupied, portMappings, effectivePorts, endpointSource,
   } : prepared;
 }
 

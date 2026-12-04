@@ -1,6 +1,6 @@
 # SQL Server（選配）
 
-從受測 worktree 載入[共通設定](test-kit.md)，先確認資料庫授權、隔離測資並綁定查詢參數。啟用 `kit.database.enabled`，在受測專案安裝 `mssql`。工具首次 DB 操作才從專案解析驅動。
+從受測 worktree 載入[共通設定](test-kit.md)，先確認資料庫授權，查詢綁定參數。同一授權範圍的查詢可共用穩定測資。需驗業務角色能否看到該筆時，用該角色於 UI／API 實測。寫入依[共用測資規則](service-data-preparation.md)安排。啟用 `kit.database.enabled`，在受測專案安裝 `mssql`。工具首次 DB 操作才從專案解析驅動。
 
 ```js
 import { loadKitConfig } from '<skill>/scripts/lib/kit-config.mjs';

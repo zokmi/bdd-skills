@@ -14,7 +14,7 @@
 | --- | --- |
 | 組別、範圍 | 唯一組別 ID、代理、原始需求、模組 .feature 路徑、情境 ID 與 changed／regression 分類。 |
 | 版本、資源 | 派工的 repo、工作目錄、HEAD、未提交異動、服務版本與 UI／API 網址。列服務資源 ID／owner、本組瀏覽器、角色及資料範圍。 |
-| 權限、依賴 | 獨立輸出目錄、可改檔案、前置依賴及禁止共用的資源。 |
+| 權限、依賴 | 獨立輸出目錄、可改檔案、前置依賴及禁止共用的資源。在既有交接紀錄標明[本組首個情境的測資與狀態](service-data-preparation.md#並行準備服務與測資)。 |
 
 各代理取本組 `assignment.json` 和[實測組指引](parallel-worker.md)的絕對路徑，附核准清單、截圖要求、需求、環境確認依據、情境與資源原件位置。`instructions` 列 scripts、工作區、證據目錄及本輪共用報告或 owner 檢查紀錄的絕對路徑。各組按 `resources[].id`、`owner` 找到該服務的就緒紀錄。缺讀取權時由 owner 提供去敏的核對結果與可讀證據。按需附 [UI 轉送](test-kit-ui.md)、[API](test-kit-api.md) 前綴與 profile 或 [SQL](test-kit-sql.md) DB 開關，帳密只列授權來源。
 

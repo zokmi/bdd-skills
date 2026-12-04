@@ -38,6 +38,11 @@ const marker = 'bdd-loopback-slot';
 const validSlot = n => Number.isInteger(n) && n >= 2 && n <= 254;
 const dirKey = dir => process.platform === 'win32' ? path.resolve(dir).toLowerCase() : path.resolve(dir);
 
+function registryFile(cwd) {
+  const directory = process.env.BDD_LOOPBACK_REGISTRY_DIR || path.join(os.homedir(), '.bdd-loopback', 'registry-v1');
+  return path.resolve(cwd, directory, 'reservations.json');
+}
+
 function readOptional(file) {
   let bytes;
   try { bytes = fs.readFileSync(file); }
@@ -149,6 +154,38 @@ async function bind(host, port) {
 
 const close = server => new Promise(resolve => server.close(resolve));
 
+// A consumer can use an existing allocation, but must not acquire a new lease or remap an occupied port.
+export function existingSlot(cwd, source) {
+  const info = worktreeInfo(cwd);
+  if (!source || !path.isAbsolute(source.root ?? '') ||
+      path.relative(fs.realpathSync.native(source.root), fs.realpathSync.native(info.root)) !== '' ||
+      source.isWorktree !== info.isWorktree) throw new Error('Endpoint manifest belongs to a different worktree.');
+  const { slot, isolated } = source;
+  if (typeof isolated !== 'boolean' || (isolated ? !validSlot(slot) : info.isWorktree || slot !== 1 || source.registryPath !== null) ||
+      source.ip !== '127.0.0.' + slot) throw new Error('Endpoint manifest does not match the worktree isolation.');
+  const registryPath = isolated ? registryFile(cwd) : null;
+  const details = slotDetails(info, isolated, registryPath, slot);
+  if (details.chromiumArg !== source.chromiumArg) throw new Error('Source resolver does not match the endpoint IP.');
+  if (isolated) {
+    if (!path.isAbsolute(source.registryPath ?? '') || path.relative(registryPath, source.registryPath) !== '' ||
+        readRegistry(registryPath).slotOwners.get(slot) !== dirKey(info.gitDir) ||
+        registeredSiblings(info.commonDir, dirKey(info.gitDir), readSlot).has(slot)) {
+      throw new Error('The source worktree slot is no longer registered to this checkout.');
+    }
+  }
+  return details;
+}
+
+function slotDetails(info, isolated, registryPath, slot) {
+  const ip = '127.0.0.' + slot;
+  const chromiumArg = isolated ? '--host-resolver-rules=MAP localhost ' + ip : '';
+  const profile = path.join(os.tmpdir(), 'bdd-chrome-slot' + slot);
+  return {
+    slot, ip, isWorktree: info.isWorktree, isolated, registryPath, root: info.root, chromiumArg,
+    chromeCommand: isolated ? 'chrome.exe --user-data-dir="' + profile + '" "' + chromiumArg + '"' : '',
+  };
+}
+
 async function mapPorts(ip, requested, occupied, fixedPorts) {
   if (fixedPorts.size === requested.size) return Array.from(requested, port => ({ originalPort: port, effectivePort: port }));
   const busy = new Set(occupied.map(l => l.port));
@@ -203,20 +240,15 @@ export async function allocateSlot({ cwd = '.', ports = [], isolate = false, kee
   let registryPath = null;
   let slot = 1, occupied = [];
   if (isolated) {
-    const directory = process.env.BDD_LOOPBACK_REGISTRY_DIR || path.join(os.homedir(), '.bdd-loopback', 'registry-v1');
-    registryPath = path.resolve(cwd, directory, 'reservations.json');
+    registryPath = registryFile(cwd);
     ({ slot, occupied } = await reserve(info, registryPath, listeners, portList));
   } else if (portList.length) {
     occupied = await occupiedPorts('127.0.0.1', portList, await listeners(), processNames);
   }
-  const ip = '127.0.0.' + slot;
-  const portMappings = await mapPorts(ip, requested, occupied, isolated && !keepOriginalPorts ? fixedPorts : requested);
-  const chromiumArg = isolated ? '--host-resolver-rules=MAP localhost ' + ip : '';
-  const profile = path.join(os.tmpdir(), 'bdd-chrome-slot' + slot);
+  const details = slotDetails(info, isolated, registryPath, slot);
+  const portMappings = await mapPorts(details.ip, requested, occupied, isolated && !keepOriginalPorts ? fixedPorts : requested);
   return {
-    slot, ip, isWorktree: info.isWorktree, isolated, registryPath, root: info.root, chromiumArg,
-    chromeCommand: isolated ? 'chrome.exe --user-data-dir="' + profile + '" "' + chromiumArg + '"' : '',
-    occupied, portMappings, effectivePorts: portMappings.map(p => p.effectivePort),
+    ...details, occupied, portMappings, effectivePorts: portMappings.map(p => p.effectivePort),
   };
 }
 

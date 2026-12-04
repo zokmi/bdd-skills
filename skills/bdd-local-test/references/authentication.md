@@ -1,6 +1,6 @@
 # BDD 測試登入
 
-通過資料庫確認後核對服務位址與版本，各組隔離帳號及測資。純 API 用[真實 API 登入](test-kit-api.md)核對身分，匿名請求用匿名用戶端。瀏覽器前置或 UI 驗收才準備具名 Playwright CLI session。
+通過資料庫確認後核對服務位址與版本。各組以情境指定身分驗證可見性，可讀同一筆已授權的穩定測資。若操作會改變其他組的登入或資料狀態，依[測資分工](service-data-preparation.md)排序或隔離。純 API 用[真實 API 登入](test-kit-api.md)，匿名請求用匿名用戶端。瀏覽器前置或 UI 驗收才準備具名 Playwright CLI session。
 
 ## 決定起始狀態
 
