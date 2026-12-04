@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -67,6 +68,53 @@ test('an exemption requires a reason and applying a mask requires configured rec
   await assert.rejects(maskCommand(['--dir', dir, '--apply']), /mask\.rects/);
   assert.equal(fs.existsSync(ledger), false);
   assert.equal(fs.readFileSync(file, 'utf8'), 'original');
+});
+
+test('mask status compares every byte past the first hash chunk', async t => {
+  const { images, ledger, run } = fixture(t);
+  const file = path.join(images, 'large.png');
+  const bytes = Buffer.alloc(1024 * 1024 + 3, 17);
+  const digest = createHash('sha256').update(bytes).digest('hex');
+  fs.writeFileSync(file, bytes);
+  fs.writeFileSync(ledger, JSON.stringify({ files: { 'evidence/large.png': { method: 'css', sha256: digest } } }));
+  assert.equal((await run('--status')).masked, 1);
+  bytes[bytes.length - 1]++;
+  fs.writeFileSync(file, bytes);
+  assert.deepEqual((await run('--status', '--brief')).problems, [{ file: 'evidence/large.png', state: 'stale' }]);
+});
+
+test('duplicate restored evidence keys cannot be silently certified by a mark', async t => {
+  const { dir, images, ledger } = fixture(t);
+  fs.writeFileSync(path.join(images, 'same.png'), 'image');
+  const original = JSON.stringify({ files: { 'evidence/same.png': { method: 'css' }, 'EVIDENCE/same.png': { method: 'rect' } } });
+  fs.writeFileSync(ledger, original);
+  await assert.rejects(maskCommand(['--dir', dir, '--mark', '--method', 'css']), /Duplicate evidence path/);
+  assert.equal(fs.readFileSync(ledger, 'utf8'), original);
+  assert.equal(fs.existsSync(ledger + '.lock'), false);
+});
+
+test('waiting for a mask writer cannot discard its unpublished ledger on timeout', async t => {
+  const { dir, ledger } = fixture(t);
+  const lock = ledger + '.lock';
+  fs.writeFileSync(lock, 'active writer');
+  let clock = 0;
+  t.mock.method(Date, 'now', () => (clock += 10001));
+  await assert.rejects(maskCommand(['--dir', dir, '--mark', '--method', 'css']), /鎖定中/);
+  assert.equal(fs.readFileSync(lock, 'utf8'), 'active writer');
+  assert.equal(fs.existsSync(ledger), false);
+});
+
+test('a failed ledger flush preserves the previous file and permits a retry', async t => {
+  const { images, ledger, run } = fixture(t);
+  const original = '{"files":{},"note":"existing"}';
+  fs.writeFileSync(ledger, original);
+  fs.writeFileSync(path.join(images, 'new.png'), 'fixture');
+  const flush = t.mock.method(fs, 'fsyncSync', () => { throw new Error('ledger flush failed'); });
+  await assert.rejects(run('--mark', '--method', 'css'), /ledger flush failed/);
+  assert.equal(fs.readFileSync(ledger, 'utf8'), original);
+  assert.equal(fs.existsSync(ledger + '.lock'), false);
+  flush.mock.restore();
+  assert.deepEqual((await run('--mark', '--method', 'css')).marked, ['evidence/new.png']);
 });
 
 test('a scoped mask audits and applies only the selected evidence and preserves an unreadable ledger', async t => {
@@ -288,10 +336,14 @@ test('rectangle masking reuses a stale source digest and rechecks the source aft
   assert.equal(openSource.length, 2);
   assert.equal(JSON.parse(fs.readFileSync(ledger)).files['evidence/test.bmp'].sha256, sha256File(file));
   const saved = fs.readFileSync(ledger);
+  const earlier = path.join(images, 'a-first.bmp');
+  const original = bmp();
+  fs.writeFileSync(earlier, original);
   fs.writeFileSync(file, bmp());
   openSource.length = 0;
   injectEdit = true;
   await assert.rejects(maskCommand(['--dir', dir, '--apply']), /Evidence changed/);
+  assert.deepEqual(fs.readFileSync(earlier), original);
   assert.deepEqual(fs.readFileSync(ledger), saved);
   assert.equal(fs.readFileSync(file, 'utf8'), 'new evidence');
 });
