@@ -1294,17 +1294,61 @@ test('reviewed file-to-scenario mappings narrow only fully covered modules', t =
   assert.notEqual(invalid.status, 0);
   assert.match(invalid.stderr, /IN-01/);
 
-  // An unindexed tag in the first matching module can also occur in a later module.
+  // A reserved tag in the first module must not shadow a real heading in the second.
   const bulkIds = Array.from({ length: 20 }, (_, i) => 'OR-' + (20 + i));
-  fs.appendFileSync(path.join(repo, otherFeature), '\n@OR-20\n');
+  fs.appendFileSync(path.join(repo, otherFeature), '\n@OR-20 @OR-88\n');
   fs.appendFileSync(path.join(repo, feature), bulkIds.map(id => '\n@' + id + ' @#1 @API\nScenario: ' + id).join(''));
   const bulk = bulkIds.map(id => 'src/shared.js=' + id);
   const mappedScopes = entries => buildQualityPlan({ repo, base: 'HEAD', 'review-reason': 'reviewed', 'impact-scenario': entries }).scenarioImpact;
   const [first, second] = mappedScopes([...bulk, bulk[0]]);
   assert.deepEqual(first.mappings, mappedScopes([bulk[0]])[0].mappings);
-  assert.deepEqual(first.mappings, [{ path: 'src/shared.js', id: 'OR-20' }]);
-  assert.deepEqual(second.mappings.map(row => row.id), bulkIds.slice(1));
+  assert.deepEqual(first.mappings, []);
+  assert.deepEqual(second.mappings.map(row => row.id), bulkIds);
+  for (const entries of [['src/shared.js=OR-88'], [...bulk, 'src/shared.js=OR-88']]) {
+    assert.throws(() => mappedScopes(entries), /src\/shared\.js=OR-88/);
+  }
   assert.throws(() => mappedScopes([...bulk, 'src/orders.js=IN-01', 'src/absent.js=OR-20']), /src\/orders\.js=IN-01/);
+});
+
+test('feedback planning shares historical scenario sections and keeps distinct Git path spellings', t => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-feedback-baseline-'));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  initModuleRepo(repo);
+  const dir = path.join(repo, '.bdd', 'modules', 'orders');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'MODULE.md'), '---\nprefix: OR\npaths:\n  - src/**\n---\n');
+  const original = Buffer.from('@OR-99 @#1 @API\nScenario: shared baseline\n');
+  const names = ['a.feature', 'b.feature'];
+  for (const name of names) fs.writeFileSync(path.join(dir, name), original);
+  execFileSync('git', ['-C', repo, 'add', '.']);
+  execFileSync('git', ['-C', repo, '-c', 'commit.gpgsign=false', 'commit', '-qm', 'identical baseline content']);
+  for (const [i, name] of names.entries()) fs.writeFileSync(path.join(dir, name), '@OR-0' + (i + 1) + ' @#1 @API\nScenario: revised\n');
+  const decode = TextDecoder.prototype.decode;
+  let baselines = 0;
+  t.mock.method(TextDecoder.prototype, 'decode', function(bytes, ...args) {
+    if (Buffer.isBuffer(bytes) && bytes.equals(original)) baselines++;
+    return decode.call(this, bytes, ...args);
+  });
+  const options = { repo, base: 'HEAD', issue: '1', 'review-reason': 'updated handlers', 'static-passed': true, 'impact-complete': true };
+  assert.deepEqual(buildQualityPlan(options).selected.flatMap(f => f.scenarios.flatMap(row => row.ids)), ['OR-01', 'OR-02']);
+  assert.equal(baselines, 1);
+  fs.mkdirSync(path.join(repo, 'src'));
+  fs.writeFileSync(path.join(repo, 'src', 'index.js'), 'nested');
+  const literal = 'src\\index.js';
+  if (process.platform !== 'win32') fs.writeFileSync(path.join(repo, literal), 'literal');
+  const expected = process.platform === 'win32' ? 'src/index.js' : literal;
+  const batch = buildQualityPlan({ ...options, 'batch-path': [literal], 'impact-scenario': [literal + '=OR-01'] });
+  assert.deepEqual(batch.paths, [expected]);
+  assert.deepEqual(batch.batchMappings, [{ path: expected, id: 'OR-01' }]);
+  // A deleted POSIX path can still occur in a historical comparison on Windows.
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+  const blob = git('rev-parse', 'HEAD:.bdd/modules/orders/a.feature');
+  const treeBytes = Buffer.concat([Buffer.from('100644 ' + literal + '\0'), Buffer.from(blob, 'hex')]);
+  const tree = execFileSync('git', ['-C', repo, 'hash-object', '-w', '-t', 'tree', '--stdin'], { input: treeBytes, encoding: 'utf8' }).trim();
+  const base = git('commit-tree', tree, '-m', 'historical literal filename');
+  const historical = buildQualityPlan({ ...options, base, 'batch-path': [literal], 'impact-scenario': [literal + '=OR-01'] });
+  assert.deepEqual(historical.paths, [literal]);
+  assert.deepEqual(historical.batchMappings, [{ path: literal, id: 'OR-01' }]);
 });
 
 test('ESM lint reports manifest, orphan, prefix and scenario tag errors', t => {

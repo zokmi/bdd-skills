@@ -257,27 +257,29 @@ export function qualityPlan(args) {
 function* impactRows(features) {
   for (const feature of features) {
     yield* feature.scenarios;
-    if (feature.unindexedScenarios) yield* feature.unindexedScenarios;
+    for (const row of feature.unindexedScenarios ?? []) if (!row.unattached) yield row;
   }
 }
 
 // Git reports repo-relative paths with forward slashes. Deduplicate equivalent mappings
 // before deciding which modules and scenario rows to examine.
-function mappingPath(file) {
+function mappingPath(file, changed) {
+  // On POSIX a backslash may be part of the actual Git filename.
+  if (file.includes('\\') && changed?.has(file)) return file;
   return file.replaceAll('\\', '/').replace(/(^|\/)(?:\.\/)+/g, '$1');
 }
 
-function impactEntries(entries) {
+function impactEntries(entries, changed) {
   return new Set(entries?.map(entry => {
     const separator = entry.lastIndexOf('=');
-    return separator < 0 ? entry : mappingPath(entry.slice(0, separator)) + entry.slice(separator);
+    return separator < 0 ? entry : mappingPath(entry.slice(0, separator), changed) + entry.slice(separator);
   }));
 }
 
 function mappingOwner(scopes, entries) {
   // Small requests can stop at the first matching scenario without building an index.
   if (entries.size < 16) return (file, id) => scopes.find(s => s.files.includes(file) &&
-    s.features.some(f => f.scenarios.some(row => row.ids.includes(id)) || f.unindexedScenarios?.some(row => row.ids.includes(id))));
+    s.features.some(f => f.scenarios.some(row => row.ids.includes(id)) || f.unindexedScenarios?.some(row => !row.unattached && row.ids.includes(id))));
 
   const byPath = new Map();
   const requestedIds = new Set();
@@ -331,8 +333,11 @@ function scenarioImpact(entries, affectedModules, index, paths) {
     mappings.sort((a, b) => a.path.localeCompare(b.path) || a.id.localeCompare(b.id));
     const mappedPaths = new Set(mappings.map(row => row.path));
     const unmappedPaths = files.filter(file => !mappedPaths.has(file));
-    const changedFeatures = features.map(f => f.feature).filter(file => changed.has(file));
-    const incompleteFeatures = features.filter(f => f.requiresFullFeature).map(f => f.feature);
+    const changedFeatures = [], incompleteFeatures = [];
+    for (const feature of features) {
+      if (changed.has(feature.feature)) changedFeatures.push(feature.feature);
+      if (feature.requiresFullFeature) incompleteFeatures.push(feature.feature);
+    }
     let reason = '所有受影響來源已有情境映射，保留映射情境、@core、@P0 與本單情境';
     let selection = 'mapped';
     if (unmappedPaths.length || changedFeatures.length || incompleteFeatures.length) {
@@ -415,7 +420,7 @@ function scenarioSections(text, feature) {
   return { header, sections };
 }
 
-function changedScenarioIds(feature, originalBytes, currentBytes) {
+function changedScenarioIds(feature, originalBytes, currentBytes, baselineSections) {
   if (!originalBytes) return { ids: feature.scenarios.flatMap(s => s.ids), needsMapping: Boolean(feature.requiresFullFeature) };
   // A mode-only change keeps the Feature bytes. Preserve conservative mapping
   // for ambiguous headings or shared declarations without parsing both versions.
@@ -426,8 +431,13 @@ function changedScenarioIds(feature, originalBytes, currentBytes) {
     return { ids: [], needsMapping: feature.requiresFullFeature === true ||
       (hasSharedDeclaration(text) && !scenarioSections(text, feature)) };
   }
-  const previousText = featureText(originalBytes, feature.feature);
-  const before = scenarioSections(previousText, parseFeature(previousText, feature.feature));
+  // The Git reader shares one Buffer for identical baseline blobs in a batch.
+  let before = baselineSections.get(originalBytes);
+  if (before === undefined) {
+    const previousText = featureText(originalBytes, feature.feature);
+    before = scenarioSections(previousText, parseFeature(previousText, feature.feature));
+    baselineSections.set(originalBytes, before);
+  }
   if (!before) return { ids: [], needsMapping: true };
   const after = scenarioSections(currentBytes.toString('utf8'), feature);
   if (!after) return { ids: [], needsMapping: true };
@@ -462,7 +472,7 @@ function feedbackPlan(repo, opts, candidates, result, currentSources, { includeS
   const mappings = [];
   const features = new Map();
   const scenarioById = new Map();
-  const entries = impactEntries(opts['impact-scenario']);
+  const entries = impactEntries(opts['impact-scenario'], changed);
   const requestedIds = new Set([...entries].map(entry => entry.slice(entry.lastIndexOf('=') + 1)));
   for (const mod of candidates) {
     for (const f of mod.features()) {
@@ -503,13 +513,16 @@ function feedbackPlan(repo, opts, candidates, result, currentSources, { includeS
     const regular = new Set(['100644', '100755']);
     const oldFiles = changedFeatures.filter(file => regular.has(modes[file]) && comparable.has(file));
     const oldBlobs = readGitBlobs(repo, oldFiles.map(file => ({ oid: blobs[file], size: sizes[file] })), { shareDuplicateBytes: true });
+    const baselineSections = new WeakMap();
     for (const file of changedFeatures) {
+      const current = currentSources.get(file);
+      currentSources.delete(file);
       if (modes[file] && (!regular.has(modes[file]) || features.get(file).feature.requiresFullFeature)) {
         requiredMappings.add(file);
         continue;
       }
       const originalBytes = blobs[file] ? oldBlobs.next().value.bytes : null;
-      const delta = changedScenarioIds(features.get(file).feature, originalBytes, currentSources.get(file));
+      const delta = changedScenarioIds(features.get(file).feature, originalBytes, current, baselineSections);
       for (const id of delta.ids) selectedIds.add(id);
       if (delta.needsMapping) requiredMappings.add(file);
     }
@@ -562,7 +575,8 @@ function selectPlan(v, { repo, head, pinnedBase, issueScope, risk, staticPassed,
   const allPaths = snapshot?.paths ?? (issueScope === 'batch' ? batchChangedPaths(repo, base, head, revision) : changedPaths(repo, base, head));
   let batchPaths;
   if (v['batch-path']) {
-    const requested = new Set(v['batch-path'].map(mappingPath));
+    const exact = v['batch-path'].some(file => file.includes('\\')) ? new Set(allPaths) : undefined;
+    const requested = new Set(v['batch-path'].map(file => mappingPath(file, exact)));
     batchPaths = allPaths.filter(p => requested.has(p));
     if (!batchPaths.length || batchPaths.length !== requested.size) {
       const matched = new Set(batchPaths);
