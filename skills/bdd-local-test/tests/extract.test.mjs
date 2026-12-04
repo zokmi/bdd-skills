@@ -685,6 +685,37 @@ test('preparing a missing shared payload probes only its first missing destinati
   for (const name of names) assert.equal(result.hashes[path.join(folder, name)], hash);
 });
 
+test('many aliases reuse one verified staged read and keep independent contents', async t => {
+  const opts = fixture(t);
+  const payload = Buffer.alloc(2 * 1024 * 1024, 19);
+  const aliases = Object.fromEntries(Array.from({ length: 12 }, (_, i) => ['nested/copy-' + i, 'source']));
+  const header = Buffer.from(JSON.stringify({ topic: 'topic', aliases }));
+  await writeZip(opts.archive, [{ name: 'topic/source', data: payload }, { name: 'topic/bdd-manifest.json', data: header }]);
+  const open = t.mock.method(fs, 'openSync');
+  const result = await expandArchive(opts);
+  assert.equal(open.mock.calls.filter(({arguments: [file]}) => typeof file === 'string' &&
+    path.basename(path.dirname(file)).startsWith('.bdd-extract-') && path.basename(file) === '0').length, 1);
+  const digest = createHash('sha256').update(payload).digest('hex').toUpperCase();
+  for (const name of Object.keys(aliases)) {
+    const file = path.join(result.folder, name);
+    assert.equal(result.hashes[file], digest);
+    assert.deepEqual(fs.readFileSync(file), payload);
+  }
+  fs.writeFileSync(path.join(result.folder, 'source'), 'edited');
+  assert.deepEqual(fs.readFileSync(path.join(result.folder, 'nested/copy-0')), payload);
+});
+
+test('identical zero-byte destinations need no content stream during restore', async t => {
+  const opts = fixture(t);
+  await writeZip(opts.archive, [{ name: 'empty', data: Buffer.alloc(0) }]);
+  fs.mkdirSync(opts.to);
+  const file = path.join(opts.to, 'empty');
+  fs.writeFileSync(file, '');
+  const reads = t.mock.method(fs, 'createReadStream');
+  assert.equal((await expandArchive(opts)).skippedIdentical, 1);
+  assert.equal(reads.mock.calls.filter(({ arguments: [name] }) => name === file).length, 0);
+});
+
 test('rejects unsafe legacy evidence names before publishing earlier files', async t => {
   const opts = fixture(t);
   await writeZip(opts.archive, [{ name: 'valid.png', data }, { name: 'nested/file.png:alternate', data }]);

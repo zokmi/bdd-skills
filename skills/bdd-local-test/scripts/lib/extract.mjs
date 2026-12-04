@@ -122,10 +122,11 @@ export async function planArchiveInventory(entries, destination, {
       if (manifest[field] != null && !isObject(manifest[field])) throw new Error('封存 manifest 的 ' + field + ' 無效');
     }
     const folderPrefix = folder + path.sep;
+    const aliasPath = siblingPaths(folder);
     let previousSource, previousOriginal;
     for (const name of Object.keys(manifest.aliases ?? {})) {
       const source = manifest.aliases[name];
-      const file = zipPath(folder, name);
+      const file = aliasPath(name.replaceAll('\\', '/'));
       const key = pathKey(file);
       let original = source === previousSource ? previousOriginal : undefined;
       if (!original) {
@@ -206,13 +207,17 @@ export async function stageEntry(entry, file, stagedFiles, mtime) {
     await fs.promises.writeFile(file, bytes, { flag: 'wx' });
     return hashBytes(bytes);
   }
+  return writeStaged(entry, file, stagedFiles, mtime, bytes);
+}
+
+async function writeStaged(entry, file, stagedFiles, mtime, bytes, verifiedHash) {
   const handle = await fs.promises.open(file, 'wx');
   let openedInput = false;
   try {
     let hash;
     if (bytes) {
       await fs.promises.writeFile(handle, bytes);
-      hash = hashBytes(bytes);
+      hash = verifiedHash ?? hashBytes(bytes);
     } else {
       const digest = createHash('sha256');
       const hashAndForward = new Transform({
@@ -250,7 +255,8 @@ export async function stageEntry(entry, file, stagedFiles, mtime) {
 
 async function identicalExisting(item, stat = inspect(item.file, false)) {
   if (!stat) return null;
-  if (stat.size === item.size && await hashStream(fs.createReadStream(item.file, sequentialReadOptions(stat.size))) === item.hash) return stat;
+  if (stat.size === item.size && (item.size === 0 ||
+      await hashStream(fs.createReadStream(item.file, sequentialReadOptions(stat.size))) === item.hash)) return stat;
   throw new Error('目的地已有同名但內容不同的檔案，不覆蓋：' + item.file);
 }
 
@@ -367,6 +373,12 @@ export async function expandArchive({
         throw error;
       }
     }
+    let cachedSource, cachedBytes;
+    async function readAliasBytes(entry, expectedHash) {
+      const bytes = await boundedBytes(entry, '解壓暫存檔大小已變動：' + entry.name);
+      if (hashBytes(bytes) !== expectedHash) throw new Error('還原後內容不符：' + entry.name);
+      return bytes;
+    }
     async function prepareMissing(item, privateSource) {
       if (item.staged) return;
       item.staged = stagedPath();
@@ -374,7 +386,17 @@ export async function expandArchive({
       const entry = privateSource
         ? { name: item.file, size: item.size, open: () => openStagedSource(privateSource, item.size) }
         : (item.original ?? item).entry;
-      const hash = await stageEntry(entry, item.staged, stagedFiles, item.mtime);
+      let hash;
+      if (privateSource && item.size <= 4 * 1024 * 1024) {
+        // Only the most recent source stays cached. Concurrent aliases share its verified bytes.
+        if (privateSource !== cachedSource) {
+          cachedSource = privateSource;
+          cachedBytes = readAliasBytes(entry, item.hash);
+        }
+        hash = await writeStaged(entry, item.staged, stagedFiles, item.mtime, await cachedBytes, item.hash);
+      } else {
+        hash = await stageEntry(entry, item.staged, stagedFiles, item.mtime);
+      }
       if (item.hash !== undefined && hash !== item.hash) throw new Error('還原後內容不符：' + item.file);
       item.hash = hash;
     }
@@ -395,17 +417,18 @@ export async function expandArchive({
       batch.length = 0;
       for (const result of results) if (result.status === 'rejected') throw result.reason;
     }
+    let preparingAliases = false;
     for (const item of files.values()) {
-      if (item.original) {
-        // Physical entries precede aliases in the inventory.
+      if (item.original && !preparingAliases) {
+        // Finish every physical entry before aliases start reading their sources.
         if (batch.length) await drain();
-        await prepare(item);
-      } else {
-        batch.push(item);
-        if (batch.length === 4) await drain();
+        preparingAliases = true;
       }
+      batch.push(item);
+      if (batch.length === 4) await drain();
     }
     if (batch.length) await drain();
+    cachedBytes = undefined;
     if (!destinationExists) {
       // The destination was absent at preflight. Check for competing files in one
       // synchronous pass before publishing anything; only hash names that now exist.
