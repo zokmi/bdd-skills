@@ -336,8 +336,12 @@ test('login uses mapped explicit/env inputs, stores only in temp, and API never 
     response.emit('data', Buffer.from(JSON.stringify(result)));
     response.emit('end');
   });
+  const previousPassword = process.env[env];
   process.env[env] = 'fixture-placeholder';
-  t.after(() => { delete process.env[env]; });
+  t.after(() => {
+    if (previousPassword === undefined) delete process.env[env];
+    else process.env[env] = previousPassword;
+  });
   const dir = temp(t);
   const api = createApi({
     ip: '127.0.0.2', tokenDir: dir, ports: { test: { port: 8080, protocol: 'http' } },

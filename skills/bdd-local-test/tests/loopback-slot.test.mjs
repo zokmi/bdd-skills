@@ -16,14 +16,18 @@ import { worktreeFixture } from './worktree-fixture.mjs';
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
 const run = promisify(execFile);
 
-function fixture(t) {
+function fixture(t, { gitCheckout = true } = {}) {
   const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-slot-migration-')));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const registry = path.join(tmp, 'registry');
   const repo = path.join(tmp, 'repo');
   const git = (...args) => execFileSync('git', args, { cwd: tmp, encoding: 'utf8' }).trim();
-  fs.mkdirSync(repo);
-  copyEmptyGitDir(repo);
+  if (gitCheckout) {
+    fs.mkdirSync(repo);
+    copyEmptyGitDir(repo);
+  } else {
+    fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+  }
   const env = { ...process.env, BDD_LOOPBACK_REGISTRY_DIR: registry };
   const allocate = async (...args) => {
     const { stdout } = await run(process.execPath, [cli, 'loopback-slot', ...args], { cwd: repo, env });
@@ -56,7 +60,7 @@ test('ordinary checkout keeps default localhost and port validation happens befo
 });
 
 test('a writer that lost its native lock cannot publish a stale reservation', { skip: process.platform !== 'win32' }, async t => {
-  const { repo, registry } = fixture(t);
+  const { repo, registry } = fixture(t, { gitCheckout: false });
   const gitDir = path.join(repo, '.git');
   const ledger = path.join(registry, 'reservations.json');
   const marker = path.join(gitDir, 'bdd-loopback-slot');

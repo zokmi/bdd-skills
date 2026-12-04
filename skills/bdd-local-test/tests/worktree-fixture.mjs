@@ -15,7 +15,8 @@ export function worktreeFixture({ defaultRegistry = false } = {}) {
   else env.BDD_LOOPBACK_REGISTRY_DIR = path.join(root, 'registry');
 
   function git(...args) {
-    return execFileSync('git', args, { cwd: root, windowsHide: true, encoding: 'utf8' }).trim();
+    return execFileSync('git', ['-c', 'core.hooksPath=' + path.join(root, 'empty-hooks'), ...args],
+      { cwd: root, windowsHide: true, encoding: 'utf8' }).trim();
   }
   function init(name) {
     const repo = path.join(root, name);

@@ -35,7 +35,8 @@ test('release checks verify the installed names and the commit behind the actual
   const check = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL('tools/check-release.mjs', root)), ...args],
     { cwd: repo, encoding: 'utf8', windowsHide: true });
   const git = (...args) => execFileSync('git', ['-C', repo, '-c', 'user.name=BDD', '-c', 'user.email=bdd@example.invalid',
-    '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...args], { windowsHide: true });
+    '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', '-c', 'core.hooksPath=' + path.join(repo, '.git', 'hooks'),
+    ...args], { windowsHide: true });
   copyEmptyGitDir(repo);
   git('commit', '--allow-empty', '-qm', 'first');
   git('update-ref', 'refs/remotes/origin/main', 'HEAD');
@@ -283,7 +284,7 @@ test('gitignore reports tracked output and rolls back a conflicting nested rule'
   assert.equal(run()[0], 2);
   assert.equal(fs.existsSync(path.join(repo, '.gitignore')), false);
   fs.writeFileSync(path.join(repo, '.gitignore'), '# preserved\n');
-  assert.equal(run()[0], 2);
+  assert.throws(() => ensureGitignore(repo, false), /Conflicting nested ignore rules; automatic changes rolled back/);
   assert.equal(fs.readFileSync(path.join(repo, '.gitignore'), 'utf8'), '# preserved\n');
   fs.unlinkSync(path.join(repo, '.bdd/modules/.gitignore'));
   const [status, result] = run();
