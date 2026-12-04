@@ -12,7 +12,7 @@
 | 隔離工作區，全輪純 API | 依[隔離服務與 slot](worktree-loopback.md#服務與-slot)一次取得原埠對應。核對服務版本、真實身分與資料範圍。 |
 | 隔離工作區，有 UI 操作或前置 | 以[本輪 CLI 準備回執](worktree-playwright.md#準備-playwright-cli-設定)取得 IP 與所有服務有效埠，各組共用該對應。UI 組以自己的具名 session [通過探測](playwright-session.md#啟動專用-cli-工作階段)後再導覽。 |
 
-worktree 自動隔離，多專案主 checkout 加 `--isolate`。從包含本輪異動的工作區建置，依有效埠啟動服務及設定 API／proxy／SSR。
+worktree 自動隔離，多專案主 checkout 加 `--isolate`。多組需要瀏覽器時[批次準備工作區](worktree-playwright.md#批次準備多個工作區)。從包含本輪異動的工作區建置，依有效埠啟動服務及設定 API／proxy／SSR。
 
 ## 交付就緒資訊
 

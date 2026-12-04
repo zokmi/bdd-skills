@@ -26,29 +26,27 @@ const outputDir = path.resolve(values['output-dir']);
 fs.mkdirSync(outputDir, { recursive: true });
 const fixture = worktreeFixture({ defaultRegistry: values['use-default-registry'] });
 try {
-  const services = [];
+  const jobs = [];
   for (const main of fixture.initProjects(['project-a', 'project-b'])) {
     const name = path.basename(main);
-    const checkouts = ['main', 'one', 'two'].map(suffix => {
+    for (const suffix of ['main', 'one', 'two']) {
       const id = name + '-' + suffix;
       const checkout = suffix === 'main' ? main : fixture.worktree(main, id);
-      return { id, checkout };
-    });
-    // Drain all three preparations before cleaning the fixture if one fails.
-    const results = await Promise.allSettled(checkouts.map(async ({ id, checkout }) => {
-      const prepared = await fixture.bdd(checkout, 'prepare-worktree-cli', '--ports', String(uiPort), '--ports',
-        String(apiPort), '--keep-original-ports', '--output-dir', path.join(outputDir, id),
-        ...cli, ...(checkout === main ? ['--isolate'] : []));
-      const config = JSON.parse(fs.readFileSync(prepared.configPath, 'utf8'));
-      config.browser.launchOptions.executablePath = chrome;
-      fs.writeFileSync(prepared.configPath, JSON.stringify(config, null, 2));
-      return { id, ip: prepared.preflight.ip, isolationId: prepared.isolationId, prepared };
-    }));
-    for (const result of results) {
-      if (result.status === 'rejected') throw result.reason;
-      services.push(result.value);
+      jobs.push({ id, cwd: checkout, args: ['--ports', String(uiPort), '--ports', String(apiPort),
+        '--keep-original-ports', '--output-dir', path.join(outputDir, id), ...cli, ...(checkout === main ? ['--isolate'] : [])] });
     }
   }
+  const batch = path.join(fixture.root, 'prepare-sessions.json');
+  fs.writeFileSync(batch, JSON.stringify(jobs.map(({ cwd, args }) => ({ cwd, args }))));
+  const { completed } = await fixture.bdd(fixture.root, 'prepare-worktree-cli', '--batch', batch);
+  assert.equal(completed.length, jobs.length);
+  const services = completed.map((prepared, i) => {
+    assert.equal(fs.realpathSync.native(prepared.preflight.root), fs.realpathSync.native(jobs[i].cwd));
+    const config = JSON.parse(fs.readFileSync(prepared.configPath, 'utf8'));
+    config.browser.launchOptions.executablePath = chrome;
+    fs.writeFileSync(prepared.configPath, JSON.stringify(config, null, 2));
+    return { id: jobs[i].id, ip: prepared.preflight.ip, isolationId: prepared.isolationId, prepared };
+  });
   assert.equal(new Set(services.map(s => s.ip)).size, 6);
   const manifest = path.join(outputDir, 'manifest.json');
   fs.writeFileSync(manifest, JSON.stringify({ services, outputDir, uiPort, apiPort }, null, 2));
