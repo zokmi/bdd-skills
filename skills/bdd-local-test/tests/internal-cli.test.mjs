@@ -53,6 +53,11 @@ test('release checks verify the installed names and the commit behind the actual
   fs.writeFileSync(clientFile, JSON.stringify({ ...JSON.parse(original), name: 'different' }));
   assert.match(check().stderr, /name and version must match/);
   fs.writeFileSync(clientFile, original);
+  const codexFile = path.join(repo, '.codex-plugin/plugin.json');
+  const codex = fs.readFileSync(codexFile);
+  fs.writeFileSync(codexFile, JSON.stringify({ ...JSON.parse(codex), version: version + '-stale' }));
+  assert.match(check().stderr, /\.codex-plugin\/plugin\.json name and version must match/);
+  fs.writeFileSync(codexFile, codex);
   fs.writeFileSync(path.join(repo, '.agents/plugins/marketplace.json'), '{"plugins":[]}');
   assert.match(check().stderr, /must list/);
 });
@@ -359,6 +364,7 @@ test('gitignore batches quoted failure details without changing Git display text
 test('gitignore apply stops at the first mismatch and verifies every path after writing', t => {
   const { repo } = fixture(t);
   const files = Array.from({ length: 8300 }, (_, i) => '.bdd/run/' + i + '.txt');
+  const remaining = new Set(files);
   const queries = [0, 0];
   const original = childProcess.spawnSync;
   const spy = t.mock.method(childProcess, 'spawnSync', (command, args, options) => {
@@ -366,13 +372,18 @@ test('gitignore apply stops at the first mismatch and verifies every path after 
       const tag = args.includes('-t') ? '? ' : '';
       return { status: 0, stdout: files.map(file => tag + file + '\0').join('') };
     }
-    if (args.includes('check-ignore')) queries[Number(fs.existsSync(path.join(repo, '.gitignore')))]++;
+    if (args.includes('check-ignore')) {
+      const applied = fs.existsSync(path.join(repo, '.gitignore'));
+      queries[Number(applied)]++;
+      if (applied) for (const file of options.input.split('\0')) remaining.delete(file);
+    }
     return original(command, args, options);
   });
   syncBuiltinESMExports();
   try {
     assert.equal(ensureGitignore(repo, false).updated, true);
     assert.deepEqual(queries, [1, 3]);
+    assert.equal(remaining.size, 0, 'every indexed path must be rechecked after applying rules');
   } finally {
     spy.mock.restore();
     syncBuiltinESMExports();

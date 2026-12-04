@@ -28,7 +28,10 @@ function temp(t) {
 test('installed kit runs from a standalone scripts directory', async t => {
   const root = temp(t);
   const installed = path.join(root, 'skill #1', 'scripts');
-  fs.cpSync(scripts, installed, { recursive: true });
+  fs.cpSync(scripts, installed, {
+    recursive: true,
+    filter: source => !['node_modules', '__pycache__'].includes(path.basename(source)),
+  });
   fs.mkdirSync(path.join(root, '.bdd'));
   fs.writeFileSync(path.join(root, '.bdd', 'config.json'), '{"kit":{"database":{"enabled":false}}}');
 
@@ -323,11 +326,13 @@ test('evidence filenames reject Windows devices and trailing dots before writing
 test('login uses mapped explicit/env inputs, stores only in temp, and API never follows redirects', async (t) => {
   const env = 'BDD_FIXTURE_PASSWORD';
   const beforeTls = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+  let loginBytes;
   const transport = mockHttp(t, (url, options, body, response) => {
     let result;
     if (url.pathname === '/login') {
+      loginBytes = Buffer.byteLength(body);
       const input = JSON.parse(body);
-      result = { session: { value: input.account === 'sample' && input.pass === 'fixture-placeholder' ? 'opaque' : null } };
+      result = { session: { value: input.account === '測試帳號' && input.pass === 'fixture-placeholder' ? 'opaque' : null } };
     } else {
       response.statusCode = 302;
       response.headers = { location: 'http://example.invalid/' };
@@ -351,7 +356,9 @@ test('login uses mapped explicit/env inputs, stores only in temp, and API never 
       env: { password: env }, tokenPath: ['session', 'value'],
     } },
   });
-  assert.deepEqual(await api.login('reader', 'primary', { name: 'sample' }), { status: 200, ok: true });
+  assert.deepEqual(await api.login('reader', 'primary', { name: '測試帳號' }), { status: 200, ok: true });
+  const loginHeaders = transport.mock.calls[0].arguments[1].headers;
+  assert.equal(loginHeaders['Content-Length'], loginBytes);
   assert.equal(api.token('reader'), 'opaque');
   const result = await api.call('reader', 'GET', 'test:/redirect', undefined, { authorization: 'override' });
   assert.equal(result.status, 302);
@@ -495,7 +502,7 @@ test('only the HTTPS transport receives the private certificate exception', asyn
 test('DB shares one pool in a scope, waits for pending queries, and reconnects after failure', async t => {
   const root = temp(t);
   fs.writeFileSync(path.join(root, 'settings.json'), JSON.stringify({
-    ConnectionStrings: { DefaultConnection: 'Server=fixture;Database=fixture;UID=fixture' },
+    ConnectionStrings: { DefaultConnection: 'Server=fixture-host;Database=fixture-db;UID=fixture' },
   }));
   const driver = path.join(root, 'node_modules', 'mssql');
   fs.mkdirSync(driver, { recursive: true });
@@ -505,6 +512,7 @@ test('DB shares one pool in a scope, waits for pending queries, and reconnects a
     export const state = { events: [], offline: false };
     const { events } = state;
     export class ConnectionPool {
+      constructor(config) { state.config = config; }
       async connect() { events.push('connect'); if (state.offline) throw Error('offline'); }
       async close() { events.push('close'); if (state.closeError) throw Error('close failed'); }
       request() {
@@ -523,6 +531,8 @@ test('DB shares one pool in a scope, waits for pending queries, and reconnects a
     scoped = session;
     return Promise.all([session.query('SELECT @id', { id: 7 }), session.run('SELECT 2')]);
   }), [['SELECT @id'], [['SELECT 2'], []]]);
+  assert.equal(sql.config.server, 'fixture-host');
+  assert.equal(sql.config.database, 'fixture-db');
   assert.deepEqual(sql.events.splice(0), ['connect', ['id', 7], 'SELECT @id', 'close']);
   await assert.rejects(scoped.query('SELECT 3'), /session is closed/);
   await assert.rejects(db.withSession(session => {
