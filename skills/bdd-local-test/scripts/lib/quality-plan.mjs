@@ -8,7 +8,7 @@ import { readGitBlobs } from './git-blobs.mjs';
 import { groupUnmatched } from './group-unmatched.mjs';
 import { changedPaths, commit, hasCollationTies, repoRoot, worktreePaths } from './git-changes.mjs';
 import { lint } from './module-lint.mjs';
-import { moduleIndex, findImpact, findUnmatched, featureText, parseFeature, reviewableScenarios, hasMatchingScenarioTags, scenarioIds } from './module-index.mjs';
+import { moduleIndex, findImpact, findUnmatched, featureText, parseFeature, reviewableScenarios, hasMatchingScenarioTags, scenarioIds, sourcePath } from './module-index.mjs';
 import { git, probeCheckoutMetadata, treeEntriesAt } from './verification-git.mjs';
 import { previousWorktreeChanges } from './worktree-snapshot.mjs';
 import { preflightNewOutput, resolveNewOutput, writeNewFile } from './write-new-file.mjs';
@@ -263,16 +263,10 @@ function* impactRows(features) {
 
 // Git reports repo-relative paths with forward slashes. Deduplicate equivalent mappings
 // before deciding which modules and scenario rows to examine.
-function mappingPath(file, changed) {
-  // On POSIX a backslash may be part of the actual Git filename.
-  if (file.includes('\\') && changed?.has(file)) return file;
-  return file.replaceAll('\\', '/').replace(/(^|\/)(?:\.\/)+/g, '$1');
-}
-
 function impactEntries(entries, changed) {
   return new Set(entries?.map(entry => {
     const separator = entry.lastIndexOf('=');
-    return separator < 0 ? entry : mappingPath(entry.slice(0, separator), changed) + entry.slice(separator);
+    return separator < 0 ? entry : sourcePath(entry.slice(0, separator), changed) + entry.slice(separator);
   }));
 }
 
@@ -316,7 +310,8 @@ function scenarioImpact(entries, affectedModules, index, paths) {
     const features = byName.get(name).features();
     return { module: name, files, features, mappings: [] };
   });
-  const unique = impactEntries(entries);
+  const changed = new Set(paths);
+  const unique = impactEntries(entries, changed);
   const ownerOf = mappingOwner(scopes, unique);
   for (const entry of unique) {
     const separator = entry.lastIndexOf('=');
@@ -328,7 +323,6 @@ function scenarioImpact(entries, affectedModules, index, paths) {
     }
     owner.mappings.push({ path: file, id });
   }
-  const changed = new Set(paths);
   return scopes.map(({ module, files, features, mappings }) => {
     mappings.sort((a, b) => a.path.localeCompare(b.path) || a.id.localeCompare(b.id));
     const mappedPaths = new Set(mappings.map(row => row.path));
@@ -576,7 +570,7 @@ function selectPlan(v, { repo, head, pinnedBase, issueScope, risk, staticPassed,
   let batchPaths;
   if (v['batch-path']) {
     const exact = v['batch-path'].some(file => file.includes('\\')) ? new Set(allPaths) : undefined;
-    const requested = new Set(v['batch-path'].map(file => mappingPath(file, exact)));
+    const requested = new Set(v['batch-path'].map(file => sourcePath(file, exact)));
     batchPaths = allPaths.filter(p => requested.has(p));
     if (!batchPaths.length || batchPaths.length !== requested.size) {
       const matched = new Set(batchPaths);
@@ -601,7 +595,8 @@ function selectPlan(v, { repo, head, pinnedBase, issueScope, risk, staticPassed,
   const feedback = batchOnly && !(fast && !problems.length && paths.length);
   const reviewMappings = !problems.length && issueScope !== 'batch' && v['impact-scenario']?.length;
   const coverageOnly = feedback || (!reviewMappings && (v.full || risk === 'HIGH' || problems.length || (fast && issueScope !== 'issue')));
-  const impact = coverageOnly ? { modules: [], unmatched: findUnmatched(index.modules, paths) } : findImpact(index.modules, paths, { brief: !reviewMappings });
+  const impact = coverageOnly ? { modules: [], unmatched: findUnmatched(index.modules, paths, { fromGit: true }) } :
+    findImpact(index.modules, paths, { brief: !reviewMappings, fromGit: true });
   const result = { head, base, ...(snapshot && { baseHead: snapshot.baseHead }), paths, risk: v['review-risk'] ?? risk, reviewReason: v['review-reason'],
     staticPassed, unmatched: impact.unmatched, lint: problems, ...(issueScope && { issue: v.issue, issueScope }),
     ...(batchPaths && { batchPaths, allChangedPaths: allPaths }), ...(checks && { engineeringChecks: checks }) };

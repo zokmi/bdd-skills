@@ -420,14 +420,21 @@ function impactMatcher(modules, fileCount, firstOnly = false) {
   };
 }
 
-function impactPaths(paths) {
+export function sourcePath(input, gitNames) {
+  // A backslash in a Git name is a filename character. Use Windows spelling only as a fallback for user input.
+  if (input.includes('\\') && gitNames?.has(input)) return input;
+  const file = input.includes('\\') ? input.replaceAll('\\', '/') : input;
+  return file.includes('./') ? file.replace(/(^|\/)(?:\.\/)+/g, '$1') : file;
+}
+
+function impactPaths(paths, gitPaths = []) {
+  const gitNames = gitPaths.length && paths.some(input => input.includes('\\')) ? new Set(gitPaths) : undefined;
   const files = new Set();
   for (const input of paths) {
-    let file = input.includes('\\') ? input.replaceAll('\\', '/') : input;
-    if (file.includes('./')) file = file.replace(/(^|\/)(?:\.\/)+/g, '$1');
-    if (file && !file.startsWith('.bdd/')) files.add(file);
+    files.add(sourcePath(input, gitNames));
   }
-  return [...files].sort(compare);
+  for (const file of gitPaths) files.add(file);
+  return [...files].filter(file => file && !file.startsWith('.bdd/')).sort(compare);
 }
 
 function matchImpact(modules, files, brief = false, countUnmatched = false) {
@@ -456,19 +463,19 @@ function matchImpact(modules, files, brief = false, countUnmatched = false) {
     ...(countUnmatched ? { unmatchedCount } : { unmatched }) };
 }
 
-function findImpact(modules, paths, { brief = false } = {}) {
-  return matchImpact(modules, impactPaths(paths), brief);
+function findImpact(modules, paths, { brief = false, fromGit = false } = {}) {
+  return matchImpact(modules, fromGit ? paths.filter(file => !file.startsWith('.bdd/')) : impactPaths(paths), brief);
 }
 
-export function findUnmatched(modules, paths) {
-  const files = impactPaths(paths);
+export function findUnmatched(modules, paths, { fromGit = false } = {}) {
+  const files = fromGit ? paths.filter(file => !file.startsWith('.bdd/')) : impactPaths(paths);
   if (!files.length) return [];
   const covered = impactMatcher(modules.filter(m => !m.error), files.length, true);
   return files.filter(file => !covered(file));
 }
 
-export function repositoryImpact(repo, paths, { brief = false, countUnmatched = false } = {}) {
-  const files = impactPaths(paths);
+export function repositoryImpact(repo, paths, { brief = false, countUnmatched = false, gitPaths = [] } = {}) {
+  const files = impactPaths(paths, gitPaths);
   const modules = files.length ? moduleIndex(repo, { pathsOnly: true }).modules : [];
   return matchImpact(modules, files, brief, countUnmatched);
 }

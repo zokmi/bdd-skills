@@ -91,8 +91,8 @@ export function modulesCommand(args) {
     if (m.error) throw new Error('模組的 MODULE.md 有錯誤：' + m.error);
     console.log(JSON.stringify({ module: m.name, prefix: m.prefix, next: nextId(m) }));
   } else {
-    const paths = (v.path || []).concat(v.base ? moduleChanges(repo, v.base, checkout?.head, checkout?.base) : []);
-    const { modules, ...details } = repositoryImpact(repo, paths, { brief: v.brief, countUnmatched: v['count-unmatched'] });
+    const gitPaths = v.base ? moduleChanges(repo, v.base, checkout?.head, checkout?.base) : [];
+    const { modules, ...details } = repositoryImpact(repo, v.path ?? [], { gitPaths, brief: v.brief, countUnmatched: v['count-unmatched'] });
     console.log(JSON.stringify({ repo, modules, ...(v['group-unmatched'] ? groupUnmatched(details.unmatched) : details) }));
   }
   return 0;

@@ -1351,6 +1351,77 @@ test('feedback planning shares historical scenario sections and keeps distinct G
   assert.deepEqual(historical.batchMappings, [{ path: literal, id: 'OR-01' }]);
 });
 
+test('non-batch selection and module queries preserve literal Git names alongside directory paths', async t => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-literal-impact-'));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  initModuleRepo(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+  const manifest = (name, prefix, glob) => {
+    const dir = path.join(repo, '.bdd', 'modules', name);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'MODULE.md'), '---\nprefix: ' + prefix + '\npaths:\n  - ' + glob + '\n---\n');
+    fs.writeFileSync(path.join(dir, 'read.feature'), ['01', '02'].map(id =>
+      '@' + prefix + '-' + id + ' @#1 @API\nScenario: ' + id + '\n').join(''));
+  };
+  const nested = 'src/a', literal = 'src\\a';
+  manifest('nested', 'NE', 'src/**');
+  manifest('flat', 'FL', 'src*');
+  git('add', '.');
+  git('commit', '-qm', 'module ownership');
+  const original = git('rev-parse', 'HEAD');
+  // An intervening commit lets Windows exercise the same deleted POSIX filename.
+  const blob = git('rev-parse', 'HEAD:.bdd/modules/flat/read.feature');
+  const treeList = execFileSync('git', ['-C', repo, 'ls-tree', '-z', 'HEAD']);
+  const tree = execFileSync('git', ['-C', repo, 'mktree', '-z'], {
+    input: Buffer.concat([treeList, Buffer.from('100644 blob ' + blob + '\t' + literal + '\0')]), encoding: 'utf8',
+  }).trim();
+  const base = git('commit-tree', tree, '-p', original, '-m', 'literal source');
+  const head = git('commit-tree', original + '^{tree}', '-p', base, '-m', 'removed literal source');
+  git('update-ref', 'HEAD', head);
+  fs.mkdirSync(path.join(repo, 'src'));
+  fs.writeFileSync(path.join(repo, nested), 'nested');
+  if (process.platform !== 'win32') fs.writeFileSync(path.join(repo, literal), 'literal');
+  const args = ['--repo', repo, '--base', base, '--review-risk', 'MEDIUM', '--static-passed',
+    '--impact-complete', '--review-reason', 'check distinct sources'];
+  const run = async (command, options) => {
+    const result = await invokeCli(t, [command, ...options]);
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const mappings = ['--impact-scenario', nested + '=NE-01', '--impact-scenario', literal + '=FL-01'];
+  const mapped = await run('quality-plan', [...args, ...mappings]);
+  assert.equal(mapped.level, 'TARGETED');
+  assert.deepEqual(new Set(mapped.paths), new Set([nested, literal]));
+  assert.deepEqual(mapped.scenarioImpact.map(m => [m.module, m.mappings, m.unmappedPaths]), [
+    ['flat', [{ path: literal, id: 'FL-01' }], []], ['nested', [{ path: nested, id: 'NE-01' }], []],
+  ]);
+  assert.deepEqual(mapped.selected.flatMap(f => f.scenarios.flatMap(row => row.ids)), ['FL-01', 'NE-01']);
+  const wrong = await invokeCli(t, ['quality-plan', ...args, '--impact-scenario', literal + '=NE-01']);
+  assert.notEqual(wrong.status, 0);
+  assert.ok(JSON.parse(wrong.stderr).error.includes(literal + '=NE-01'));
+  const moduleArgs = ['--repo', repo, '--base', base, '--path', literal, '--path', '.\\src\\a'];
+  assert.deepEqual((await run('modules', moduleArgs)).modules, [
+    { name: 'flat', files: [literal] }, { name: 'nested', files: [nested] },
+  ]);
+  assert.deepEqual((await run('modules', [...moduleArgs, '--brief'])).modules, [
+    { name: 'flat', fileCount: 1 }, { name: 'nested', fileCount: 1 },
+  ]);
+  manifest('flat', 'FL', 'other/**');
+  git('add', '.bdd');
+  git('commit', '-qm', 'remove flat ownership');
+  // Internal artifacts are filtered by the actual directory boundary.
+  const limited = { paths: ['src/**'], name: 'nested' };
+  for (const extras of [[], Array.from({ length: 256 }, (_, i) => ({ name: 'x' + i, paths: ['other/' + i + '/**'] }))]) {
+    const paths = [nested, literal, '.bdd/hidden', '.bdd\\visible'];
+    assert.deepEqual(findUnmatched([limited, ...extras], paths, { fromGit: true }), [literal, '.bdd\\visible']);
+  }
+  const full = await run('quality-plan', [...args, '--full']);
+  assert.ok(full.unmatched.includes(literal));
+  assert.ok(!full.unmatched.includes(nested));
+  const unowned = await run('modules', [...moduleArgs, '--brief', '--group-unmatched']);
+  assert.deepEqual(unowned.unmatchedGroups, [{ directory: '', files: [literal] }]);
+});
+
 test('ESM lint reports manifest, orphan, prefix and scenario tag errors', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-esm-lint-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
