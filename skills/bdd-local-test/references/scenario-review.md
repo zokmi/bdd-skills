@@ -24,7 +24,7 @@
 情境 <Feature 路徑、ID、MODULE.md 路徑>。清單 <REPORT.md 章節、選取範圍與略過理由>。
 ```
 
-提供原始材料路徑，讀不到才附原文，省略撰寫者結論。派工附[情境審核者指引](scenario-reviewer.md)路徑，併審再附合規 skill 與[合規清單](../../bdd-scenario-audit/references/reviewer.md)。
+提供原始材料路徑，讀不到才附原文，省略撰寫者結論。單做情境審核使用[情境審核者指引](scenario-reviewer.md)。併審時同份派工附[合規清單](../../bdd-scenario-audit/references/reviewer.md)與[合併回覆格式](../../bdd-scenario-audit/references/combined-output.md)；審核者對同一候選、需求及 Feature 只讀一組原件、執行一次 lint，分記情境與合規結論。
 
 ## 收到結果之後
 
