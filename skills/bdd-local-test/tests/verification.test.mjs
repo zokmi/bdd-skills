@@ -705,6 +705,53 @@ test('records scoped scenario IDs and tracks dirty, new and changed features fro
   run(2, '--record', '--base', base, '--changed-scenarios', module + '/missing.feature');
 });
 
+test('working Feature records stay inside their checkout and reject changes during reading', async t => {
+  const { repo, output, git } = fixture(t);
+  const verify = localVerification(t, repo, output);
+  const feature = path.join(repo, 'read.feature');
+  const source = '@OR-01\nScenario: original\n';
+  fs.writeFileSync(feature, source);
+  git('add', 'read.feature');
+  git('commit', '-qm', 'tested Feature');
+  const record = ['--record', '--base', 'HEAD', '--changed-scenarios'];
+  const trace = path.join(output, 'invalid-path-trace');
+  await assert.rejects(localVerification(t, repo, output, trace)(0, ...record, '../outside'), /repo 相對路徑/);
+  assert.equal(fs.existsSync(trace), false, 'invalid selections need no Git process');
+  const reference = fs.realpathSync.native(feature);
+  const open = fs.openSync, read = fs.readFileSync;
+  let featureFd, reads = 0, change = false;
+  t.mock.method(fs, 'openSync', function (file, flags, ...args) {
+    const fd = open.call(this, file, flags, ...args);
+    if (file === reference && typeof flags === 'number') featureFd = fd;
+    return fd;
+  });
+  t.mock.method(fs, 'readFileSync', function (file, ...args) {
+    const bytes = read.call(this, file, ...args);
+    if (file === featureFd && typeof file === 'number') {
+      reads++;
+      featureFd = undefined;
+      if (change) fs.appendFileSync(feature, 'Then changed during read\n');
+    }
+    return bytes;
+  });
+  const round = await verify(0, ...record, 'read.feature', '--regression-scenarios', '././read.feature::OR-01');
+  assert.deepEqual(round.scenarios.map(row => row.ids), [['OR-01'], ['OR-01']]);
+  assert.equal(reads, 1, 'equivalent path spellings share one content read');
+  const rounds = path.join(output, 'verification.json');
+  const saved = fs.readFileSync(rounds);
+  change = true;
+  await assert.rejects(verify(0, ...record, 'read.feature'), /讀取期間情境檔已變更/);
+  fs.writeFileSync(path.join(output, 'read.feature'), source);
+  fs.symlinkSync(output, path.join(repo, 'external'), process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(verify(0, ...record, 'external/read.feature'), /checkout 以外/);
+  assert.deepEqual(fs.readFileSync(rounds), saved, 'neither rejected observation can append a round');
+  const document = JSON.parse(saved);
+  document.rounds[0].repo.url = '.git';
+  fs.writeFileSync(rounds, JSON.stringify(document));
+  const rejected = await verify(1, '--check');
+  assert.ok(rejected.reasons.some(message => message.startsWith('repo 不同')));
+});
+
 test('historical record batches unique Feature blobs and preserves scenario roles and input order', t => {
   const { repo, output, git, base, args, run } = fixture(t);
   const dir = '.bdd/modules/sample';
