@@ -43,19 +43,22 @@ const invalid = [
   [{ kit: { database: { enabled: true } } }, '/kit/database'],
   [{ kit: { database: { enabled: true, connectionEnv: 'BAD-NAME' } } }, '/kit/database/connectionEnv'],
 ];
-for (const [config, pointer] of invalid) {
-  test('rejects invalid config ' + JSON.stringify(config), t => {
-    const root = fixture(t, config);
-    assert.throws(() => loadKitConfig(root), error => {
-      assert.match(error.message, /Invalid BDD config/);
-      assert.ok(error.message.includes(path.join(root, '.bdd/config.json')));
-      const issuePaths = error.message.split('\n').slice(1, -1).map(issue => issue.split(': ')[0]);
-      assert.ok(issuePaths.some(actual => actual === (pointer || '/') || (pointer && actual.startsWith(pointer + '/'))),
-        'Expected config error at ' + (pointer || '/') + ', received ' + issuePaths.join(', '));
-      return true;
+test('rejects invalid config', async t => {
+  const root = fixture(t);
+  for (const [config, pointer] of invalid) {
+    await t.test(JSON.stringify(config), () => {
+      writeConfig(root, config);
+      assert.throws(() => loadKitConfig(root), error => {
+        assert.match(error.message, /Invalid BDD config/);
+        assert.ok(error.message.includes(path.join(root, '.bdd/config.json')));
+        const issuePaths = error.message.split('\n').slice(1, -1).map(issue => issue.split(': ')[0]);
+        assert.ok(issuePaths.some(actual => actual === (pointer || '/') || (pointer && actual.startsWith(pointer + '/'))),
+          'Expected config error at ' + (pointer || '/') + ', received ' + issuePaths.join(', '));
+        return true;
+      });
     });
-  });
-}
+  }
+});
 
 test('invalid config stops CLI before emitting executable snippet and does not leak values', t => {
   const secret = 'fixture-secret-do-not-print';

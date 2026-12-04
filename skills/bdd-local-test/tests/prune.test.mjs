@@ -209,7 +209,7 @@ test('retains a tracked evidence file whose topic contains git pathspec characte
   const f = await fixture(t);
   await f.publish();
   execFileSync('git', ['-C', f.repo, '--literal-pathspecs', 'add', '--', path.relative(f.repo, path.join(f.evidence, 'a.txt'))]);
-  const item = (await f.command('--apply')).items[0];
+  const item = (await f.pruneInProcess('--apply')).items[0];
   assert.equal(item.action, 'keep');
   assert.match(item.reason, /git 追蹤/);
   assert.deepEqual(fs.readFileSync(path.join(f.evidence, 'a.txt')), payload);
@@ -221,7 +221,7 @@ test('only an active local archive can be explicitly trusted without upload veri
   const [created] = fs.readFileSync(f.index, 'utf8').split('\n');
   fs.writeFileSync(f.index, created + '\n');
   assert.equal((await f.pruneInProcess('--apply')).items[0].action, 'keep');
-  assert.equal((await f.command('--allow-local-only')).items[0].action, 'prune');
+  assert.equal((await f.pruneInProcess('--allow-local-only')).items[0].action, 'prune');
   fs.appendFileSync(f.index, JSON.stringify({ event: 'status', archive: f.zip, status: 'superseded' }) + '\n');
   assert.equal((await f.pruneInProcess('--allow-local-only', '--apply')).items[0].action, 'keep');
   assert.deepEqual(fs.readFileSync(path.join(f.evidence, 'a.txt')), payload);
@@ -627,7 +627,7 @@ test('an imported WebP needs a verified local conversion to cover its original i
   setIndex(created, status, recompressed);
   assert.equal((await f.pruneInProcess('--apply')).items[0].action, 'keep');
   setIndex(created, status, { ...recompressed, verifiedOriginalSha256: [sha(png)] });
-  assert.equal((await f.command('--apply')).items[0].action, 'pruned');
+  assert.equal((await f.pruneInProcess('--apply')).items[0].action, 'pruned');
   assert.deepEqual(fs.readdirSync(f.output), ['REPORT.md']);
 });
 
@@ -649,7 +649,7 @@ test('selecting a linked prune topic keeps its evidence outside the worktree', a
   fs.symlinkSync(detached, f.output, process.platform === 'win32' ? 'junction' : 'dir');
   const full = await f.pruneInProcess();
   assert.equal(full.items[0].action, 'keep');
-  assert.deepEqual((await f.command('--topic', topic, '--apply')).items, full.items);
+  assert.deepEqual((await f.pruneInProcess('--topic', topic, '--apply')).items, full.items);
   assert.deepEqual(fs.readFileSync(path.join(detached, 'evidence', 'a.txt')), payload);
 
   // Even when the real path compares equal, the directory entry still identifies a link.
