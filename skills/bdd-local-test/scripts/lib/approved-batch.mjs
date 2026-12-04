@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { validateEngineeringChecks } from './engineering-checks.mjs';
+import { parseContractJson } from './parallel-contracts.mjs';
 
 const commitId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const sha256 = /^[0-9a-f]{64}$/;
@@ -22,16 +23,15 @@ function readSelection(reference, runId) {
   if (createHash('sha256').update(bytes).digest('hex') !== reference.sha256) {
     throw new Error('Batch selection SHA-256 mismatch: ' + reference.path);
   }
-  const selection = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  const selection = parseContractJson(bytes, reference.path);
   if (selection?.issueScope !== 'batch' || selection.runId !== runId ||
       typeof selection.issue !== 'string' || !/^\d+$/.test(selection.issue)) {
     throw new Error('Expected a batch selection for this runId and issue: ' + reference.path);
   }
-  const engineering = selection.engineeringChecks === undefined ? [] : validateEngineeringChecks(selection.engineeringChecks, selection.paths);
   const clear = rows => rows === undefined || (Array.isArray(rows) && rows.length === 0);
   if (selection.bddStatus !== 'PENDING' || !['TARGETED', 'FULL'].includes(selection.level) || selection.staticPassed !== true ||
       !clear(selection.blockers) || !clear(selection.lint) ||
-      !Array.isArray(selection.selected) || !(selection.selected.length || engineering.length)) {
+      !Array.isArray(selection.selected) || (!selection.selected.length && selection.engineeringChecks === undefined)) {
     throw new Error('Batch selection is not ready for dispatch: ' + reference.path);
   }
   const { repo, base, head, revision } = selection;
@@ -40,17 +40,21 @@ function readSelection(reference, runId) {
       (revision.dirtySha256 !== null && (typeof revision.dirtySha256 !== 'string' || !sha256.test(revision.dirtySha256)))) {
     throw new Error('Invalid batch selection repo, base or candidate revision: ' + reference.path);
   }
+  const engineering = selection.engineeringChecks === undefined ? [] : validateEngineeringChecks(selection.engineeringChecks, selection.paths);
   return { repo, base, revision, issue: selection.issue, selected: selection.selected, engineering };
 }
 
 function compareSelected(selected, { features, ids: approvedIds }, file) {
   const missing = [];
-  for (const { feature, scenarios } of selected) {
+  let remaining = approvedIds.size;
+  for (const selectedFeature of selected) {
+    const { feature, scenarios } = selectedFeature ?? {};
     if (typeof feature !== 'string' || !feature || !Array.isArray(scenarios) || !scenarios.length) {
       throw new Error('Expected selected scenarios in batch selection: ' + file);
     }
     const prefix = featurePrefix(features, feature);
-    for (const { ids } of scenarios) {
+    for (const scenario of scenarios) {
+      const ids = scenario?.ids;
       if (!Array.isArray(ids) || !ids.length) throw new Error('Missing batch scenario ID in ' + feature);
       for (const id of ids) {
         if (typeof id !== 'string' || !id.trim()) throw new Error('Invalid batch scenario ID in ' + feature);
@@ -58,10 +62,12 @@ function compareSelected(selected, { features, ids: approvedIds }, file) {
         const matched = approvedIds.get(key);
         if (matched === true) throw new Error('Duplicate batch scenario: ' + feature + '::' + id);
         if (matched === undefined) missing.push('Missing selected scenario: ' + feature + '::' + id);
+        else remaining--;
         approvedIds.set(key, true);
       }
     }
   }
+  if (!remaining) return missing;
   for (const row of approvedIds.values()) {
     if (row !== true) missing.push('Unexpected approved scenario: ' + row.feature + '::' + row.id);
   }
@@ -71,7 +77,14 @@ function compareSelected(selected, { features, ids: approvedIds }, file) {
 // Match the union of every group's scenarios to the immutable output of quality-plan.
 // Linked worktrees at the same candidate can share a selection, unrelated repositories cannot.
 export function validateBatchScope(plan, commonDir) {
-  const candidate = (repo, revision) => JSON.stringify([commonDir(repo), revision.head, revision.dirtySha256]);
+  // A selection naming the same checkout as every group needs no Git family lookup.
+  // Keep resolving linked worktrees whenever another path participates.
+  const repo = plan.groups[0].repo;
+  const oneRepo = plan.groups.every(group => group.repo === repo);
+  const candidate = (checkout, revision) => {
+    const family = oneRepo ? (checkout === repo || commonDir(checkout) === commonDir(repo)) : commonDir(checkout);
+    return JSON.stringify([family, revision.head, revision.dirtySha256]);
+  };
   const approved = new Map();
   for (const group of plan.groups) {
     const key = candidate(group.repo, group.revision);

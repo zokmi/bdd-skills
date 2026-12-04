@@ -12,6 +12,7 @@ import { runParallelCommand } from './parallel-command-fixture.mjs';
 import { hasEngineeringCoverage, validateEngineeringChecks } from '../scripts/lib/engineering-checks.mjs';
 import { resolveNewOutput } from '../scripts/lib/write-new-file.mjs';
 import { qualityPlan } from '../scripts/lib/quality-plan.mjs';
+import { validateBatchScope } from '../scripts/lib/approved-batch.mjs';
 import { approvedRepoKey, compareApprovedPlan, loadApprovedPlan, parallelPlan } from '../scripts/lib/parallel-plan.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
@@ -231,8 +232,24 @@ test('batch dispatch rejects malformed diagnostics and non-string Git object IDs
     return loadApprovedPlan(file);
   }
   assert.equal(load({ lint: [], blockers: [] }).batchEvidence[0].base, head);
+  const scans = t.mock.method(Map.prototype, 'values');
+  try {
+    assert.equal(validateBatchScope({ ...plan, selections: [planReference(selection)] }, () => {
+      assert.fail('An exact single checkout does not require a Git family lookup');
+    }).length, 1);
+    assert.equal(scans.mock.callCount(), 0, 'a fully matched selection needs no second scan for omitted IDs');
+  } finally { scans.mock.restore(); }
   for (const field of ['lint', 'blockers']) assert.throws(() => load({ [field]: {} }), /not ready for dispatch/);
   assert.throws(() => load({ base: [head] }), /Invalid batch selection repo, base or candidate revision/);
+  assert.throws(() => load({ bddStatus: 'BLOCKED', engineeringChecks: [null] }), /not ready for dispatch/);
+  assert.throws(() => load({ head: '', engineeringChecks: [null] }), /Invalid batch selection repo/);
+  assert.throws(() => load({ selected: [null] }), error => error.message.includes(selection) && /Expected selected scenarios/.test(error.message));
+  assert.throws(() => load({ selected: [{ ...batch.selected[0], scenarios: [null] }] }), /Missing batch scenario ID/);
+  for (const bytes of [Buffer.from('{'), Buffer.from([0xff])]) {
+    fs.writeFileSync(selection, bytes);
+    writeJson(file, { ...plan, scope: 'batch', selections: [planReference(selection)] });
+    assert.throws(() => loadApprovedPlan(file), { message: 'Invalid JSON in ' + selection });
+  }
 });
 
 test('dispatch validates dependency names and cycles while permitting a known later group', t => {
@@ -432,8 +449,7 @@ test('multi-template batch publishes complete assignments with bounded revision 
     { encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: invalidTrace } });
   assert.equal(invalid.status, 2, invalid.stderr);
   assert.match(invalid.stderr, /duplicate assignment group/);
-  const invalidCalls = fs.readFileSync(invalidTrace, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line));
-  assert.ok(!invalidCalls.some(row => row.event === 'start' && row.argv.includes('status')));
+  assert.equal(fs.existsSync(invalidTrace), false, 'duplicate groups in a single checkout need no Git process');
   assert.ok(!fs.existsSync(destination));
   writeJson(manifest, files);
   const trace = path.join(f.dir, 'dispatch-trace');
@@ -1180,6 +1196,21 @@ test('one batch selection covers the union of assignments in linked worktrees at
   const preflight = run(...files.flatMap(output => ['--assignment', output]));
   assert.equal(preflight.status, 1, preflight.stderr);
   assert.deepEqual(JSON.parse(preflight.stdout).issues, ['Assignment workDir differs from the approved checkout: B']);
+  // Both groups now name a single checkout. A selection spelled with a linked
+  // worktree still belongs to it, while an independent repo at the same SHA does not.
+  plan.groups[1].repo = repo;
+  writeJson(source, { ...candidate, repo: linked });
+  plan.selections = [planReference(source)];
+  writeJson(file, plan);
+  assert.equal(loadApprovedPlan(file).batchEvidence[0].repo, linked);
+  const other = repositorySeed().repo;
+  assert.equal(gitIn(other, 'rev-parse', 'HEAD'), head);
+  writeJson(source, { ...candidate, repo: other });
+  plan.selections = [planReference(source)];
+  writeJson(file, plan);
+  assert.throws(() => loadApprovedPlan(file), /Unexpected or duplicate batch selection/);
+  writeJson(source, candidate);
+  plan.selections = [planReference(source)];
   plan.groups.pop();
   writeJson(file, plan);
   assert.match(run('--report').stderr, /Missing selected scenario: .*OR-02/);
