@@ -294,6 +294,20 @@ test('token reads validate shared cache records and preserve missing role semant
   assert.equal(api.token('reader'), 'sample-valid');
 });
 
+test('a linked token cache must resolve inside the private temporary directory', t => {
+  const work = temp(t);
+  const sandbox = path.join(work, 'system-temp');
+  const outside = path.join(work, 'other');
+  fs.mkdirSync(sandbox);
+  fs.mkdirSync(outside);
+  const link = path.join(sandbox, 'cache');
+  fs.symlinkSync(outside, link, process.platform === 'win32' ? 'junction' : 'dir');
+  t.mock.method(os, 'tmpdir', () => sandbox);
+  const api = createApi({ ip: '127.0.0.2', tokenDir: link });
+  assert.throws(() => api.saveToken('reader', 'fixture-value'), /private subdirectory/);
+  assert.deepEqual(fs.readdirSync(outside), []);
+});
+
 test('partial writes preserve the previous role and allow the evidence filename to be retried', t => {
   const dir = temp(t);
   const api = createApi({ ip: '127.0.0.2', tokenDir: dir, evidenceDir: dir });
@@ -403,6 +417,18 @@ test('timeout is a total deadline even if HTTP response keeps producing data', a
   t.mock.timers.tick(1);
   assert.equal(closed, true);
   await deadline;
+});
+
+test('a partial API response propagates its transport error before parsing the body', async t => {
+  const disconnect = new Error('connection lost');
+  mockHttp(t, (_url, _options, _body, response) => {
+    response.on('error', () => {}); // Model a transport with its own error observer.
+    response.emit('data', Buffer.from('{"partial":'));
+    response.emit('error', disconnect);
+    response.emit('end');
+  });
+  const api = createApi({ ip: '127.0.0.2' });
+  await assert.rejects(api.call('none', 'GET', 'http://127.0.0.2/'), error => error === disconnect);
 });
 
 test('a completed API request cancels its deadline before the connection can be reused', async t => {
@@ -596,10 +622,12 @@ test('DB lazily loads project driver, binds values and closes after all lock out
     '  async rollback() { events.push("rollback"); }',
     '};',
     'exports.Request = class {',
+    '  constructor(owner) { this.owner = owner; }',
     '  input(name, value) { events.push([name, value]); return this; }',
     '  async batch(text) { return { recordsets: [[text], []] }; }',
     '  async query(text) {',
     '    if (exports.failQuery) throw Error("query failed");',
+    '    if (text.includes("sp_getapplock")) exports.lockOwner = this.owner;',
     '    return { recordset: text.includes("sp_getapplock") ? [{ r: exports.lockStatus }] : [{ text }] };',
     '  }',
     '};',
@@ -610,8 +638,17 @@ test('DB lazily loads project driver, binds values and closes after all lock out
   assert.deepEqual(sql.events.splice(0), ['connect', 'close', 'connect', ['id', 'sample'], 'close']);
   const lock = await db.holdAppLock('fixture', 20000);
   assert.equal(lock.held, true);
+  assert.ok(sql.lockOwner instanceof sql.Transaction);
   await Promise.all([lock.release(), lock.release()]);
   const lockEvents = ['connect', 'begin', ['res', 'fixture'], 'rollback', 'close'];
+  assert.deepEqual(sql.events.splice(0), lockEvents);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const expiring = await db.holdAppLock('fixture', 25);
+  t.mock.timers.tick(24);
+  assert.deepEqual(sql.events, lockEvents.slice(0, 3));
+  t.mock.timers.tick(1);
+  assert.ok(sql.events.includes('rollback'));
+  await expiring.release();
   assert.deepEqual(sql.events.splice(0), lockEvents);
   sql.lockStatus = -1;
   assert.equal((await db.holdAppLock('fixture', 20000)).held, false);

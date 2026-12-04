@@ -44,10 +44,17 @@ const invalid = [
   [{ kit: { database: { enabled: true, connectionEnv: 'BAD-NAME' } } }, '/kit/database/connectionEnv'],
 ];
 test('rejects invalid config', async t => {
-  const root = fixture(t);
+  const root = path.join(os.tmpdir(), 'bdd-config-validation');
+  const file = path.join(root, '.bdd', 'config.json');
+  let json;
+  t.mock.method(fs, 'readFileSync', (requested, encoding) => {
+    assert.equal(requested, file);
+    assert.equal(encoding, 'utf8');
+    return json;
+  });
   for (const [config, pointer] of invalid) {
     await t.test(JSON.stringify(config), () => {
-      writeConfig(root, config);
+      json = '\uFEFF' + JSON.stringify(config);
       assert.throws(() => loadKitConfig(root), error => {
         assert.match(error.message, /Invalid BDD config/);
         assert.ok(error.message.includes(path.join(root, '.bdd/config.json')));
