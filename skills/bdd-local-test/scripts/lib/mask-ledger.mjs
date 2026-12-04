@@ -19,13 +19,14 @@ let hashBuffer;
 export function sha256File(file) {
   const digest = createHash('sha256');
   const buffer = hashBuffer ??= Buffer.allocUnsafe(1024 * 1024);
-  const fd = fs.openSync(file, 'r');
+  // Evidence verification can pass a freshly opened descriptor and check it again after hashing.
+  const fd = typeof file === 'number' ? file : fs.openSync(file, 'r');
   try {
     let count;
     while ((count = fs.readSync(fd, buffer, 0, buffer.length, null))) digest.update(buffer.subarray(0, count));
     return digest.digest('hex').toUpperCase();
   } finally {
-    fs.closeSync(fd);
+    if (typeof file !== 'number') fs.closeSync(fd);
   }
 }
 
