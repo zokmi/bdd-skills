@@ -248,10 +248,15 @@ test('worktree preparation isolates sessions and uses a bindable port on collisi
 
   const main = await prepare(repo, '4200');
   assert.deepEqual(JSON.parse(fs.readFileSync(main.configPath, 'utf8')).browser.launchOptions.args, []);
-  const marker = checkout => path.join(fixture.git('-C', checkout, 'rev-parse', '--absolute-git-dir'), 'bdd-loopback-slot');
-  fs.writeFileSync(marker(b), String(configured.preflight.slot));
+  function marker(checkout) {
+    const pointer = fs.readFileSync(path.join(checkout, '.git'), 'utf8').trimEnd();
+    assert.ok(pointer.startsWith('gitdir: '), 'expected a linked worktree');
+    return path.resolve(checkout, pointer.slice('gitdir: '.length), 'bdd-loopback-slot');
+  }
+  const markerB = marker(b);
+  fs.writeFileSync(markerB, String(configured.preflight.slot));
   await assert.rejects(fixture.bdd(a, 'loopback-slot'), /重複/);
-  fs.writeFileSync(marker(b), '254');
+  fs.writeFileSync(markerB, '254');
   fs.writeFileSync(marker(a), '1');
   await assert.rejects(fixture.bdd(a, 'loopback-slot'), /無效/);
 });

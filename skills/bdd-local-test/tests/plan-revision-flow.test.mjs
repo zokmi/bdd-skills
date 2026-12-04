@@ -237,17 +237,16 @@ function fixture(t) {
   const verify = localVerification(t, repo, outputDir);
   async function record(assignment, capture = true) {
     save(assignedFile, assignment);
-    const round = await verify(0, '--record',
+    const receipt = await verify(0, '--record', '--brief',
       '--head', assignment.target.head, '--commits', assignment.target.head, '--changed-scenarios', feature,
       '--passed', '1', ...(capture ? ['--capture-revision'] : []));
-    const { rounds } = JSON.parse(fs.readFileSync(path.join(outputDir, 'verification.json'), 'utf8'));
     fs.writeFileSync(path.join(outputDir, 'REPORT.md'), 'Result observed\n');
     save(path.join(coord, 'result.json'), { ...r, approvedPlanSha256: assignment.approvedPlan.sha256,
-      verification: { path: 'verification.json', roundIndex: rounds.length - 1 },
+      verification: { path: 'verification.json', roundIndex: receipt.roundIndex },
       artifacts: { report: 'REPORT.md', masking: null }, resourceStates: [],
       scenarios: r.scenarios.map(s => ({ ...s, evidence: ['REPORT.md'] })),
     });
-    return round;
+    return receipt;
   }
   return { temp, repo, source, git, commit, revision, group, plan, planFile, template, templateFile, assignedFile, record, usePlan, summarize };
 }
@@ -263,7 +262,8 @@ test('live dispatch binds the reviewed checkout, historical summary uses the rec
   assert.deepEqual(JSON.parse(f.usePlan(0, '--assignment', f.assignedFile)).issues, []);
   const untracked = path.join(f.repo, 'untracked-service.js');
   fs.writeFileSync(untracked, 'changed after dispatch\n');
-  const dirtyRound = await f.record(assigned);
+  const receipt = await f.record(assigned);
+  const dirtyRound = JSON.parse(fs.readFileSync(receipt.verificationPath, 'utf8')).rounds[receipt.roundIndex];
   assert.deepEqual(dirtyRound.dirtyPaths, []);
   assert.notEqual(dirtyRound.revision.dirtySha256, f.group.revision.dirtySha256);
   assert.equal(f.summarize(1, 'unreviewed-working-changes').counts['not-run'], 1);

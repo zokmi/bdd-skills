@@ -364,13 +364,22 @@ test('login uses mapped explicit/env inputs, stores only in temp, and API never 
 });
 
 test('timeout is a total deadline even if HTTP response keeps producing data', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let stream, closed = false;
   mockHttp(t, (_url, _options, _body, response) => {
-    const timer = setInterval(() => response.emit('data', Buffer.from('partial')), 10);
-    response.once('close', () => clearInterval(timer));
-    t.after(() => clearInterval(timer));
+    stream = response;
+    stream.once('close', () => { closed = true; });
   });
   const api = createApi({ ip: '127.0.0.2', timeoutMs: 120 });
-  await assert.rejects(api.call('none', 'GET', 'http://127.0.0.2:8080/'), /timed out after 120ms/);
+  const deadline = assert.rejects(api.call('none', 'GET', 'http://127.0.0.2:8080/'), /timed out after 120ms/);
+  for (const ms of [60, 59]) {
+    t.mock.timers.tick(ms);
+    stream.emit('data', Buffer.from('partial'));
+    assert.equal(closed, false);
+  }
+  t.mock.timers.tick(1);
+  assert.equal(closed, true);
+  await deadline;
 });
 
 test('API reuses the slot connection per client and can release it before a service restart', async t => {

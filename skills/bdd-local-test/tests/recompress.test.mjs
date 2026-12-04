@@ -6,7 +6,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { after, before } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { readArchiveStates } from '../scripts/lib/archive-index.mjs';
@@ -20,6 +20,14 @@ const execute = promisify(execFile);
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
 const helper = fileURLToPath(new URL('../scripts/lib/bdd_webp.py', import.meta.url));
 const sha = data => createHash('sha256').update(data).digest('hex').toUpperCase();
+
+// Match the subprocess fixture when exercising the same Pillow operation in this worker.
+const inheritedEncoder = process.env.BDD_WEBP_ENCODER;
+before(() => { process.env.BDD_WEBP_ENCODER = 'pillow'; });
+after(() => {
+  if (inheritedEncoder === undefined) delete process.env.BDD_WEBP_ENCODER;
+  else process.env.BDD_WEBP_ENCODER = inheritedEncoder;
+});
 
 async function archiveFixture(t, entries) {
   const tmp = await realpath(os.tmpdir());

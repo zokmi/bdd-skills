@@ -45,10 +45,10 @@ test('large staged ZIP payloads group small decompressor chunks into bounded dis
     write(...args) { counter.writes++; return fs.write(...args); },
     writev(...args) { counter.writes++; return fs.writev(...args); },
   } }));
-  const expected = createHash('sha256');
-  for (const part of chunks) expected.update(part);
+  // Known digest of the 8 MiB fixture with the two boundary markers above.
+  const expected = 'C26483F98E78F5E57E9F10AB8C94E1A1F6CFF997D1FAB9161BE02D58DDD593A0';
   const digest = await stageEntry({ size, open: () => Readable.from(chunks) }, to);
-  assert.equal(digest, expected.digest('hex').toUpperCase());
+  assert.equal(digest, expected);
   assert.equal(fs.statSync(to).size, size);
   const staged = await fs.promises.open(to);
   try {
