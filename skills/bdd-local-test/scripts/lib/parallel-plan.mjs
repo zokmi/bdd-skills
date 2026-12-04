@@ -204,7 +204,7 @@ export function compareApprovedPlan(plan, assignments, issues = []) {
 // Review and dispatch concern the live checkout. Historical summaries compare the recorded versions.
 function liveRevisionIssues(groups, assignments = [], checkFeatures = true, issues = []) {
   const snapshots = new Map();
-  const featureIds = new Map();
+  const featurePaths = new Map(), sources = new Map();
   for (const group of groups) {
     const repo = approvedRepoKey(group.repo);
     try {
@@ -223,16 +223,25 @@ function liveRevisionIssues(groups, assignments = [], checkFeatures = true, issu
       for (const scenario of group.scenarios) {
         if (previousFeature !== scenario.feature) {
           const file = path.join(repo, scenario.feature);
-          available = featureIds.get(file);
-          if (!available) {
-            const physical = fs.realpathSync.native(file);
+          let physical = featurePaths.get(file);
+          if (!physical) {
+            physical = fs.realpathSync.native(file);
             const relative = path.relative(repo, physical);
             if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
               throw new Error('Approved Feature resolves outside its checkout: ' + scenario.feature);
             }
-            available = readDeclaredScenarioIds(fs.readFileSync(physical));
-            featureIds.set(file, available);
+            featurePaths.set(file, physical);
           }
+          let source = sources.get(physical);
+          if (!source) {
+            const stat = fs.statSync(physical, { bigint: true });
+            if (!stat.isFile()) throw new Error('Approved Feature is not a regular file: ' + scenario.feature);
+            const bytes = fs.readFileSync(physical);
+            source = { stat, ids: readDeclaredScenarioIds(bytes),
+              digest: (!stat.dev || !stat.ino) && createHash('sha256').update(bytes).digest('hex') };
+            sources.set(physical, source);
+          }
+          available = source.ids;
           previousFeature = scenario.feature;
         }
         if (!available.has(scenario.id.toUpperCase())) checkScenarioIds(available, [scenario.id], scenario.feature);
@@ -259,6 +268,21 @@ function liveRevisionIssues(groups, assignments = [], checkFeatures = true, issu
     if (!repo || !workDir || (repo !== workDir && repo !== worktreeRoots.get(workDir))) {
       issues.push('Assignment workDir differs from the approved checkout: ' + groupId);
     }
+  }
+  // A lexical name can move to another Feature while an earlier parsed source
+  // still exists. Check each name and each distinct source before accepting it.
+  for (const [file, physical] of featurePaths) {
+    try { if (fs.realpathSync.native(file) === physical) continue; } catch { /* Removed during review. */ }
+    issues.push('Approved Feature changed during review: ' + file);
+  }
+  for (const [physical, { stat, digest }] of sources) {
+    try {
+      const now = fs.statSync(physical, { bigint: true });
+      if (stat.dev === now.dev && stat.ino === now.ino && stat.size === now.size && stat.mode === now.mode &&
+          stat.mtimeNs === now.mtimeNs && stat.ctimeNs === now.ctimeNs &&
+          (!digest || sha256File(physical).toLowerCase() === digest)) continue;
+    } catch { /* Removed during review. */ }
+    issues.push('Approved Feature changed during review: ' + physical);
   }
   return issues;
 }
@@ -337,6 +361,7 @@ function publishAssignments(plan, manifest, outputDir, relativeAssignments) {
     throw new Error('Expected a nonempty JSON array of template file paths');
   }
   const files = templates.map(file => path.resolve(path.dirname(manifest), file));
+  if (new Set(files).size !== files.length) throw new Error('Unexpected or duplicate assignment group: repeated template file');
   const records = generateAssignments(plan, files, true);
   const destination = path.resolve(outputDir);
   const groupsDir = path.join(destination, 'groups');
@@ -359,9 +384,13 @@ function publishAssignments(plan, manifest, outputDir, relativeAssignments) {
       return path.join(path.basename(resolved), 'coordination', 'attempt-' + attempt, 'assignment.json');
     });
     const repos = new Set(plan.groups.map(group => approvedRepoKey(group.repo)));
-    for (const { repo, ignored } of reviewedIgnoreChecks(repos, root, paths.map(file => path.join('groups', file)))) {
-      if (ignored.includes(false)) throw new Error('--output-dir would publish assignments visible in the reviewed checkout: ' + repo);
-    }
+    const finalNames = paths.map(file => path.join('groups', file));
+    const checkVisibility = () => {
+      for (const { repo, ignored } of reviewedIgnoreChecks(repos, root, finalNames)) {
+        if (ignored.includes(false)) throw new Error('--output-dir would publish assignments visible in the reviewed checkout: ' + repo);
+      }
+    };
+    checkVisibility();
     staged = fs.mkdtempSync(path.join(destination, '.bdd-staging-'));
     for (const [index, file] of paths.entries()) {
       // Exclusive mkdir also detects group directory aliases on the actual filesystem.
@@ -373,6 +402,7 @@ function publishAssignments(plan, manifest, outputDir, relativeAssignments) {
     // Git may omit working-tree edits to assume-unchanged files. Read approved IDs after staging.
     const issues = liveRevisionIssues(plan.groups, records);
     if (issues.length) throw new Error(issues.join('\n'));
+    checkVisibility();
     checkPlanBeforePublication(plan);
     fs.renameSync(staged, groupsDir);
     const receipt = { runId: plan.runId, approvedPlan: plan.reference };

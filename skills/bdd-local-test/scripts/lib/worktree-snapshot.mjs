@@ -18,6 +18,8 @@ function recordPaths(dir) {
 }
 
 function isOutput(name, records) {
+  // Only these names can be generated output. Do not case-fold every path in a Windows index.
+  if (!/^\.bdd\//i.test(name) && (!records.length || !/(?:^|\/)verification\.json(?:\.lock)?$/i.test(name))) return false;
   if (process.platform === 'win32') name = name.toLowerCase();
   if (records.includes(name)) return true;
   return name.startsWith('.bdd/') && name !== '.bdd/config.json' &&
@@ -26,7 +28,7 @@ function isOutput(name, records) {
 
 function productStatus(repo, head, records, status = readStatus(repo)) {
   if (status.head !== head) throw changed();
-  const files = new Map(), removed = new Set(), additions = [], trackedOutputs = [], addedOutputs = [];
+  const files = new Map(), removed = new Set(), indexEntries = [], trackedOutputs = [], addedOutputs = [];
   let previousParent;
   for (const row of status.entries) {
     const tracked = /^1 \S+ (\S+) (\d+) (\d+) (\d+) [\da-f]+ ([\da-f]+) ([\s\S]+)$/.exec(row);
@@ -55,9 +57,10 @@ function productStatus(repo, head, records, status = readStatus(repo)) {
     if (!stat.isFile() && !stat.isSymbolicLink() && !(stat.isDirectory() && submodule)) {
       throw new Error('無法保存工作樹中的特殊檔案：' + name);
     }
-    if (tracked?.[2] === '000000' && tracked[3] !== '000000') {
-      // Teach the private index about staged additions, including explicitly tracked ignored names.
-      additions.push(tracked[3] + ' ' + tracked[5] + '\t' + name);
+    if (tracked && tracked[2] !== tracked[3] && tracked[3] !== '000000') {
+      // With core.fileMode/core.symlinks disabled, only the real index knows a
+      // staged type or executable bit. Seed it before Git reads the working bytes.
+      indexEntries.push(tracked[3] + ' ' + tracked[5] + '\t' + name);
     }
     let nestedHead = '';
     if (submodule) {
@@ -67,13 +70,20 @@ function productStatus(repo, head, records, status = readStatus(repo)) {
     }
     files.set(name, [row, stat.dev, stat.ino, stat.mode, stat.size, stat.mtimeNs, stat.ctimeNs, nestedHead].join('\0'));
   }
-  return { files, removed, additions, trackedOutputs, addedOutputs };
+  return { files, removed, indexEntries, trackedOutputs, addedOutputs };
 }
 
 // Build from HEAD with a private index. Only paths visible to Git in the tested
 // worktree are staged, and BDD outputs are removed even when previously tracked.
 function worktreeTree(repo, head, dir, checkout, willConfirmCleanRevision) {
   const records = recordPaths(dir);
+  const dotGit = path.join(repo, '.git');
+  const ordinary = !process.env.GIT_INDEX_FILE && !process.env.GIT_DIR && !process.env.GIT_COMMON_DIR &&
+    fs.lstatSync(dotGit, { throwIfNoEntry: false })?.isDirectory();
+  const indexPath = ordinary ? path.join(dotGit, 'index') :
+    path.resolve(repo, git(repo, ['rev-parse', '--git-path', 'index']).replace(process.platform === 'win32' ? /\r?\n$/ : /\n$/, ''));
+  const statIndex = () => fs.statSync(indexPath, { bigint: true, throwIfNoEntry: false });
+  const beforeIndex = statIndex();
   // status intentionally hides these paths. A clean tree shortcut could otherwise
   // certify stale contents (including paths missing from a sparse checkout).
   const exclusions = new Set();
@@ -89,7 +99,7 @@ function worktreeTree(repo, head, dir, checkout, willConfirmCleanRevision) {
   // sample status and filesystem metadata together immediately before staging.
   const cleanStatus = checkout?.status?.entries.every(row => row.startsWith('? ') && isOutput(row.slice(2), records))
     ? checkout.status : undefined;
-  const { files, removed, additions, trackedOutputs, addedOutputs } = productStatus(repo, head, records, cleanStatus);
+  const { files, removed, indexEntries, trackedOutputs, addedOutputs } = productStatus(repo, head, records, cleanStatus);
   // Also exclude HEAD outputs that a staged deletion has removed from the real index.
   for (const name of trackedOutputs) exclusions.add(name);
   // A newly staged report appears in ls-files but cannot be present in the HEAD tree.
@@ -108,10 +118,10 @@ function worktreeTree(repo, head, dir, checkout, willConfirmCleanRevision) {
     try {
       index(['read-tree', head]);
       const drop = new Set([...removed, ...exclusions]);
-      if (additions.length) {
-        // Index-info accepts zero-mode removals before staged additions in the same write.
+      if (indexEntries.length) {
+        // Index-info accepts zero-mode removals before staged entries in the same write.
         const remove = '0 ' + '0'.repeat(head.length) + '\t';
-        const changes = Array.from(drop, name => remove + name).concat(additions);
+        const changes = Array.from(drop, name => remove + name).concat(indexEntries);
         index(['update-index', '-z', '--index-info'], changes);
       } else if (drop.size) index(['update-index', '--force-remove', '-z', '--stdin'], drop);
       if (files.size) index(['add', '--pathspec-from-file=-', '--pathspec-file-nul'], files.keys());
@@ -122,12 +132,19 @@ function worktreeTree(repo, head, dir, checkout, willConfirmCleanRevision) {
   }
   // The final approval check verifies the checkout root, HEAD and every raw status
   // entry after the snapshot ref is built. Empty entries also prove the product is clean.
-  if (willConfirmCleanRevision && cleanStatus?.entries.length === 0) return tree;
-  const after = productStatus(repo, head, records);
-  if (files.size !== after.files.size || removed.size !== after.removed.size ||
-      after.trackedOutputs.some(name => !exclusions.has(name))) throw changed();
-  for (const [name, value] of files) if (after.files.get(name) !== value) throw changed();
-  for (const name of removed) if (!after.removed.has(name)) throw changed();
+  if (!(willConfirmCleanRevision && cleanStatus?.entries.length === 0)) {
+    const after = productStatus(repo, head, records);
+    if (files.size !== after.files.size || removed.size !== after.removed.size ||
+        after.trackedOutputs.some(name => !exclusions.has(name))) throw changed();
+    for (const [name, value] of files) if (after.files.get(name) !== value) throw changed();
+    for (const name of removed) if (!after.removed.has(name)) throw changed();
+  }
+  // Porcelain hides index flags. If another Git writer replaced the real index,
+  // recheck the original inventory, including on the clean-tree shortcut.
+  const afterIndex = statIndex();
+  if ((beforeIndex?.ino !== afterIndex?.ino || beforeIndex?.dev !== afterIndex?.dev ||
+       beforeIndex?.size !== afterIndex?.size || beforeIndex?.ctimeNs !== afterIndex?.ctimeNs ||
+       beforeIndex?.mtimeNs !== afterIndex?.mtimeNs) && git(repo, ['ls-files', '-v', '-z']) !== inventory) throw changed();
   return tree;
 }
 
@@ -205,7 +222,8 @@ export function previousWorktreeChanges(repo, head, file, issue, revision) {
   const source = fs.realpathSync.native(file);
   const round = readVerificationDocument(source)?.rounds.at(-1);
   const snapshot = round?.worktreeSnapshot;
-  if (!snapshot || !oid.test(snapshot.tree) || !oid.test(snapshot.head) || snapshot.head !== round.head ||
+  if (!snapshot || typeof snapshot.tree !== 'string' || !oid.test(snapshot.tree) ||
+      typeof snapshot.head !== 'string' || !oid.test(snapshot.head) || snapshot.head !== round.head ||
       (snapshot.outputDir !== null && typeof snapshot.outputDir !== 'string') ||
       !(snapshot.issue === null || typeof snapshot.issue === 'string' && /^\d+$/.test(snapshot.issue)) ||
       snapshot.ref !== snapshotRef(snapshot)) throw new Error('上一輪缺少有效的工作樹快照，請提供可核對的 --base');
@@ -214,9 +232,8 @@ export function previousWorktreeChanges(repo, head, file, issue, revision) {
   if ((snapshot.issue && snapshot.issue !== issue) || (location.issue && location.issue !== issue)) {
     throw new Error('上一輪驗證紀錄與本批單號不同');
   }
-  const remote = repoIdentity(repo).url;
   const pinnedRefs = ['show-ref', '--verify', '--hash', snapshot.ref, headRefOf(snapshot)];
-  if (typeof round.repo?.url !== 'string' || !sameRemoteUrl(remote, round.repo.url) ||
+  if (typeof round.repo?.url !== 'string' || !sameRemoteUrl(repoIdentity(repo).url, round.repo.url) ||
       git(repo, pinnedRefs, [0, 1, 128])?.trimEnd().replace(/\r\n/g, '\n') !== snapshot.tree + '\n' + snapshot.head) {
     throw new Error('所在 Git 儲存庫找不到上一輪登記的工作樹快照');
   }

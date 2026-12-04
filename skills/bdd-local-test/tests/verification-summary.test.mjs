@@ -87,23 +87,33 @@ test('summary adopts a recorded round and rejects the same result when its evide
   });
   const large = collect();
   assert.equal(large.eligibleForReview, true, large.issues.join('\n'));
-  assert.ok(reportStats <= 4, 'a shared report should need only a bounded number of path checks: ' + reportStats);
+  // One required report, two distinct spellings, a final resolution and a path
+  // check after hashing the opened descriptor, regardless of the 100 fragments.
+  assert.equal(reportStats, 5, 'each report spelling and the final digest are checked once');
   result.scenarios[0].evidence.push('REPORT.md#missing-final-anchor');
   fs.writeFileSync(path.join(attempt, 'result.json'), JSON.stringify(result));
   assert.match(collect().issues.join('\n'), /REPORT\.md#missing-final-anchor/);
   result.scenarios[0].evidence.pop();
   fs.writeFileSync(path.join(attempt, 'result.json'), JSON.stringify(result));
   let changed = false;
+  const open = fs.openSync;
+  let reportFd;
+  t.mock.method(fs, 'openSync', function(file, ...args) {
+    const fd = open.call(this, file, ...args);
+    if (file === report) reportFd = fd;
+    return fd;
+  });
   const read = fs.readFileSync;
   t.mock.method(fs, 'readFileSync', function(file, ...args) {
     const data = read.call(this, file, ...args);
-    if (file === report && !changed) {
+    if (typeof file === 'number' && file === reportFd && !changed) {
       changed = true;
       fs.writeFileSync(report, page.replaceAll('completion', 'revocation'));
     }
     return data;
   });
   const stale = collect();
+  assert.equal(changed, true, 'the report was modified after its descriptor supplied the selected sections');
   assert.equal(stale.counts['not-run'], 1);
   assert.match(stale.issues.join('\n'), /changed.*REPORT\.md/i);
 });

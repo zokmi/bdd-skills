@@ -26,8 +26,8 @@ export function parsePorts(values = []) {
   return ports;
 }
 
-export function worktreeInfo() {
-  const out = git('.', ['rev-parse', '--path-format=absolute', '--show-toplevel', '--absolute-git-dir', '--git-common-dir']);
+export function worktreeInfo(cwd = '.') {
+  const out = git(cwd, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--absolute-git-dir', '--git-common-dir']);
   const [root, gitPath, commonPath] = out.trimEnd().split(/\r?\n/);
   const gitDir = fs.realpathSync.native(gitPath);
   const commonDir = commonPath === gitPath ? gitDir : fs.realpathSync.native(commonPath);
@@ -98,10 +98,10 @@ function registeredSiblings(commonDir, own, slotAt) {
   return slots;
 }
 
-async function reserve(info, registry, listeners) {
+async function reserve(info, registry, listeners, ports) {
   const { commonDir, gitDir } = info;
   const directory = path.dirname(registry);
-  return withAllocationLocks(directory, commonDir, async (publish, readListeners) => {
+  return withAllocationLocks(directory, commonDir, async (publish, readListeners, readNames) => {
     const { data, live, owners, slotOwners, registered } = readRegistry(registry);
     // Both allocation locks are held. Only reuse validated live markers at
     // their exact directory spelling; legacy or missing leases need a fresh read.
@@ -127,9 +127,12 @@ async function reserve(info, registry, listeners) {
     if (!alreadyReserved) live.push({ gitDir, slot });
     const registryJson = !alreadyReserved || live.length !== count
       ? JSON.stringify({ ...data, leases: live }, null, 2) : null;
+    // Reusing a lease still needs today's socket table. Its lock holder already
+    // has the native listener reader, so a second helper process is unnecessary.
+    const occupied = ports.length ? await occupiedPorts('127.0.0.' + slot, ports, await listeners(readListeners), readNames) : [];
     // Only the owner of both OS locks may publish the reservation and marker.
     if (registryJson !== null || existing === null) await publish({ gitDir, registryJson, slot: existing === null ? slot : null });
-    return slot;
+    return { slot, occupied };
   });
 }
 
@@ -146,13 +149,17 @@ async function bind(host, port) {
 
 const close = server => new Promise(resolve => server.close(resolve));
 
-async function mapPorts(ip, requested, occupied, allowFallback) {
-  if (!allowFallback) return Array.from(requested, port => ({ originalPort: port, effectivePort: port }));
+async function mapPorts(ip, requested, occupied, fixedPorts) {
+  if (fixedPorts.size === requested.size) return Array.from(requested, port => ({ originalPort: port, effectivePort: port }));
   const busy = new Set(occupied.map(l => l.port));
   const held = [];
   const mappings = [];
   try {
     for (const originalPort of requested) {
+      if (fixedPorts.has(originalPort)) {
+        mappings.push({ originalPort, effectivePort: originalPort });
+        continue;
+      }
       let effectivePort = originalPort;
       if (!busy.has(originalPort)) {
         try { held.push(await bind(ip, originalPort)); }
@@ -181,37 +188,29 @@ async function mapPorts(ip, requested, occupied, allowFallback) {
   return mappings;
 }
 
-export async function allocateSlot({ ports = [], isolate = false, keepOriginalPorts = false } = {}) {
+export async function allocateSlot({ cwd = '.', ports = [], isolate = false, keepOriginalPorts = false, keepPorts } = {}) {
   const portList = parsePorts(ports);
-  const info = worktreeInfo();
+  const requested = new Set(portList);
+  const fixedPorts = new Set(parsePorts(keepPorts));
+  if (keepPorts !== undefined && !fixedPorts.size) throw new Error('Expected a port for --keep-port.');
+  for (const port of fixedPorts) {
+    if (!requested.has(port)) throw new Error('--keep-port ' + port + ' must be listed in --ports.');
+  }
+  const info = worktreeInfo(cwd);
   const isolated = info.isWorktree || isolate;
   let snapshot;
   const listeners = (read = listListeners) => snapshot ??= read();
   let registryPath = null;
-  let slot = 1;
+  let slot = 1, occupied = [];
   if (isolated) {
     const directory = process.env.BDD_LOOPBACK_REGISTRY_DIR || path.join(os.homedir(), '.bdd-loopback', 'registry-v1');
-    registryPath = path.resolve(directory, 'reservations.json');
-    slot = await reserve(info, registryPath, listeners);
+    registryPath = path.resolve(cwd, directory, 'reservations.json');
+    ({ slot, occupied } = await reserve(info, registryPath, listeners, portList));
+  } else if (portList.length) {
+    occupied = await occupiedPorts('127.0.0.1', portList, await listeners(), processNames);
   }
   const ip = '127.0.0.' + slot;
-  const occupied = [];
-  const requested = new Set(portList);
-  if (requested.size) {
-    const byPort = new Map();
-    const pids = new Set();
-    for (const listener of await listeners()) {
-      if (!requested.has(listener.port) || (listener.address !== ip && listener.address !== '0.0.0.0' && listener.address !== '::')) continue;
-      if (!byPort.has(listener.port)) byPort.set(listener.port, []);
-      byPort.get(listener.port).push(listener);
-      pids.add(listener.pid);
-    }
-    const names = pids.size ? await processNames([...pids]) : new Map();
-    for (const port of portList) {
-      for (const l of byPort.get(port) ?? []) occupied.push({ ...l, process: names.get(l.pid) ?? null });
-    }
-  }
-  const portMappings = await mapPorts(ip, requested, occupied, isolated && !keepOriginalPorts);
+  const portMappings = await mapPorts(ip, requested, occupied, isolated && !keepOriginalPorts ? fixedPorts : requested);
   const chromiumArg = isolated ? '--host-resolver-rules=MAP localhost ' + ip : '';
   const profile = path.join(os.tmpdir(), 'bdd-chrome-slot' + slot);
   return {
@@ -221,11 +220,27 @@ export async function allocateSlot({ ports = [], isolate = false, keepOriginalPo
   };
 }
 
+async function occupiedPorts(ip, ports, listeners, namesFor) {
+  const requested = new Set(ports), byPort = new Map(), pids = new Set();
+  for (const listener of listeners) {
+    if (!requested.has(listener.port) || (listener.address !== ip && listener.address !== '0.0.0.0' && listener.address !== '::')) continue;
+    if (!byPort.has(listener.port)) byPort.set(listener.port, []);
+    byPort.get(listener.port).push(listener);
+    pids.add(listener.pid);
+  }
+  if (!pids.size) return [];
+  const names = await namesFor([...pids]);
+  return ports.flatMap(port => (byPort.get(port) ?? []).map(l => ({ ...l, process: names.get(l.pid) ?? null })));
+}
+
 export async function loopbackCommand(args) {
   const { values } = parseArgs({ args, options: {
-    ports: { type: 'string', multiple: true }, isolate: { type: 'boolean' }, 'keep-original-ports': { type: 'boolean' },
+    ports: { type: 'string', multiple: true }, isolate: { type: 'boolean' },
+    'keep-original-ports': { type: 'boolean' }, 'keep-port': { type: 'string', multiple: true },
   } });
-  const result = await allocateSlot({ ports: values.ports, isolate: values.isolate, keepOriginalPorts: values['keep-original-ports'] });
+  const result = await allocateSlot({
+    ports: values.ports, isolate: values.isolate, keepOriginalPorts: values['keep-original-ports'], keepPorts: values['keep-port'],
+  });
   console.log(JSON.stringify(result));
   return 0;
 }

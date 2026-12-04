@@ -261,8 +261,7 @@ function recordedScenarios(round, submitted) {
 }
 
 function checkResults(a, { root, result: r, repo, round, recorded }, historicalFeatures) {
-  const { check: checkEvidence, recheck } = groupEvidenceChecker(root,
-    r.engineeringChecks?.length ? r.scenarios.concat(r.engineeringChecks) : r.scenarios);
+  const { check: checkEvidence, recheck } = groupEvidenceChecker(root);
   const results = new Map();
   const total = counts();
   for (const s of r.scenarios) {

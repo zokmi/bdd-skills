@@ -74,15 +74,21 @@ function createDb(settings, { root = process.cwd() } = {}) {
   }
 
   function commands(useRequest) {
+    function select(text, params, resultKey) {
+      return useRequest(async request => {
+        for (const [name, value] of Object.entries(params)) request.input(name, value);
+        return (await request.query(text))[resultKey] ?? [];
+      });
+    }
     return {
       run(text) {
         return useRequest(async request => (await request.batch(text)).recordsets);
       },
       query(text, params = {}) {
-        return useRequest(async request => {
-          for (const [name, value] of Object.entries(params)) request.input(name, value);
-          return (await request.query(text)).recordset ?? [];
-        });
+        return select(text, params, 'recordset');
+      },
+      querySets(text, params = {}) {
+        return select(text, params, 'recordsets');
       },
     };
   }

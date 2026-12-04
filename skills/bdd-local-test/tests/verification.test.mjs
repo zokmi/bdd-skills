@@ -670,6 +670,40 @@ test('brief checks retain the recorded outcome and return full diagnostics when 
   assert.equal(indexed.roundSha256, digest(exceptionsRound));
 });
 
+test('a verification append preserves a replacement lock or concurrently edited document', async t => {
+  const { repo, output, base } = fixture(t);
+  const verify = localVerification(t, repo, output);
+  const file = path.join(output, 'verification.json');
+  const lock = file + '.lock';
+  await verify(0, '--record', '--base', base);
+  const initial = fs.readFileSync(file);
+  const sync = fs.fsyncSync;
+  let action;
+  t.mock.method(fs, 'fsyncSync', fd => { sync(fd); action(); });
+  for (const failure of [false, true]) {
+    action = () => {
+      fs.renameSync(lock, lock + '.moved');
+      fs.writeFileSync(lock, 'other writer');
+      if (failure) throw new Error('injected write failure');
+    };
+    await assert.rejects(verify(0, '--record', '--base', base), failure ? /injected/ : /鎖檔已更換/);
+    assert.equal(fs.readFileSync(lock, 'utf8'), 'other writer');
+    assert.deepEqual(fs.readFileSync(file), initial);
+    fs.unlinkSync(lock);
+    fs.unlinkSync(lock + '.moved');
+  }
+  const concurrent = JSON.stringify({ edited: true, rounds: [] });
+  action = () => { fs.writeFileSync(file, concurrent); };
+  await assert.rejects(verify(0, '--record', '--base', base), /驗證紀錄已變更/);
+  assert.equal(fs.readFileSync(file, 'utf8'), concurrent);
+  assert.ok(!fs.existsSync(lock));
+  action = () => {};
+  await verify(0, '--record', '--base', base);
+  const saved = JSON.parse(fs.readFileSync(file));
+  assert.equal(saved.edited, true);
+  assert.equal(saved.rounds.length, 1);
+});
+
 test('records scoped scenario IDs and tracks dirty, new and changed features from any repository directory', async t => {
   const { git, repo, base, output, run, args } = fixture(t);
   const verify = localVerification(t, repo, output);
@@ -723,6 +757,8 @@ test('working Feature records stay inside their checkout and reject changes duri
   const trace = path.join(output, 'invalid-path-trace');
   await assert.rejects(localVerification(t, repo, output, trace)(0, ...record, '../outside'), /repo 相對路徑/);
   assert.equal(fs.existsSync(trace), false, 'invalid selections need no Git process');
+  await assert.rejects(localVerification(t, repo, output, trace)(0, '--record', '--commits', ' , '), /--base 或 --commits/);
+  assert.equal(fs.existsSync(trace), false, 'an empty scope needs no Git process');
   const reference = fs.realpathSync.native(feature);
   const open = fs.openSync, read = fs.readFileSync;
   let featureFd, reads = 0, change = false;
@@ -743,6 +779,30 @@ test('working Feature records stay inside their checkout and reject changes duri
   const round = await verify(0, ...record, 'read.feature', '--regression-scenarios', '././read.feature::OR-01');
   assert.deepEqual(round.scenarios.map(row => row.ids), [['OR-01'], ['OR-01']]);
   assert.equal(reads, 1, 'equivalent path spellings share one content read');
+  // An ignored alias cannot affect the candidate snapshot or the feature it selects.
+  fs.mkdirSync(path.join(repo, '.bdd'), { recursive: true });
+  fs.mkdirSync(path.join(repo, '.git', 'info'), { recursive: true });
+  fs.appendFileSync(path.join(repo, '.git', 'info', 'exclude'), '\n/.bdd/refs/\n');
+  fs.symlinkSync(repo, path.join(repo, '.bdd', 'refs'), process.platform === 'win32' ? 'junction' : 'dir');
+  reads = 0;
+  const aliased = await verify(0, ...record, 'read.feature', '--regression-scenarios', '.bdd/refs/read.feature');
+  assert.deepEqual(aliased.scenarios.map(s => s.path), ['read.feature', '.bdd/refs/read.feature']);
+  assert.equal(reads, 1, 'physical aliases preserve their own paths and share one read');
+  const fstat = fs.fstatSync, stat = fs.statSync;
+  const weak = t.mock.method(fs, 'fstatSync', function (fd, ...args) {
+    const result = fstat.call(this, fd, ...args);
+    if (fd === featureFd) result.ino = 0n;
+    return result;
+  });
+  const weakName = t.mock.method(fs, 'statSync', function (name, ...args) {
+    const result = stat.call(this, name, ...args);
+    if (name === reference && args[0]?.bigint) result.ino = 0n;
+    return result;
+  });
+  reads = 0;
+  await verify(0, ...record, 'read.feature', '--regression-scenarios', 'read.feature');
+  assert.equal(reads, 2, 'a filesystem without inode identity must reread selected IDs');
+  weak.mock.restore(); weakName.mock.restore();
   const rounds = path.join(output, 'verification.json');
   const saved = fs.readFileSync(rounds);
   change = true;
@@ -752,7 +812,7 @@ test('working Feature records stay inside their checkout and reject changes duri
   await assert.rejects(verify(0, ...record, 'external/read.feature'), /checkout 以外/);
   assert.deepEqual(fs.readFileSync(rounds), saved, 'neither rejected observation can append a round');
   const document = JSON.parse(saved);
-  document.rounds[0].repo.url = '.git';
+  document.rounds.at(-1).repo.url = '.git';
   fs.writeFileSync(rounds, JSON.stringify(document));
   const rejected = await verify(1, '--check');
   assert.ok(rejected.reasons.some(message => message.startsWith('repo 不同')));

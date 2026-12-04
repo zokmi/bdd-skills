@@ -64,6 +64,51 @@ test('captures HEAD and ignores generated output without refreshing the Git inde
   assert.throws(() => captureApprovedRevision(path.join(repo, '.bdd')), /root/i);
 });
 
+test('a verification snapshot uses staged modes and the current worktree bytes when Git emulates them', t => {
+  const { repo, git, write } = fixture(t);
+  const head = git('rev-parse', 'HEAD'), record = path.join(repo, '.git', 'verification.json');
+  git('config', 'core.fileMode', 'false');
+  git('config', 'core.symlinks', 'false');
+  git('update-index', '--chmod=+x', '--', 'source');
+  write('source', 'current executable');
+  const capture = () => captureWorktreeSnapshot(repo, head, record).tree;
+  const executable = capture();
+  assert.match(git('ls-tree', executable, '--', 'source'), /^100755 blob /);
+  assert.equal(git('show', executable + ':source'), 'current executable');
+  const oid = git('rev-parse', 'HEAD:source');
+  git('update-index', '--cacheinfo', '120000,' + oid + ',source');
+  write('source', 'destination.txt');
+  const link = capture();
+  assert.match(git('ls-tree', link, '--', 'source'), /^120000 blob /);
+  assert.equal(git('show', link + ':source'), 'destination.txt');
+  assert.equal(git('rev-parse', ':source'), oid);
+});
+
+test('index flags introduced during worktree capture cannot hide an untested product file', t => {
+  const { repo, git, write } = fixture(t);
+  write('hidden-source', 'initial');
+  git('add', '--', 'hidden-source');
+  git('commit', '-qm', 'additional tracked file');
+  const head = git('rev-parse', 'HEAD'), file = path.join(repo, '.git', 'verification.json');
+  const getStat = fs.statSync, realIndex = path.join(fs.realpathSync.native(repo), '.git', 'index');
+  let reads = 0, folded = 0;
+  const lower = String.prototype.toLowerCase;
+  t.mock.method(String.prototype, 'toLowerCase', function() {
+    if (String(this) === 'hidden-source') folded++;
+    return lower.call(this);
+  });
+  t.mock.method(fs, 'statSync', function(name, ...args) {
+    if (name === realIndex && ++reads === 2) {
+      git('update-index', '--skip-worktree', '--', 'hidden-source');
+      write('hidden-source', 'unrecorded');
+    }
+    return getStat.call(this, name, ...args);
+  });
+  assert.throws(() => captureWorktreeSnapshot(repo, head, file), /工作樹在快照擷取期間變更/);
+  assert.equal(reads, 2);
+  assert.equal(folded, 0, 'ordinary product paths in the Git index need no lowercase copy');
+});
+
 test('snapshots infer the issue from the output inside the checkout', t => {
   const { repo, git } = fixture(t);
   const root = path.join(repo, '.bdd', '999-parent', 'nested-repo');
@@ -110,6 +155,23 @@ test('previous batch snapshots bind the exact remote path and preserve invalid i
   assert.throws(() => previousWorktreeChanges(repo, base, file), /Git 儲存庫/);
   git('remote', 'set-url', 'origin', 'https://example.invalid/Team/Repo');
   const old = fs.readFileSync(file);
+  const prior = JSON.parse(old);
+  const trace = path.join(output, 'malformed-trace');
+  const previousTrace = process.env.GIT_TRACE2_EVENT;
+  try {
+    process.env.GIT_TRACE2_EVENT = trace;
+    const malformed = structuredClone(prior);
+    malformed.rounds[0].worktreeSnapshot.tree = [malformed.rounds[0].worktreeSnapshot.tree];
+    fs.writeFileSync(file, JSON.stringify(malformed));
+    assert.throws(() => previousWorktreeChanges(repo, base, file), /有效的工作樹快照/);
+    prior.rounds[0].repo.url = null;
+    fs.writeFileSync(file, JSON.stringify(prior));
+    assert.throws(() => previousWorktreeChanges(repo, base, file), /Git 儲存庫/);
+    assert.equal(fs.existsSync(trace), false);
+  } finally {
+    if (previousTrace === undefined) delete process.env.GIT_TRACE2_EVENT;
+    else process.env.GIT_TRACE2_EVENT = previousTrace;
+  }
   const corrupt = Buffer.concat([Buffer.from('{"unused":"'), Buffer.from([0xff]), Buffer.from('",'), old.subarray(1)]);
   fs.writeFileSync(file, corrupt);
   assert.throws(() => previousWorktreeChanges(repo, base, file), /utf-8/i);

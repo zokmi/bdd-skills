@@ -99,7 +99,7 @@ function readFeature(file, root, hashFeatures, retainedSources) {
   return parseFeature(bytes, feature, hashFeatures);
 }
 
-const scenarioIdTag = /^@[A-Z]{2,3}-\d{2,}$/;
+export const scenarioIdTag = /^@[A-Z]{2,3}-\d{2,}$/;
 function* idsOnTagLine(line) {
   const comment = line.search(/\s#/);
   const tags = comment < 0 ? line : line.slice(0, comment);

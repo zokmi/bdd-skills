@@ -56,6 +56,8 @@ test('ordinary checkout keeps default localhost and port validation happens befo
   assert.deepEqual(slot.portMappings, []);
   assert.equal(path.relative(fs.realpathSync.native(slot.root), fs.realpathSync.native(repo)), '');
   await assert.rejects(allocate('--isolate', '--ports', '65536'));
+  await assert.rejects(allocateSlot({ cwd: repo, isolate: true, ports: [5000], keepPorts: [5001] }), /--keep-port.*--ports/);
+  await assert.rejects(allocateSlot({ cwd: repo, isolate: true, ports: [5000], keepPorts: [''] }), /--keep-port/);
   assert.equal(fs.existsSync(registry), false);
 });
 
@@ -169,6 +171,13 @@ test('worktree preparation rejects invalid inputs before creating output', async
   fs.writeFileSync(empty, '');
   const original = JSON.stringify({ isolationId: 'previous' });
   fs.writeFileSync(manifest, original);
+  const trace = path.join(dir, 'git.log');
+  const previousTrace = process.env.GIT_TRACE2_EVENT;
+  process.env.GIT_TRACE2_EVENT = trace;
+  t.after(() => {
+    if (previousTrace === undefined) delete process.env.GIT_TRACE2_EVENT;
+    else process.env.GIT_TRACE2_EVENT = previousTrace;
+  });
   for (const [args, message] of [
     [['--storage-state', path.join(dir, 'missing.json')], /StorageState must be an existing, nonempty file/],
     [['--cli-path', path.join(dir, 'missing.js')], /CliPath must be an existing, nonempty file/],
@@ -179,11 +188,89 @@ test('worktree preparation rejects invalid inputs before creating output', async
     [['--ports', '0'], /1\.\.65535/],
     [['--brief'], /--brief requires --manifest/],
     [['--manifest', manifest], /Manifest already exists/],
+    [['--manifest', path.join(dir, 'absent', 'new.json')], /Manifest directory/],
+    [['--output-dir', empty], /Output must be a directory/],
   ]) {
     await assert.rejects(prepareWorktreeCli(['--ports', '4200', '--output-dir', output, ...args]), message);
     assert.equal(fs.existsSync(output), false);
   }
   assert.equal(fs.readFileSync(manifest, 'utf8'), original);
+  assert.equal(fs.existsSync(trace), false);
+});
+
+test('batch prepares each checkout and port with one private compiler launch and reports resumable failures', {
+  skip: process.platform !== 'win32',
+}, async t => {
+  const fixture = worktreeFixture();
+  t.after(fixture.clean);
+  const root = fixture.root, repo = fixture.init('source');
+  const a = fixture.worktree(repo, 'isolated-a'), b = fixture.worktree(repo, 'isolated-b');
+  const owner = net.createServer();
+  await new Promise((resolve, reject) => owner.once('error', reject).listen(0, '0.0.0.0', resolve));
+  t.after(() => owner.listening && new Promise(resolve => owner.close(resolve)));
+  const port = String(owner.address().port);
+  const hooks = path.join(root, 'starts.cjs');
+  fs.writeFileSync(hooks, [
+    "const { ChildProcess } = require('node:child_process'), fs = require('node:fs');",
+    "const spawn = ChildProcess.prototype.spawn;",
+    "ChildProcess.prototype.spawn = function(options) {",
+    "  fs.appendFileSync(process.env.BDD_TEST_STARTS, JSON.stringify([options.file, options.args[1]]) + '\\n');",
+    "  return spawn.call(this, options);",
+    "};",
+  ].join('\n'));
+  for (const cwd of [a, b]) fs.writeFileSync(path.join(cwd, 'state.json'), '{}');
+  const opts = manifest => ['--ports', port, '--storage-state', 'state.json', '--output-dir', 'results',
+    '--manifest', 'results/' + manifest + '.json', '--brief'];
+  async function prepare(label, cwd, args, count, status = 0) {
+    const starts = path.join(root, label + '.log'), trace = path.join(root, label + '.trace');
+    const result = await run(process.execPath, ['--require', hooks, cli, 'prepare-worktree-cli', ...args], { cwd, windowsHide: true,
+      env: { ...process.env, BDD_LOOPBACK_REGISTRY_DIR: '../registry',
+        GIT_TRACE2_EVENT: trace, BDD_TEST_STARTS: starts } })
+      .then(out => ({ ...out, code: 0 }), error => error);
+    assert.equal(result.code, status, result.stderr);
+    const calls = fs.readFileSync(starts, 'utf8').trimEnd().split('\n').map(s => JSON.parse(s));
+    assert.equal(calls.filter(([file]) => path.basename(file).toLowerCase() === 'csc.exe').length, 1);
+    const helpers = calls.filter(([file]) => path.basename(file).toLowerCase() === 'windows-host.exe');
+    assert.deepEqual(helpers.map(([, command]) => command), Array(count).fill('lock'));
+    assert.equal(new Set(helpers.map(([file]) => file)).size, 1);
+    assert.equal(fs.existsSync(helpers[0][0]), false, 'each private helper is removed at process exit');
+    assert.equal(fs.readFileSync(trace, 'utf8').split('\n').filter(s => s && JSON.parse(s).event === 'start').length, count);
+    return JSON.parse(result.stdout);
+  }
+  const first = await prepare('first', a, opts('single'), 1);
+  assert.ok(first.occupied.some(row => row.pid === process.pid && row.process));
+  assert.notEqual(first.effectivePorts[0], Number(port));
+  await new Promise(resolve => owner.close(resolve));
+  const requests = [
+    { cwd: 'isolated-a', args: opts('a1') }, { cwd: 'isolated-b', args: opts('b1') },
+    { cwd: 'isolated-a', args: opts('a2') }, { cwd: 'isolated-b', args: opts('b1') },
+    { cwd: 'isolated-a', args: opts('later') },
+  ];
+  const batch = path.join(root, 'batch.json');
+  fs.writeFileSync(batch, JSON.stringify(requests));
+  const partial = await prepare('batch', b, ['--batch', batch], 3, 2);
+  assert.deepEqual(partial.completed.map(r => r.ip), [first.ip, partial.completed[1].ip, first.ip]);
+  assert.notEqual(partial.completed[1].ip, first.ip);
+  assert.equal(new Set(partial.completed.map(r => r.isolationId)).size, 3);
+  for (const [i, receipt] of partial.completed.entries()) {
+    const worktree = i === 1 ? b : a;
+    assert.deepEqual(receipt.occupied, []);
+    assert.deepEqual(receipt.effectivePorts, [Number(port)]);
+    const manifest = JSON.parse(fs.readFileSync(receipt.manifest));
+    assert.equal(path.relative(manifest.preflight.root, worktree), '');
+    assert.equal(manifest.preflight.registryPath, path.join(root, 'registry', 'reservations.json'));
+    assert.equal(path.dirname(receipt.manifest), path.join(worktree, 'results'));
+    assert.equal(manifest.storageState, path.join(worktree, 'state.json'));
+  }
+  assert.equal(partial.failed.item, 4);
+  assert.equal(partial.failed.cwd, b);
+  assert.match(partial.failed.error, /Manifest already exists/);
+  assert.equal(partial.remaining, 1);
+  assert.equal(fs.existsSync(path.join(a, 'results', 'later.json')), false);
+  fs.writeFileSync(batch, JSON.stringify(requests.slice(4)));
+  const resumed = await prepare('resume', repo, ['--batch', batch], 1);
+  assert.equal(resumed.completed[0].ip, first.ip);
+  assert.ok(fs.existsSync(resumed.completed[0].manifest));
 });
 
 test('worktree preparation isolates sessions and uses a bindable port on collision', {
@@ -211,10 +298,14 @@ test('worktree preparation isolates sessions and uses a bindable port on collisi
   assert.equal(configured.cliPath, installed);
   assert.deepEqual(configured.ports, [4200, 5000]);
   const config = JSON.parse(fs.readFileSync(configured.configPath, 'utf8'));
+  assert.equal(config.outputDir, path.join(output, configured.isolationId));
   assert.equal(config.browser.isolated, true);
   assert.deepEqual(config.browser.launchOptions.args, [configured.preflight.chromiumArg]);
   assert.match(configured.isolationId, /^bdd-cli-[a-f0-9]{32}$/);
   const fresh = await prepare(a, '4200,5000');
+  const freshConfig = JSON.parse(fs.readFileSync(fresh.configPath, 'utf8'));
+  assert.equal(freshConfig.outputDir, path.join(output, fresh.isolationId));
+  assert.notEqual(freshConfig.outputDir, config.outputDir);
   assert.equal(fresh.storageState, undefined);
   assert.notEqual(fresh.isolationId, configured.isolationId);
   assert.equal(fresh.preflight.slot, configured.preflight.slot);
@@ -249,6 +340,19 @@ test('worktree preparation isolates sessions and uses a bindable port on collisi
   assert.deepEqual(fixed.portMappings, [{ originalPort: port, effectivePort: port }]);
   assert.equal(fixed.occupied.filter(listener => listener.pid === process.pid && listener.port === port).length, 2);
   assert.equal(owner.address().port, port);
+
+  // The API is already in use by this batch. Only the conflicting UI listener needs a new port.
+  const uiPort = mapping.effectivePort;
+  const mixed = await prepare(a, [port, uiPort].join(','), '--keep-port', String(port));
+  assert.deepEqual(mixed.portMappings[0], { originalPort: port, effectivePort: port });
+  assert.equal(mixed.portMappings[1].originalPort, uiPort);
+  assert.notEqual(mixed.portMappings[1].effectivePort, uiPort);
+  assert.notEqual(mixed.portMappings[1].effectivePort, port);
+  await listen(mixed.preflight.ip, mixed.portMappings[1].effectivePort);
+  const pinned = await fixture.bdd(a, 'loopback-slot', '--ports', [uiPort, port].join(','),
+    '--keep-port', String(port), '--keep-port', [port, uiPort].join(','));
+  assert.deepEqual(pinned.effectivePorts, [uiPort, port]);
+  await assert.rejects(prepare(a, String(port), '--keep-port', String(uiPort)), /--keep-port.*--ports/);
 
   const main = await prepare(repo, '4200');
   assert.deepEqual(JSON.parse(fs.readFileSync(main.configPath, 'utf8')).browser.launchOptions.args, []);

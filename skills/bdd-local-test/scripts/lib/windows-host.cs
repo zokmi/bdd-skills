@@ -47,9 +47,10 @@ internal static class WindowsHost
             string line = Console.ReadLine();
             if (String.IsNullOrEmpty(line)) return; // Release without publishing, including on parent EOF.
             var serializer = new JavaScriptSerializer { MaxJsonLength = Int32.MaxValue };
-            while (line == "listeners")
+            while (line == "listeners" || line.StartsWith("names ", StringComparison.Ordinal))
             {
-                Console.WriteLine(serializer.Serialize(Listeners()));
+                object rows = line == "listeners" ? (object)Listeners() : Names(line.Split(' '));
+                Console.WriteLine(serializer.Serialize(rows));
                 Console.Out.Flush();
                 line = Console.ReadLine();
                 if (String.IsNullOrEmpty(line)) return;

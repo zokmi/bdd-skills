@@ -550,11 +550,11 @@ test('approved assignments account for the entire plan even when the caller omit
   assert.equal(complete.eligibleForReview, true);
   assert.equal(complete.counts.passed, 2);
   assert.equal(complete.approvedPlan.sha256, createHash('sha256').update(fs.readFileSync(planFile)).digest('hex'));
-  const read = fs.readFileSync;
-  const switchPlan = t.mock.method(fs, 'readFileSync', function (file, ...args) {
-    const bytes = read.call(this, file, ...args);
+  const open = fs.openSync;
+  const switchPlan = t.mock.method(fs, 'openSync', function (file, ...args) {
+    const fd = open.call(this, file, ...args);
     if (file === path.join(temp, 'B', 'REPORT.md')) fs.appendFileSync(planFile, '\n');
-    return bytes;
+    return fd;
   });
   try {
     const destination = path.join(temp, 'changed-plan');
@@ -780,10 +780,10 @@ test('summary batches historical Features and isolates missing paths, IDs, inval
   invalid.scenarios[0].evidence = ['proof.md#observation', 'missing-evidence.txt'];
   write(invalidFile, invalid);
   let evidenceReads = 0;
-  const read = fs.readFileSync;
-  t.mock.method(fs, 'readFileSync', function(file, ...args) {
+  const open = fs.openSync;
+  t.mock.method(fs, 'openSync', function(file, ...args) {
     if (file === proof) evidenceReads++;
-    return read.call(this, file, ...args);
+    return open.call(this, file, ...args);
   });
   const mixed = summarize(files, path.join(root, 'mixed'));
   assert.match(mixed.issues.find(message => message.startsWith('team-2:')), /找不到指定編號：AA-99/);
@@ -812,22 +812,165 @@ test('editable paths retain PowerShell string wildcard and literal rules', t => 
   assert.throws(() => checkModifiedPaths(['src/item-62'], [...grants, '[z-a]']), SyntaxError);
 });
 
-test('shared report spellings each resolve but rehash the same file once', t => {
+test('shared report spellings resolve once and verify one digest per physical report', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-report-alias-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const file = path.join(root, 'REPORT.md');
   fs.writeFileSync(file, '## Hit\nProof.');
   const references = ['REPORT.md#hit', './REPORT.md#hit'];
   const rows = Array.from({ length: 32 }, () => ({ evidence: references }));
-  const { check, recheck } = groupEvidenceChecker(root, rows);
+  const { check, recheck } = groupEvidenceChecker(root);
+  const before = t.mock.method(fs, 'lstatSync');
   for (const row of rows) for (const ref of row.evidence) check(ref, true);
+  assert.equal(before.mock.calls.filter(call => call.arguments[0] === file).length, 2);
+  before.mock.restore();
   const open = t.mock.method(fs, 'openSync');
   const stat = t.mock.method(fs, 'lstatSync');
   recheck();
   assert.equal(open.mock.calls.filter(call => call.arguments[0] === file).length, 1);
   assert.equal(stat.mock.calls.filter(call => call.arguments[0] === file).length, 2);
+  stat.mock.restore();
   fs.writeFileSync(file, '## Hit\nChanged.');
   assert.throws(recheck, /Evidence changed/);
+  const lstat = fs.lstatSync, fstat = fs.fstatSync;
+  t.mock.method(fs, 'lstatSync', (name, opts) => {
+    const value = lstat(name, opts);
+    if (value && name === file && opts?.bigint) value.ino = 0n;
+    return value;
+  });
+  t.mock.method(fs, 'fstatSync', (fd, opts) => {
+    const value = fstat(fd, opts);
+    if (opts?.bigint) value.ino = 0n;
+    return value;
+  });
+  const weak = groupEvidenceChecker(root);
+  weak.check('REPORT.md#hit', true);
+  open.mock.resetCalls();
+  weak.recheck();
+  assert.equal(open.mock.calls.filter(call => call.arguments[0] === file).length, 1);
+});
+
+test('single report fragments, masked images and derivative mappings stay valid through group acceptance', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-evidence-recheck-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, 'evidence'));
+  const report = path.join(root, 'REPORT.md');
+  fs.writeFileSync(report, '# Hit\nProof');
+  // Exercise same-tick rewrites even on filesystems with a finer clock than ext4.
+  const statCalls = [];
+  for (const method of ['lstatSync', 'fstatSync']) {
+    const original = fs[method];
+    t.mock.method(fs, method, (target, opts) => {
+      const value = original(target, opts);
+      if (method === 'lstatSync') statCalls.push(target);
+      if (value && opts?.bigint) { value.ctimeNs = 10n; value.mtimeNs = 10n; }
+      return value;
+    });
+  }
+  const markdown = groupEvidenceChecker(root);
+  markdown.check('REPORT.md#hit', true);
+  fs.writeFileSync(report, '# New\nProof');
+  assert.throws(markdown.recheck, /Evidence changed/);
+  const plain = groupEvidenceChecker(root);
+  plain.check('REPORT.md', true);
+  fs.writeFileSync(report, '# Hit\nProof');
+  assert.throws(plain.recheck, /Evidence changed/);
+  assert.throws(() => plain.check('REPORT.md#hit', true), /Evidence changed/);
+
+  const mapped = 'evidence/chart.webp', original = 'evidence/chart.png';
+  const image = path.join(root, mapped), ledger = path.join(root, 'masking.json');
+  const digest = text => createHash('sha256').update(text).digest('hex');
+  const record = { sha256: digest('masked'), derivedFrom: { name: original, sha256: digest('source') } };
+  const save = (row, extra = {}) => fs.writeFileSync(ledger, JSON.stringify({ files: { [mapped]: row, ...extra } }));
+  fs.writeFileSync(image, 'masked');
+  save(record);
+  const checked = groupEvidenceChecker(root);
+  statCalls.length = 0;
+  for (let i = 0; i < 32; i++) {
+    checked.check(original, true);
+    checked.check(mapped, true);
+  }
+  assert.equal(statCalls.filter(file => file === image).length, 1);
+  assert.equal(statCalls.filter(file => file === path.join(root, original)).length, 1);
+  save(record, { 'evidence/other.webp': { sha256: digest('other') } });
+  checked.recheck();
+  save({ ...record, sha256: digest('revoked') });
+  assert.throws(checked.recheck, /Evidence changed/);
+  save({ ...record, derivedFrom: { ...record.derivedFrom, sha256: digest('other source') } });
+  assert.throws(checked.recheck, /Evidence changed/);
+  save(record);
+  fs.writeFileSync(path.join(root, original), 'new source');
+  assert.throws(checked.recheck, /Evidence changed/);
+  fs.unlinkSync(path.join(root, original));
+  fs.writeFileSync(image, 'MASKED');
+  assert.throws(checked.recheck, /Evidence changed/);
+});
+
+test('passing plain attachments are rechecked once per path including empty or missing evidence', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-attachment-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, 'proof.log');
+  fs.writeFileSync(file, 'ready');
+  const checker = groupEvidenceChecker(root);
+  const inspect = t.mock.method(fs, 'lstatSync');
+  for (let i = 0; i < 50; i++) checker.check('proof.log', true);
+  checker.recheck();
+  assert.equal(inspect.mock.calls.filter(call => call.arguments[0] === file).length, 3);
+  fs.renameSync(file, file + '.old');
+  fs.writeFileSync(file, 'other');
+  assert.throws(checker.recheck, /Evidence changed/);
+  fs.writeFileSync(file, '');
+  assert.throws(checker.recheck, /Empty passing evidence/);
+  fs.unlinkSync(file);
+  assert.throws(checker.recheck, /Missing artifact/);
+});
+
+test('Markdown evidence opened after a path replacement cannot borrow the original metadata', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-replaced-evidence-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, 'proof.md');
+  fs.writeFileSync(file, '# Original\nObserved');
+  const open = fs.openSync;
+  const swap = t.mock.method(fs, 'openSync', (name, flags, ...args) => {
+    if (name === file && typeof flags === 'number') {
+      fs.renameSync(file, file + '.saved');
+      fs.writeFileSync(file, '# Foreign\nObserved');
+    }
+    return open(name, flags, ...args);
+  });
+  assert.throws(() => groupEvidenceChecker(root).check('proof.md#foreign', true), /Evidence changed/);
+  swap.mock.restore();
+  assert.equal(fs.readFileSync(file, 'utf8'), '# Foreign\nObserved');
+});
+
+test('recheck resolves every image spelling that could switch its restored evidence folder', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-restored-spellings-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const upper = path.join(root, 'EVIDENCE'), lower = path.join(root, 'evidence');
+  fs.mkdirSync(upper);
+  fs.writeFileSync(path.join(upper, 'chart.webp'), 'masked');
+  const sha256 = createHash('sha256').update('masked').digest('hex');
+  fs.writeFileSync(path.join(root, 'masking.json'), JSON.stringify({ files: {
+    'EVIDENCE/chart.webp': { sha256, derivedFrom: { name: 'evidence/chart.png', sha256 } },
+  } }));
+  // Exercise the same missing-lowercase lookup on case-insensitive volumes.
+  const stat = fs.lstatSync;
+  let restoredOnly = true;
+  t.mock.method(fs, 'lstatSync', (file, ...args) =>
+    restoredOnly && file === lower ? undefined : stat(file, ...args));
+  const direct = groupEvidenceChecker(root), archived = groupEvidenceChecker(root);
+  direct.check('EVIDENCE/chart.webp', true);
+  direct.check('evidence/chart.webp', true);
+  archived.check('evidence/chart.png', true);
+  direct.recheck();
+  archived.recheck();
+  if (!fs.existsSync(lower)) {
+    fs.mkdirSync(lower);
+    fs.writeFileSync(path.join(lower, 'chart.webp'), 'masked');
+  }
+  restoredOnly = false;
+  assert.throws(direct.recheck, /Evidence changed.*evidence\/chart.webp/);
+  assert.throws(archived.recheck, /Evidence changed.*evidence\/chart.webp/);
 });
 
 test('numbered heading collisions keep their GitHub-style suffixes independent of HTML anchors', async () => {

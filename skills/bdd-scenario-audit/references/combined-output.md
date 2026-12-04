@@ -21,4 +21,8 @@
 }
 ```
 
-每項業務或 UI 承諾各記一筆。例：取消退款後仍看到原訂單，可在 `covered` 記「R2｜UI流程｜refund.feature OR-03｜取消後顯示原訂單」。若 R1 還要求已出貨訂單拒絕退款，且全範圍查無斷言，則 R1 記入 `missing`，在 `findings` 列必修並判 `FAIL`。依據缺失填 `unknown` 與 `pending`，已確認不適用則於 `notApplicable` 交代理由。`sources` 保留各來源的路徑與版本。
+`sources` 各記一次需求／規範的位置與版本。用同一條號及子條件識別各項承諾，讓 `coverage`、`findings` 與 `pending` 可互查。每項承諾只歸入一種覆蓋判定。
+
+- `covered` 記 Feature／ID 與斷言，如「R2 取消｜UI流程｜refund.feature OR-03｜仍顯示原訂單」。Outline 分支可附例表列。
+- `missing` 記完整範圍仍缺的預期，如「R1 拒絕｜業務邏輯｜已出貨訂單拒絕退款」。`findings` 用同一識別指出必修、依據與補法，整體判 `FAIL`。
+- `unknown` 標明哪個子條件仍待判定，`pending` 以同一識別寫要補的資料。`notApplicable` 附需求依據。不重貼共用原文或整份 lint JSON；保留實際問題及可回查位置。

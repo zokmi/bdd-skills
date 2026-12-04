@@ -7,6 +7,52 @@ import { pathToFileURL } from 'node:url';
 import { commitInfo, isAncestor, sameRemoteUrl, reachableCommits, repoIdentity, selectedCommitPaths, testedChanges } from '../scripts/lib/verification-git.mjs';
 import { fixture, localVerification } from './verification-fixture.mjs';
 
+test('verification fingerprints keep Git defaults across prefix, rename, hunk, binary and encoding settings', async t => {
+  const { repo, git, output } = fixture(t);
+  const write = (file, bytes) => fs.writeFileSync(path.join(repo, file), bytes);
+  const rows = Array.from({ length: 32 }, (_, i) => 'line ' + i);
+  write('rename-before', 'unchanged\n');
+  write('binary', Buffer.from([0, 1, 2]));
+  write('spaced.txt', rows.join('\n') + '\n');
+  git('add', '.');
+  git('commit', '-qm', 'baseline');
+  fs.renameSync(path.join(repo, 'rename-before'), path.join(repo, 'rename-after'));
+  write('binary', Buffer.from([0, 3, 4]));
+  rows[6] = 'first';
+  rows[15] = 'second';
+  write('spaced.txt', rows.join('\n') + '\n');
+  git('add', '-A');
+  git('commit', '-qm', 'café');
+  const head = git('rev-parse', 'HEAD');
+  const original = (await commitInfo(repo, [head]))[0];
+  assert.equal(original.subject, 'café');
+  function legacyPatchId(abbrev) {
+    const diff = execFileSync('git', ['-C', repo, '-c', 'core.abbrev=' + abbrev, '-c', 'diff.noprefix=false',
+      '-c', 'diff.renames=true', '-c', 'diff.interHunkContext=0', 'show', '--format=', head]);
+    return execFileSync('git', ['patch-id', '--stable'], { input: diff, encoding: 'utf8' }).split(' ')[0];
+  }
+  assert.equal(original.patchId, legacyPatchId('auto'));
+  const oldCustomId = legacyPatchId('12');
+  assert.notEqual(oldCustomId, original.patchId);
+  for (const [name, setting] of [['diff.noprefix', 'true'], ['diff.renames', 'false'],
+    ['diff.interHunkContext', '12'], ['core.abbrev', '12'], ['i18n.logOutputEncoding', 'latin1']]) {
+    git('config', name, setting);
+    assert.deepEqual((await commitInfo(repo, [head]))[0], original, name);
+    git('config', '--unset', name);
+  }
+  const verify = localVerification(t, repo, output);
+  const round = await verify(0, '--record', '--commits', head, '--passed', '1');
+  git('switch', '--detach', '--quiet', head + '^');
+  git('commit', '--allow-empty', '-qm', 'new parent');
+  git('cherry-pick', head);
+  assert.equal((await verify(1, '--check')).commits[0].status, 'patch');
+  round.commits[0].patchId = oldCustomId;
+  fs.writeFileSync(path.join(output, 'verification.json'), JSON.stringify({ rounds: [round] }));
+  const historical = await verify(1, '--check');
+  assert.equal(historical.commits[0].status, 'subject');
+  assert.equal(historical.verdict, 'rerun');
+});
+
 test('history retains raw Git paths and patch identity across local diff settings', async t => {
   const { repo, git } = fixture(t);
   const file = path.join(repo, 'observed.data');

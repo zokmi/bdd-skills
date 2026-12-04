@@ -5,31 +5,43 @@ import { parseArgs } from 'node:util';
 import { allocateSlot, parsePorts } from './loopback-slot.mjs';
 import { writeNewFile } from './write-new-file.mjs';
 
-function existingFile(input, label) {
+function existingFile(input, label, cwd) {
   if (input === undefined) return;
-  const file = path.resolve(input);
+  const file = path.resolve(cwd, input);
   const stat = fs.statSync(file, { throwIfNoEntry: false });
   if (!stat?.isFile() || !stat.size) throw new Error(label + ' must be an existing, nonempty file.');
   return file;
 }
 
-export async function prepareWorktreeCli(args) {
-  const { values } = parseArgs({ args, options: {
-    ports: { type: 'string', multiple: true }, 'output-dir': { type: 'string' },
-    isolate: { type: 'boolean' }, 'keep-original-ports': { type: 'boolean' },
-    'storage-state': { type: 'string' }, 'cli-path': { type: 'string' }, manifest: { type: 'string' },
-    brief: { type: 'boolean' },
-  } });
+const singleOptions = {
+  ports: { type: 'string', multiple: true }, 'output-dir': { type: 'string' },
+  isolate: { type: 'boolean' }, 'keep-original-ports': { type: 'boolean' }, 'keep-port': { type: 'string', multiple: true },
+  'storage-state': { type: 'string' }, 'cli-path': { type: 'string' }, manifest: { type: 'string' },
+  brief: { type: 'boolean' },
+};
+
+async function prepare(values, cwd) {
   const ports = parsePorts(values.ports ?? []);
   if (!ports.length || !values['output-dir']) throw new Error('Expected --ports and --output-dir.');
-  const state = existingFile(values['storage-state'], 'StorageState');
-  const cliPath = existingFile(values['cli-path'], 'CliPath');
-  const output = path.resolve(values['output-dir']);
+  const state = existingFile(values['storage-state'], 'StorageState', cwd);
+  const cliPath = existingFile(values['cli-path'], 'CliPath', cwd);
+  const output = path.resolve(cwd, values['output-dir']);
   if (values.manifest === '') throw new Error('Expected a file path for --manifest.');
-  const manifest = values.manifest && path.resolve(values.manifest);
+  const manifest = values.manifest && path.resolve(cwd, values.manifest);
   if (values.brief && !manifest) throw new Error('--brief requires --manifest.');
   if (manifest && fs.lstatSync(manifest, { throwIfNoEntry: false })) throw new Error('Manifest already exists: ' + manifest);
-  const preflight = await allocateSlot({ ports, isolate: values.isolate, keepOriginalPorts: values['keep-original-ports'] });
+  // mkdir(output, recursive) creates output and its ancestors, but not an unrelated manifest directory.
+  if (manifest) {
+    const parent = path.dirname(manifest);
+    const relative = path.relative(parent, output);
+    if ((path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep)) &&
+        !fs.statSync(parent, { throwIfNoEntry: false })?.isDirectory()) throw new Error('Manifest directory does not exist: ' + parent);
+  }
+  const existingOutput = fs.statSync(output, { throwIfNoEntry: false });
+  if (existingOutput && !existingOutput.isDirectory()) throw new Error('Output must be a directory: ' + output);
+  const preflight = await allocateSlot({
+    cwd, ports, isolate: values.isolate, keepOriginalPorts: values['keep-original-ports'], keepPorts: values['keep-port'],
+  });
   const isolationId = 'bdd-cli-' + randomUUID().replaceAll('-', '');
   const configPath = path.join(output, isolationId + '.json');
   const config = {
@@ -38,23 +50,51 @@ export async function prepareWorktreeCli(args) {
   };
   const status = 'configuration-only';
   const { isolated, ip, occupied, portMappings, effectivePorts } = preflight;
-  const prepared = JSON.stringify({
+  const prepared = {
     isolationId, configPath, ports, portMappings, effectivePorts, preflight, status,
-    verificationRequired: ['獨立 Playwright CLI 工作階段與瀏覽器', '前端及 API 的實際目標 IP、本輪有效埠與受測版本', '帳號及資料範圍隔離'],
+    verificationRequired: ['獨立 Playwright CLI 工作階段與瀏覽器', '前端及 API 的實際目標 IP、本輪有效埠與受測版本', '帳號、資料可見範圍與衝突寫入的隔離或順序'],
     ...(state ? { storageState: state } : {}),
     ...(cliPath ? { cliPath } : {}),
-  });
+  };
   fs.mkdirSync(output, { recursive: true });
   const fd = fs.openSync(configPath, 'wx', 0o600);
   try {
     try { fs.writeFileSync(fd, JSON.stringify(config, null, 2)); } finally { fs.closeSync(fd); }
-    if (manifest) writeNewFile(manifest, prepared + '\n', 0o600);
+    if (manifest) writeNewFile(manifest, JSON.stringify(prepared) + '\n', 0o600);
   } catch (error) {
     fs.unlinkSync(configPath);
     throw error;
   }
-  console.log(values.brief ? JSON.stringify({
+  return values.brief ? {
     manifest, isolationId, configPath, status, isolated, ip, occupied, portMappings, effectivePorts,
-  }) : prepared);
+  } : prepared;
+}
+
+export async function prepareWorktreeCli(args) {
+  const { values } = parseArgs({ args, options: { ...singleOptions, batch: { type: 'string' } } });
+  if (values.batch === undefined) {
+    console.log(JSON.stringify(await prepare(values, process.cwd())));
+    return 0;
+  }
+  if (!values.batch || Object.keys(values).length !== 1) throw new Error('--batch requires one JSON file and no single-session options.');
+  const file = path.resolve(values.batch);
+  const requests = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(fs.readFileSync(file)));
+  if (!Array.isArray(requests) || !requests.length) throw new Error('Expected a nonempty array of { cwd, args } preparations.');
+  const completed = [];
+  for (const request of requests) {
+    let cwd = null;
+    try {
+      if (!request || typeof request.cwd !== 'string' || !request.cwd.trim() || !Array.isArray(request.args) ||
+          !request.args.every(arg => typeof arg === 'string')) throw new Error('Expected a preparation with cwd and an args array.');
+      cwd = path.resolve(path.dirname(file), request.cwd);
+      const { values } = parseArgs({ args: request.args, options: singleOptions });
+      completed.push(await prepare(values, cwd));
+    } catch (error) {
+      const item = completed.length + 1;
+      console.log(JSON.stringify({ completed, failed: { item, cwd, error: error.message }, remaining: requests.length - item }));
+      return 2;
+    }
+  }
+  console.log(JSON.stringify({ completed }));
   return 0;
 }

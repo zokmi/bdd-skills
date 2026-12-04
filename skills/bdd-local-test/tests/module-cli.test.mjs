@@ -484,7 +484,8 @@ test('batch output reuses a clean revision for path selection and rechecks it be
     const result = await invokeCli(t, ['quality-plan', ...args(output, base)], trace);
     const starts = fs.readFileSync(trace, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line)).filter(e => e.event === 'start');
     const diffRanges = starts.filter(e => e.argv.includes('diff')).map(e => e.argv.slice(e.argv.indexOf('-z') + 1));
-    return { result, output, statuses: starts.filter(e => e.argv.includes('status')).length, diffRanges };
+    return { result, output, statuses: starts.filter(e => e.argv.includes('status')).length, diffRanges,
+      baseLookups: starts.filter(e => e.argv.includes('HEAD^{commit}') || e.argv.includes('HEAD^^{commit}')).map(e => e.argv) };
   };
   const clean = await run('clean', 'HEAD^');
   assert.equal(clean.result.status, 0, clean.result.stderr);
@@ -493,11 +494,30 @@ test('batch output reuses a clean revision for path selection and rechecks it be
   assert.deepEqual(saved.revision, { head, dirtySha256: null });
   assert.equal(clean.statuses, 2);
   assert.deepEqual(clean.diffRanges, [[parent, head, '--']]);
+  assert.equal(clean.baseLookups.length, 1);
+  assert.ok(clean.baseLookups[0].includes('--show-toplevel') && clean.baseLookups[0].includes('HEAD^^{commit}'));
+  const invalidTrace = path.join(tmp, 'invalid.ndjson');
+  const invalid = await invokeCli(t, ['quality-plan', ...args(clean.output, 'HEAD^'), '--review-risk', 'invalid'], invalidTrace);
+  assert.equal(invalid.status, 1);
+  assert.match(invalid.stderr, /--review-risk/);
+  assert.equal(fs.existsSync(invalidTrace), false);
 
   const empty = await run('same-head', 'HEAD');
   assert.match(empty.result.stderr, /must reference a changed non-Feature path/);
   assert.equal(fs.existsSync(empty.output), false);
   assert.equal(empty.statuses, 1);
+
+  const visible = path.join(repo, 'plan.json'), exclude = path.join(repo, '.git/info/exclude');
+  fs.mkdirSync(path.dirname(exclude), { recursive: true });
+  fs.writeFileSync(exclude, '/plan.json\n');
+  const originalRead = fs.readFileSync;
+  const unignore = t.mock.method(fs, 'readFileSync', function(file, ...options) {
+    if (file === checks) fs.writeFileSync(exclude, '');
+    return originalRead.call(this, file, ...options);
+  });
+  try { assert.throws(() => qualityPlan(args(visible, 'HEAD^')), /Git 忽略/); }
+  finally { unignore.mock.restore(); }
+  assert.equal(fs.existsSync(visible), false);
 
   const late = path.join(tmp, 'late.json');
   const read = fs.readFileSync;
@@ -1176,6 +1196,10 @@ test('stored preview reads requested Features in order once and returns engineer
     for (const section of ['features', 'requires-full-feature']) {
       assert.throws(() => qualityPlan(['--read-preview', file, '--sha256',
         createHash('sha256').update(malformed).digest('hex'), '--section', section]), /無效的選測預覽檔/);
+    }
+    if (typeof row?.feature !== 'string' || !row.feature.trim()) {
+      assert.throws(() => qualityPlan(['--read-preview', file, '--sha256', createHash('sha256').update(malformed).digest('hex'),
+        '--feature', 'missing.feature']), /無效的選測預覽檔：Feature 路徑/);
     }
   }
   assert.deepEqual(output, []);

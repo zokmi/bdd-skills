@@ -39,27 +39,27 @@ class MissingArtifact extends Error {
   }
 }
 
-export function artifact(root, reference, literal = false, requireContent = false) {
+export function artifact(root, reference, literal = false, requireContent = false, withStat = false) {
   const name = literal ? reference : reference?.split('#', 1)[0];
   if (!name || path.win32.isAbsolute(name) || name.includes(':')) throw new Error('Unsafe artifact path: ' + reference);
   const relativeName = name.replaceAll('\\', '/');
   const folder = relativeName.split('/', 1)[0];
-  if (folder.toLowerCase() !== 'evidence') return checkedArtifact(root, relativeName, reference, requireContent);
+  if (folder.toLowerCase() !== 'evidence') return checkedArtifact(root, relativeName, reference, requireContent, withStat);
   const requested = path.join(root, folder);
   // Backtracking may remove the first folder from the resolved path entirely.
   if (/\/\.\.(?:\/|$)/.test(relativeName)) {
-    if (fs.lstatSync(requested, { throwIfNoEntry: false })) return checkedArtifact(root, relativeName, reference, requireContent);
+    if (fs.lstatSync(requested, { throwIfNoEntry: false })) return checkedArtifact(root, relativeName, reference, requireContent, withStat);
   } else {
-    try { return checkedArtifact(root, relativeName, reference, requireContent); }
+    try { return checkedArtifact(root, relativeName, reference, requireContent, withStat); }
     catch (error) {
       if (!(error instanceof MissingArtifact) || (error.file !== requested && error.file !== path.normalize(root))) throw error;
     }
   }
   const actual = evidenceFolder(root) ?? folder;
-  return checkedArtifact(root, actual + relativeName.slice(folder.length), reference, requireContent);
+  return checkedArtifact(root, actual + relativeName.slice(folder.length), reference, requireContent, withStat);
 }
 
-function checkedArtifact(root, relativeName, reference, requireContent) {
+function checkedArtifact(root, relativeName, reference, requireContent, withStat) {
   const file = path.resolve(root, relativeName);
   const relative = path.relative(root, file);
   if (!withinRoot(relative) || file === root) throw new Error('Artifact escapes outputDir: ' + reference);
@@ -67,13 +67,13 @@ function checkedArtifact(root, relativeName, reference, requireContent) {
   const absoluteRoot = path.isAbsolute(root);
   let current = path.normalize(root);
   for (let index = 0; ; index++) {
-    const stat = fs.lstatSync(current, { throwIfNoEntry: false });
+    const stat = fs.lstatSync(current, { throwIfNoEntry: false, bigint: withStat && index === parts.length });
     if (!stat) throw new MissingArtifact(reference, current);
     if (stat.isSymbolicLink()) throw new Error('Linked artifact not accepted: ' + reference);
     if (index === parts.length) {
       if (!stat.isFile()) throw new Error('Missing artifact: ' + reference);
       if (requireContent && !stat.size) throw new Error('Empty passing evidence: ' + reference);
-      return file;
+      return withStat ? { file, stat } : file;
     }
     current = absoluteRoot && index + 1 === parts.length ? file : path.join(current, parts[index]);
   }
@@ -88,98 +88,126 @@ function archivedImage(ledger, original) {
     typeof source.sha256 === 'string' && /^[a-f\d]{64}$/i.test(source.sha256) ? webp : null;
 }
 
-const minSharedFragments = 32;
+const markdownUtf8 = new TextDecoder('utf-8', { fatal: true });
+const changedEvidence = name => new Error('Evidence changed during summary: ' + name);
 
-function sharedMarkdownPaths(rows) {
-  const shared = new Map();
-  let references = 0;
-  for (const row of rows) {
-    references += row.evidence.length;
-    if (references >= minSharedFragments) break;
-  }
-  if (references < minSharedFragments) return shared;
-  const counts = new Map();
-  for (const row of rows) {
-    for (const reference of row.evidence) {
-      const hash = reference.indexOf('#');
-      if (hash < 0) continue;
-      const name = reference.slice(0, hash);
-      if (shared.has(name) || !/\.(?:md|markdown)$/i.test(name)) continue;
-      const count = (counts.get(name) ?? 0) + 1;
-      if (count === minSharedFragments) {
-        counts.delete(name);
-        shared.set(name, null);
-      } else counts.set(name, count);
-    }
-  }
-  return shared;
+function sameEvidenceVersion(a, b) {
+  return a && b && a.dev === b.dev && a.ino === b.ino && a.size === b.size &&
+    a.ctimeNs === b.ctimeNs && a.mtimeNs === b.mtimeNs;
+}
+
+function readObserved({ file, stat }, read) {
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    if (!sameEvidenceVersion(stat, fs.fstatSync(fd, { bigint: true }))) throw changedEvidence(file);
+    const value = read(fd);
+    if (!sameEvidenceVersion(stat, fs.fstatSync(fd, { bigint: true }))) throw changedEvidence(file);
+    return value;
+  } finally { fs.closeSync(fd); }
 }
 
 export function evidenceChecker(root) {
-  return groupEvidenceChecker(root, []).check;
+  return groupEvidenceChecker(root, { forSummary: false }).check;
 }
 
-export function groupEvidenceChecker(root, rows) {
+export function groupEvidenceChecker(root, { forSummary = true } = {}) {
   let ledger;
-  const checked = new Set();
-  const sections = new Map();
-  const shared = sharedMarkdownPaths(rows);
-  // An ordinary spelling such as ./REPORT.md may parse a shared report first.
-  // This key only selects which bytes to hash; each spelling still goes through artifact.
-  const relativeKey = file => evidencePathKey(path.relative(root, file).split(path.sep).join('/'));
-  const sharedFiles = new Set(Array.from(shared.keys(), name => relativeKey(path.resolve(root, name.replaceAll('\\', '/')))));
+  const images = new Map(), conversions = new Map();
+  const sections = new Map(), spellings = new Map();
+  const passing = new Set(), attachments = new Map();
   function check(reference, passed) {
     const hash = reference.indexOf('#');
-    const name = shared.size && hash !== -1 ? reference.slice(0, hash) : null;
-    let file = shared.get(name), converted = false;
-    if (!file) {
-      try { file = artifact(root, reference, false, passed); }
+    const name = hash < 0 ? reference : reference.slice(0, hash);
+    let converted = forSummary ? conversions.get(name)?.mapped : undefined;
+    let observed = spellings.get(converted ?? name);
+    if (!observed) {
+      try { observed = artifact(root, reference, false, passed, true); }
       catch (error) {
         if (!(error instanceof MissingArtifact)) throw error;
-        const original = path.posix.normalize(reference.split('#', 1)[0].replaceAll('\\', '/'));
+        const original = path.posix.normalize(name.replaceAll('\\', '/'));
         if (!/^evidence\/.*\.(?:png|jpe?g|bmp)$/is.test(original)) throw error;
         ledger ??= readMaskLedger(root);
         const mapped = archivedImage(ledger, original);
         if (!mapped) throw error;
-        file = artifact(root, mapped, true, passed);
-        converted = true;
+        observed = artifact(root, mapped, true, passed, true);
+        conversions.set(name, { original, mapped, sourceHash: maskRecord(ledger, mapped).derivedFrom.sha256 });
+        converted = mapped;
       }
-      // The exact spelling has passed artifact's scope, link and file checks.
-      if (shared.has(name)) shared.set(name, file);
     }
+    const { file, stat: before } = observed;
+    if (passed && !before.size) throw new Error('Empty passing evidence: ' + reference);
+    if (forSummary && passed) passing.add(file);
+    if (forSummary && (passed || converted)) spellings.set(converted ?? name, observed);
     if (hash !== -1 && /\.(?:md|markdown)$/i.test(file)) {
       let fragment;
       try { fragment = decodeURIComponent(reference.slice(hash + 1)); }
       catch { throw new Error('Invalid Markdown evidence fragment: ' + reference); }
-      if (!sections.has(file)) {
-        const bytes = fs.readFileSync(file);
+      let section = sections.get(file);
+      if (!section) {
+        const bytes = readObserved(observed, fs.readFileSync);
         let markdown;
-        try { markdown = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+        try { markdown = markdownUtf8.decode(bytes); }
         catch { throw new Error('Invalid UTF-8 Markdown evidence: ' + file); }
-        sections.set(file, { anchors: markdownAnchors(markdown),
-          sha256: sharedFiles.size && sharedFiles.has(relativeKey(file))
-            ? createHash('sha256').update(bytes).digest('hex').toUpperCase() : null });
+        section = { anchors: markdownAnchors(markdown),
+          digest: forSummary && createHash('sha256').update(bytes).digest('hex').toUpperCase() };
+        if (attachments.has(file) && attachments.get(file) !== section.digest) throw changedEvidence(file);
+        sections.set(file, section);
       }
-      if (!fragment || !sections.get(file).anchors.has(fragment)) throw new Error('Missing Markdown evidence anchor: ' + reference);
+      if (!fragment || !section.anchors.has(fragment)) throw new Error('Missing Markdown evidence anchor: ' + reference);
+      if (forSummary) spellings.set(name, observed);
     }
-    if ((!passed && !converted) || !isEvidenceImage(file) || checked.has(file)) return;
+    if (!passed && !converted) return;
+    if (!isEvidenceImage(file)) {
+      if (forSummary && !sections.has(file) && !attachments.has(file)) {
+        attachments.set(file, readObserved(observed, sha256File));
+      }
+      return;
+    }
+    if (images.has(file)) return;
     ledger ??= readMaskLedger(root);
     const relative = path.relative(root, file).split(path.sep).join('/');
     const record = maskRecord(ledger, relative);
     if (!/^evidence\//i.test(relative) || typeof record?.sha256 !== 'string' ||
-        record.sha256.toUpperCase() !== sha256File(file)) throw new Error('Invalid image masking: ' + reference);
-    checked.add(file);
+        record.sha256.toUpperCase() !== readObserved(observed, sha256File)) throw new Error('Invalid image masking: ' + reference);
+    images.set(file, { relative, digest: record.sha256.toUpperCase() });
   }
   function recheck() {
-    if (!shared.size) return;
-    const files = new Map();
-    for (const [name, file] of shared) {
-      if (!file) continue;
-      if (artifact(root, name) !== file) throw new Error('Evidence changed during summary: ' + name);
-      if (!files.has(file)) files.set(file, name);
+    // Ordinary spellings go straight through path.resolve before the first filesystem
+    // probe. Only an evidence/ prefix can choose another folder at recheck time.
+    const resolved = new Map();
+    for (const [name, { file }] of spellings) {
+      if (!/^evidence(?:[\\/]|$)/i.test(name)) {
+        if (resolved.has(file)) continue;
+      }
+      const observed = artifact(root, name, true, passing.has(file), true);
+      if (observed.file !== file) throw changedEvidence(name);
+      resolved.set(file, observed);
     }
-    for (const [file, name] of files) {
-      if (sha256File(file) !== sections.get(file).sha256) throw new Error('Evidence changed during summary: ' + name);
+    function checkDigest(file, expected) {
+      const current = resolved.get(file);
+      // Even a stable inode can be rewritten with the same size in one filesystem
+      // clock tick. Hash once per distinct file after checking all its references.
+      if (readObserved(current, sha256File) !== expected ||
+          !sameEvidenceVersion(current.stat, fs.lstatSync(file, { bigint: true, throwIfNoEntry: false }))) throw changedEvidence(file);
+    }
+    for (const [file, { digest }] of sections) checkDigest(file, digest);
+    for (const [file, digest] of attachments) if (!sections.has(file)) checkDigest(file, digest);
+    if (!images.size) return;
+    const current = readMaskLedger(root);
+    for (const [name, { original, mapped, sourceHash }] of conversions) {
+      try { artifact(root, name, true); }
+      catch (error) {
+        if (!(error instanceof MissingArtifact)) throw error;
+        if (archivedImage(current, original) === mapped && maskRecord(current, mapped).derivedFrom.sha256 === sourceHash) continue;
+      }
+      throw changedEvidence(name);
+    }
+    for (const [file, { relative, digest }] of images) {
+      const currentHash = maskRecord(current, relative)?.sha256;
+      if (typeof currentHash !== 'string' || currentHash.toUpperCase() !== digest) {
+        throw changedEvidence(relative);
+      }
+      checkDigest(file, digest);
     }
   }
   return { check, recheck };

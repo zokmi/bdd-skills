@@ -69,6 +69,11 @@ export async function withAllocationLocks(registryDir, commonDir, callback) {
     child.stdin.write('listeners\n');
     return JSON.parse(await response);
   }
+  async function readNames(pids) {
+    const response = readLine('names');
+    child.stdin.write('names ' + pids.join(' ') + '\n');
+    return new Map(JSON.parse(await response).map(({ pid, name }) => [pid, name]));
+  }
   async function publish(changes) {
     // Delegate *both* writes to the process holding the OS locks. If it dies,
     // a delayed allocation callback cannot overwrite a subsequent owner's files.
@@ -78,7 +83,7 @@ export async function withAllocationLocks(registryDir, commonDir, callback) {
   }
   try {
     await expectLine('ready');
-    return await callback(publish, readListeners);
+    return await callback(publish, readListeners, readNames);
   } finally {
     child.stdin.end();
     lines.close();

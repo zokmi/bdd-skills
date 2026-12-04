@@ -27,9 +27,9 @@ let shared;
 const clean = dir => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
 after(() => { if (shared) clean(shared.dir); });
 
-function fixture(t, { mutableSlot = false } = {}) {
-  const { dir, root, other, profile, file, slot } = mutableSlot ? checkoutPaths() : (shared ??= checkoutPaths());
-  if (mutableSlot) t.after(() => clean(dir));
+function fixture(t, { privateCheckout = false } = {}) {
+  const { dir, root, other, profile, file, slot } = privateCheckout ? checkoutPaths() : (shared ??= checkoutPaths());
+  if (privateCheckout) t.after(() => clean(dir));
   const checkout = { root, gitDir: dir, isWorktree: true };
   const proc = (pid, parentPid, name, commandLine) => ({
     pid, parentPid, name, executablePath: '', commandLine, created: String(100000 + pid),
@@ -122,7 +122,7 @@ test('requires exact listener ownership and selects the worktree browser profile
 });
 
 test('main checkout needs isolation and an invalid slot fails before process enumeration', async t => {
-  const { stop, checkout, host, slot } = fixture(t, { mutableSlot: true });
+  const { stop, checkout, host, slot } = fixture(t, { privateCheckout: true });
   checkout.isWorktree = false;
   host.listProcesses = async () => { throw new Error('unexpected process access'); };
   const report = await stop();
@@ -188,9 +188,57 @@ test('foreign listeners do not block a newer launcher that reused their parent P
   const { stop, processes } = fixture(t);
   const foreign = processes.find(p => p.pid === 105);
   foreign.parentPid = 100;
-  foreign.created = '99999';
+  // Adjacent Windows FILETIME ticks are indistinguishable as JavaScript Numbers.
+  foreign.created = '133456789000000000';
+  processes.find(p => p.pid === 100).created = '133456789000000001';
+  processes.find(p => p.pid === 101).created = '133456789000000002';
   const preview = await stop({ dryRun: true });
   assert.deepEqual(preview.stopped.map(p => p.killedRootPid), [100]);
+});
+
+test('paths through a worktree directory link cannot establish ownership', async t => {
+  const { stop, checkout, processes } = fixture(t, { privateCheckout: true });
+  const outside = path.join(checkout.gitDir, 'external');
+  fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(outside, 'app.js'), 'fixture');
+  const linked = path.join(checkout.root, 'linked');
+  fs.symlinkSync(outside, linked, process.platform === 'win32' ? 'junction' : 'dir');
+  processes.find(p => p.pid === 101).commandLine = 'node "' + path.join(linked, 'app.js') + '"';
+  processes.find(p => p.pid === 102).commandLine = 'chrome --user-data-dir="' + linked + '"';
+  const preview = await stop({ dryRun: true });
+  assert.deepEqual(preview.stopped, []);
+  assert.deepEqual(preview.browsers, []);
+});
+
+test('an unterminated command-line quote cannot identify a listener as owned', async t => {
+  const { stop, checkout, processes } = fixture(t);
+  processes.find(p => p.pid === 101).commandLine = 'node "' + path.join(checkout.root, 'app.js');
+  const preview = await stop({ dryRun: true });
+  assert.deepEqual(preview.stopped, []);
+  assert.ok(preview.skipped.some(row => row.pid === 101));
+});
+
+test('an owned browser may have an IPv6 debugging listener unless it also serves the slot', async t => {
+  const { stop, listeners } = fixture(t);
+  listeners.push({ address: '::1', port: 9222, pid: 102 });
+  assert.deepEqual((await stop({ dryRun: true })).browsers.map(row => row.pid), [102]);
+  listeners.push({ address: '127.0.0.5', port: 9333, pid: 102 });
+  const shared = await stop({ dryRun: true });
+  assert.deepEqual(shared.browsers, []);
+  assert.ok(shared.skipped.some(row => row.pid === 102));
+});
+
+test('post-stop verification waits for the port even after the target PID has gone', async t => {
+  const { stop, host, listeners } = fixture(t);
+  let scans = 0;
+  host.listProcessIdentities = async () => [];
+  host.listListeners = async () => {
+    if (++scans === 1) return listeners;
+    return scans === 2 ? [{ address: '127.0.0.5', port: 4200, pid: 999 }] : [];
+  };
+  const result = await stop();
+  assert.equal(scans, 3);
+  assert.deepEqual(result.remaining, []);
 });
 
 test('a listener on multiple ports resolves ownership only once per process', async t => {

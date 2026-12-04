@@ -1,15 +1,15 @@
-import { constants, createReadStream, statSync } from 'node:fs';
-import { copyFile, link, lstat, mkdir, realpath, unlink } from 'node:fs/promises';
+import { closeSync, constants, createReadStream, fstatSync, openSync, readSync, statSync } from 'node:fs';
+import { link, lstat, mkdir, open, realpath, unlink } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { appendIndexEvents, previousArchives, withIndexLock } from './archive-index.mjs';
-import { git, hashStream } from './archive-pack.mjs';
+import { git, hashBytes, hashStream } from './archive-pack.mjs';
 import { byteLimit, entryLimit, manifestLimit, safePathComponent, sequentialReadOptions } from './archive-limits.mjs';
 import { loadBddOutputConfig } from './bdd-output-config.mjs';
 
-async function statIfPresent(file) {
-  try { return await lstat(file); }
+async function statIfPresent(file, options) {
+  try { return await lstat(file, options); }
   catch (error) { if (error.code !== 'ENOENT') throw error; return null; }
 }
 
@@ -119,32 +119,144 @@ export async function archiveLocation({ options, settings, worktrees, topic, com
   return { root, rootSource, target, index };
 }
 
-async function publish(temporary, location, created) {
+function sameArchive(version, current, checkChangeTime = true) {
+  return current?.isFile() && version.dev === current.dev && version.ino === current.ino &&
+    version.size === current.size && version.mtimeNs === current.mtimeNs &&
+    (!checkChangeTime || version.ctimeNs === current.ctimeNs);
+}
+
+async function unlinkOwned(file, version, checkChangeTime = true) {
+  if (sameArchive(version, await statIfPresent(file, { bigint: true }), checkChangeTime)) {
+    await unlink(file).catch(err => { if (err.code !== 'ENOENT') throw err; });
+  }
+}
+
+async function publishFile(temporary, target, verified) {
+  if (!sameArchive(verified.version, await statIfPresent(temporary, { bigint: true }))) {
+    throw new Error('發布前封存檔已變動：' + temporary);
+  }
+  try {
+    await link(temporary, target);
+  } catch (err) {
+    if (err.code === 'EEXIST') throw new Error(`封存檔已存在：${target}`);
+    if (!['ENOTSUP', 'EOPNOTSUPP', 'EPERM', 'EXDEV', 'EMLINK', 'ENOSYS'].includes(err.code)) throw err;
+    return copyVerifiedFile(temporary, target, verified);
+  }
+  const saved = await lstat(target, { bigint: true });
+  // Creating our hard link changes ctime on POSIX.
+  if (!sameArchive(verified.version, saved, false)) throw new Error('發布期間封存檔已變動：' + target);
+  return saved;
+}
+
+const smallCopyLimit = 256 * 1024;
+
+function readCopyBytes(fd, size) {
+  const bytes = Buffer.allocUnsafe(size);
+  let offset = 0;
+  while (offset < size) {
+    const count = readSync(fd, bytes, offset, size - offset, offset);
+    if (!count) break;
+    offset += count;
+  }
+  return bytes.subarray(0, offset);
+}
+
+async function writeVerifiedSource(temporary, version, output) {
+  const fd = openSync(temporary, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  let stream;
+  try {
+    if (!sameArchive(version, fstatSync(fd, { bigint: true }))) throw new Error('發布前封存檔已變動：' + temporary);
+    const size = Number(version.size);
+    if (size <= smallCopyLimit) {
+      const bytes = readCopyBytes(fd, size);
+      if (bytes.length !== size || !sameArchive(version, fstatSync(fd, { bigint: true }))) {
+        throw new Error('發布期間封存檔已變動：' + temporary);
+      }
+      await output.writeFile(bytes);
+    } else {
+      // At most one extra byte can enter the copy if the verified source grows.
+      stream = createReadStream(temporary, { fd, end: size, ...sequentialReadOptions(size) });
+      await output.writeFile(stream);
+    }
+  } finally {
+    if (stream) stream.destroy();
+    else closeSync(fd);
+  }
+}
+
+function copiedHash(target, fd, size) {
+  if (size <= smallCopyLimit) return hashBytes(readCopyBytes(fd, size));
+  return hashStream(createReadStream(target, { ...sequentialReadOptions(size), fd, autoClose: false, start: 0, end: size - 1 }));
+}
+
+export async function copyVerifiedFile(temporary, target, verified, mtime) {
+  const output = await open(target, 'wx+', Number(verified.version.mode & 0o777n));
+  const size = Number(verified.version.size);
+  let written, stamped = false;
+  try {
+    await writeVerifiedSource(temporary, verified.version, output);
+    written = fstatSync(output.fd, { bigint: true });
+    if (written.size !== verified.version.size) throw new Error('發布副本 SHA-256 不符：' + target);
+    if (mtime) {
+      // Stamp the owned descriptor before verifying the final data and path version.
+      await output.utimes(mtime, mtime);
+      stamped = true;
+      written = fstatSync(output.fd, { bigint: true });
+    }
+    await output.sync();
+    if (written.size !== verified.version.size || await copiedHash(target, output.fd, size) !== verified.sha256) {
+      throw new Error('發布副本 SHA-256 不符：' + target);
+    }
+    if (!sameArchive(written, await statIfPresent(target, { bigint: true }))) throw new Error('發布期間封存檔已變動：' + target);
+    return written;
+  } catch (error) {
+    if (stamped) {
+      // A concurrent edit could have completed while the timestamp was being set.
+      const actual = fstatSync(output.fd, { bigint: true });
+      if (actual.size === verified.version.size && await copiedHash(target, output.fd, size) === verified.sha256) {
+        await unlinkOwned(target, actual);
+      }
+    } else if (written) await unlinkOwned(target, written);
+    else {
+      // writeFile may fail after writing some bytes. Only remove a verified prefix of our staged ZIP.
+      const partial = await output.stat({ bigint: true });
+      if (partial.size === 0n) await unlinkOwned(target, partial);
+      else if (partial.size <= verified.version.size && sameArchive(verified.version, await statIfPresent(temporary, { bigint: true }))) {
+        const range = { ...sequentialReadOptions(partial.size), start: 0, end: Number(partial.size) - 1 };
+        const original = await hashStream(createReadStream(temporary, range));
+        const actual = await hashStream(createReadStream(target, { ...range, fd: output.fd, autoClose: false }));
+        if (original === actual) await unlinkOwned(target, partial);
+      }
+    }
+    throw error;
+  } finally { await output.close(); }
+}
+
+async function publish(temporary, location, created, verified) {
   const { index, target } = location;
   return withIndexLock(index, async stat => {
     const previous = await previousArchives(index, stat, created);
-    try {
-      await link(temporary, target);
-    } catch (err) {
-      if (err.code === 'EEXIST') throw new Error(`封存檔已存在：${target}`);
-      if (!['ENOTSUP', 'EOPNOTSUPP', 'EPERM', 'EXDEV', 'ENOSYS'].includes(err.code)) throw err;
-      await copyFile(temporary, target, constants.COPYFILE_EXCL);
-    }
+    const saved = await publishFile(temporary, target, verified);
     try {
       const events = [created, ...previous.map(archive => ({ event: 'status', archive, status: 'superseded', by: target, at: created.at }))];
       await appendIndexEvents(index, stat, events);
     } catch (err) {
-      await unlink(target);
+      await unlinkOwned(target, saved);
       throw err;
     }
     return previous;
   });
 }
 
-export async function writeVerifiedArchive(temporary, plan, manifest) {
-  const restored = Object.values(plan.files);
-  if (restored.length > entryLimit || plan.stored.length + 1 > entryLimit) throw new Error('封存超出還原項目數上限：' + entryLimit);
-  if (restored.reduce((sum, entry) => sum + entry.size, 0) > byteLimit) throw new Error('封存超出還原位元組上限：' + byteLimit);
+async function buildVerifiedArchive(temporary, plan, manifest) {
+  if (plan.stored.length + 1 > entryLimit) throw new Error('封存超出還原項目數上限：' + entryLimit);
+  let count = 0, sourceBytes = 0;
+  for (const name in plan.files) {
+    if (!Object.hasOwn(plan.files, name)) continue;
+    if (++count > entryLimit) throw new Error('封存超出還原項目數上限：' + entryLimit);
+    sourceBytes += plan.files[name].size;
+    if (sourceBytes > byteLimit) throw new Error('封存超出還原位元組上限：' + byteLimit);
+  }
   const prefix = manifest.topic + '/';
   let text = JSON.stringify(manifest, null, 2);
   if (Buffer.byteLength(text) > manifestLimit) {
@@ -163,8 +275,8 @@ export async function writeVerifiedArchive(temporary, plan, manifest) {
   }
   expected.set(metadata.name, metadata);
   await writeZip(temporary, expected.values());
+  const before = await lstat(temporary, { bigint: true });
   try {
-    const before = await lstat(temporary, { bigint: true });
     const zip = await openZip(temporary, { readTimestamps: false });
     try {
       async function verify(entry) {
@@ -191,24 +303,29 @@ export async function writeVerifiedArchive(temporary, plan, manifest) {
     } finally { await zip.close(); }
     const sha256 = await hashStream(createReadStream(temporary, sequentialReadOptions(before.size)));
     const after = await lstat(temporary, { bigint: true });
-    if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size ||
-        before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) throw new Error('核對期間封存檔已變動');
-    return { sha256, sizeBytes: Number(after.size) };
+    if (!sameArchive(before, after)) throw new Error('核對期間封存檔已變動');
+    return { sha256, sizeBytes: Number(after.size), version: after, sourceBytes };
   } catch (error) {
-    await unlink(temporary);
+    await unlinkOwned(temporary, before);
     throw error;
   }
+}
+
+export async function writeVerifiedArchive(temporary, plan, manifest) {
+  const { sha256, sizeBytes } = await buildVerifiedArchive(temporary, plan, manifest);
+  return { sha256, sizeBytes };
 }
 
 export async function storeArchive(location, plan, manifest, event) {
   const dir = path.dirname(location.target);
   await mkdir(dir, { recursive: true });
   const temporary = path.join(dir, '.bdd-' + randomUUID() + '.zip.tmp');
-  const { sha256, sizeBytes } = await writeVerifiedArchive(temporary, plan, manifest);
+  const verified = await buildVerifiedArchive(temporary, plan, manifest);
+  const { sha256, sizeBytes, sourceBytes } = verified;
   try {
-    const superseded = await publish(temporary, location, { ...event, sha256, bytes: sizeBytes });
-    return { sha256, sizeBytes, superseded };
+    const superseded = await publish(temporary, location, { ...event, sha256, bytes: sizeBytes }, verified);
+    return { sha256, sizeBytes, superseded, sourceBytes };
   } finally {
-    await unlink(temporary).catch(err => { if (err.code !== 'ENOENT') throw err; });
+    await unlinkOwned(temporary, verified.version, false);
   }
 }
