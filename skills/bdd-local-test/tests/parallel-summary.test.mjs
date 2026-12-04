@@ -819,15 +819,83 @@ test('shared report spellings each resolve but rehash the same file once', t => 
   fs.writeFileSync(file, '## Hit\nProof.');
   const references = ['REPORT.md#hit', './REPORT.md#hit'];
   const rows = Array.from({ length: 32 }, () => ({ evidence: references }));
-  const { check, recheck } = groupEvidenceChecker(root, rows);
+  const { check, recheck } = groupEvidenceChecker(root);
+  const before = t.mock.method(fs, 'lstatSync');
   for (const row of rows) for (const ref of row.evidence) check(ref, true);
+  assert.equal(before.mock.calls.filter(call => call.arguments[0] === file).length, 2);
+  before.mock.restore();
   const open = t.mock.method(fs, 'openSync');
   const stat = t.mock.method(fs, 'lstatSync');
   recheck();
   assert.equal(open.mock.calls.filter(call => call.arguments[0] === file).length, 1);
-  assert.equal(stat.mock.calls.filter(call => call.arguments[0] === file).length, 2);
+  assert.equal(stat.mock.calls.filter(call => call.arguments[0] === file).length, 1);
   fs.writeFileSync(file, '## Hit\nChanged.');
   assert.throws(recheck, /Evidence changed/);
+});
+
+test('single report fragments, masked images and derivative mappings stay valid through group acceptance', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-evidence-recheck-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, 'evidence'));
+  const report = path.join(root, 'REPORT.md');
+  fs.writeFileSync(report, '# Hit\nProof');
+  const markdown = groupEvidenceChecker(root);
+  markdown.check('REPORT.md#hit', true);
+  fs.writeFileSync(report, '# New\nProof');
+  assert.throws(markdown.recheck, /Evidence changed/);
+
+  const mapped = 'evidence/chart.webp', original = 'evidence/chart.png';
+  const image = path.join(root, mapped), ledger = path.join(root, 'masking.json');
+  const digest = text => createHash('sha256').update(text).digest('hex');
+  const record = { sha256: digest('masked'), derivedFrom: { name: original, sha256: digest('source') } };
+  const save = (row, extra = {}) => fs.writeFileSync(ledger, JSON.stringify({ files: { [mapped]: row, ...extra } }));
+  fs.writeFileSync(image, 'masked');
+  save(record);
+  const checked = groupEvidenceChecker(root);
+  checked.check(original, true);
+  checked.check(mapped, true);
+  save(record, { 'evidence/other.webp': { sha256: digest('other') } });
+  checked.recheck();
+  save({ ...record, sha256: digest('revoked') });
+  assert.throws(checked.recheck, /Evidence changed/);
+  save({ ...record, derivedFrom: { ...record.derivedFrom, sha256: digest('other source') } });
+  assert.throws(checked.recheck, /Evidence changed/);
+  save(record);
+  fs.writeFileSync(path.join(root, original), 'new source');
+  assert.throws(checked.recheck, /Evidence changed/);
+  fs.unlinkSync(path.join(root, original));
+  fs.writeFileSync(image, 'altered image');
+  assert.throws(checked.recheck, /Evidence changed/);
+});
+
+test('recheck resolves every image spelling that could switch its restored evidence folder', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-restored-spellings-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const upper = path.join(root, 'EVIDENCE'), lower = path.join(root, 'evidence');
+  fs.mkdirSync(upper);
+  fs.writeFileSync(path.join(upper, 'chart.webp'), 'masked');
+  const sha256 = createHash('sha256').update('masked').digest('hex');
+  fs.writeFileSync(path.join(root, 'masking.json'), JSON.stringify({ files: {
+    'EVIDENCE/chart.webp': { sha256, derivedFrom: { name: 'evidence/chart.png', sha256 } },
+  } }));
+  // Exercise the same missing-lowercase lookup on case-insensitive volumes.
+  const stat = fs.lstatSync;
+  let restoredOnly = true;
+  t.mock.method(fs, 'lstatSync', (file, ...args) =>
+    restoredOnly && file === lower ? undefined : stat(file, ...args));
+  const direct = groupEvidenceChecker(root), archived = groupEvidenceChecker(root);
+  direct.check('EVIDENCE/chart.webp', true);
+  direct.check('evidence/chart.webp', true);
+  archived.check('evidence/chart.png', true);
+  direct.recheck();
+  archived.recheck();
+  if (!fs.existsSync(lower)) {
+    fs.mkdirSync(lower);
+    fs.writeFileSync(path.join(lower, 'chart.webp'), 'masked');
+  }
+  restoredOnly = false;
+  assert.throws(direct.recheck, /Evidence changed.*evidence\/chart.webp/);
+  assert.throws(archived.recheck, /Evidence changed.*evidence\/chart.webp/);
 });
 
 test('numbered heading collisions keep their GitHub-style suffixes independent of HTML anchors', async () => {
