@@ -3,6 +3,16 @@ import { parseArgs } from 'node:util';
 
 const fullCommit = /^(?:[a-f\d]{40}|[a-f\d]{64})$/i;
 const utf8 = new TextDecoder('utf-8', { fatal: true });
+const parts = {
+  result: ['recordedAt', 'repo', 'branch', 'base', 'baseRef', 'result', 'dirtyPaths', 'revision', 'note'],
+  snapshot: ['repo', 'recordedAt', 'worktreeSnapshot'],
+  counts: ['result'],
+  commits: ['commits'],
+  'commit-subjects': ['commits'],
+  scenarios: ['scenarios'],
+  files: ['files', 'fileModes', 'fileScope', 'base', 'baseRef', 'dirtyPaths'],
+  engineering: ['engineeringChecks', 'engineeringSources'],
+};
 
 function readJson(file) {
   return JSON.parse(utf8.decode(fs.readFileSync(file)));
@@ -21,19 +31,16 @@ export function readVerificationDocument(file) {
 
 async function expandRerun(file, exceptionsOnly) {
   const receipt = readJson(file);
+  if (!receipt || typeof receipt !== 'object') throw new Error('需要 --compact-rerun 的 rerun 回執');
   const { verificationPath, roundIndex, recorded, commitMatches } = receipt;
   if (receipt.verdict !== 'rerun' || typeof verificationPath !== 'string' || !verificationPath ||
-      !Number.isSafeInteger(roundIndex) || roundIndex < 0 || typeof recorded?.head !== 'string' || !recorded.head ||
+      !Number.isSafeInteger(roundIndex) || roundIndex < 0 || typeof recorded?.head !== 'string' || !fullCommit.test(recorded.head) ||
+      typeof receipt.roundSha256 !== 'string' || !/^[a-f\d]{64}$/.test(receipt.roundSha256) ||
       !commitMatches || Object.keys(commitMatches).length !== 3) {
     throw new Error('需要 --compact-rerun 的 rerun 回執');
   }
-  const round = readVerificationDocument(verificationPath)?.rounds[roundIndex];
-  const { createHash } = await import('node:crypto');
-  if (!round || round.head !== recorded.head || !Array.isArray(round.commits) ||
-      createHash('sha256').update(JSON.stringify(round)).digest('hex') !== receipt.roundSha256) {
-    throw new Error('原輪次與回執不符');
-  }
   const exceptions = new Map();
+  let lastIndex = -1;
   for (const status of ['missing', 'patch', 'subject']) {
     if (!Array.isArray(commitMatches[status])) throw new Error('回執缺少 commitMatches.' + status);
     for (const match of commitMatches[status]) {
@@ -44,14 +51,23 @@ async function expandRerun(file, exceptionsOnly) {
         }
         [index, target] = match;
       }
-      if (!Number.isSafeInteger(index) || index < 0 || index >= round.commits.length || exceptions.has(index)) {
+      if (!Number.isSafeInteger(index) || index < 0 || exceptions.has(index)) {
         throw new Error('回執的 commit 索引無效或重複');
       }
       exceptions.set(index, { status, target });
+      lastIndex = Math.max(lastIndex, index);
     }
   }
-  function mapping({ sha, subject }, index) {
+  const round = readVerificationDocument(verificationPath)?.rounds[roundIndex];
+  if (!round || round.head !== recorded.head || !Array.isArray(round.commits)) throw new Error('原輪次與回執不符');
+  if (lastIndex >= round.commits.length) throw new Error('回執的 commit 索引無效或重複');
+  const { createHash } = await import('node:crypto');
+  if (createHash('sha256').update(JSON.stringify(round)).digest('hex') !== receipt.roundSha256) throw new Error('原輪次與回執不符');
+  function mapping(row, index) {
+    if (typeof row?.sha !== 'string' || !fullCommit.test(row.sha)) throw new Error('原輪次的來源 commit SHA 無效：' + index);
+    const { sha, subject } = row;
     const match = exceptions.get(index);
+    if (match?.target && match.target.toLowerCase() === sha.toLowerCase()) throw new Error('回執的 commit 對照須使用不同的目標 SHA：' + index);
     return { source: sha, target: match ? match.target : sha, status: match?.status ?? 'same', subject };
   }
   const rows = exceptionsOnly
@@ -82,43 +98,37 @@ export function readVerificationRound(args) {
     throw new Error('--commit 須指定完整 SHA 並搭配 --part commits 或 commit-subjects');
   }
   if (!values.file || !values.head) throw new Error('請以 --file 與 --head 指定回執的驗證紀錄及受測 HEAD');
+  if (!fullCommit.test(values.head)) throw new Error('受測 HEAD 須為完整 Git SHA');
+  if (values.part !== undefined && values.part !== 'round' && !Object.hasOwn(parts, values.part)) {
+    throw new Error('--part 須為 round、result、counts、snapshot、commits、commit-subjects、scenarios、files 或 engineering');
+  }
   const index = Number(values.index);
   if (!Number.isSafeInteger(index) || index < 0 || String(index) !== values.index) throw new Error('roundIndex 無效');
   const doc = readVerificationDocument(values.file);
   if (!doc) throw new Error('找不到驗證紀錄：' + values.file);
   if (index >= doc.rounds.length) throw new Error('roundIndex 無效');
   const round = doc.rounds[index];
-  if (round?.head !== values.head) throw new Error('受測 HEAD 與回執不符');
+  if (typeof round?.head !== 'string' || round.head.toLowerCase() !== values.head.toLowerCase()) throw new Error('受測 HEAD 與回執不符');
   if (values.part === undefined || values.part === 'round') {
     console.log(JSON.stringify(round));
     return 0;
   }
-  const parts = {
-    result: ['recordedAt', 'repo', 'branch', 'base', 'baseRef', 'result', 'dirtyPaths', 'revision', 'note'],
-    snapshot: ['repo', 'recordedAt', 'worktreeSnapshot'],
-    counts: ['result'],
-    commits: ['commits'],
-    'commit-subjects': ['commits'],
-    scenarios: ['scenarios'],
-    files: ['files', 'fileModes', 'fileScope', 'base', 'baseRef', 'dirtyPaths'],
-    engineering: ['engineeringChecks', 'engineeringSources'],
-  };
-  if (!Object.hasOwn(parts, values.part)) throw new Error('--part 須為 round、result、counts、snapshot、commits、commit-subjects、scenarios、files 或 engineering');
   const result = { roundIndex: index, head: round.head };
   for (const field of parts[values.part]) result[field] = round[field];
   if (values.commit) {
     if (round.commits != null && !Array.isArray(round.commits)) throw new Error('驗證輪次的 commits 須為陣列');
     const requested = new Set(values.commit.map(sha => sha.toLowerCase()));
     const missing = new Set(requested);
-    result.commits = (round.commits ?? []).filter(row => {
+    const commits = [];
+    for (const row of round.commits ?? []) {
       const sha = typeof row?.sha === 'string' && row.sha.toLowerCase();
-      if (!requested.has(sha)) return false;
+      if (!requested.has(sha)) continue;
       missing.delete(sha);
-      return true;
-    });
+      commits.push(values.part === 'commit-subjects' ? { sha: row.sha, subject: row.subject } : row);
+    }
     if (missing.size) throw new Error('驗證輪次未記錄 commit：' + missing.values().next().value);
-  }
-  if (values.part === 'commit-subjects' && Array.isArray(result.commits)) {
+    result.commits = commits;
+  } else if (values.part === 'commit-subjects' && Array.isArray(result.commits)) {
     result.commits = result.commits.map(({ sha, subject }) => ({ sha, subject }));
   }
   if (values.check) {
@@ -141,14 +151,19 @@ export function readVerificationRound(args) {
       if (!found.has(name)) throw new Error('驗證輪次未記錄情境路徑：' + name);
     }
   } else if (values.path) {
+    for (const entries of [round.files, round.fileModes]) {
+      if (entries != null && (typeof entries !== 'object' || Array.isArray(entries))) throw new Error('驗證輪次的檔案版本須為路徑對照表');
+    }
     const paths = new Set(values.path);
+    const files = Object.create(null);
+    const modes = round.fileModes ? Object.create(null) : null;
     for (const name of paths) {
       if (!Object.hasOwn(round.files ?? {}, name)) throw new Error('驗證輪次未記錄路徑：' + name);
+      files[name] = round.files[name];
+      if (modes && Object.hasOwn(round.fileModes, name)) modes[name] = round.fileModes[name];
     }
-    for (const key of ['files', 'fileModes']) {
-      const entries = round[key];
-      if (entries) result[key] = Object.fromEntries([...paths].filter(name => Object.hasOwn(entries, name)).map(name => [name, entries[name]]));
-    }
+    result.files = files;
+    if (modes) result.fileModes = modes;
     if (round.dirtyPaths) result.dirtyPaths = round.dirtyPaths.filter(name => {
       if (paths.has(name)) return true;
       // Existing records render a rename as "source -> destination". Keep it for either endpoint.

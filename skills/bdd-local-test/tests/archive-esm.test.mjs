@@ -14,13 +14,34 @@ import { addSnapshots, fileEntry, sourceFiles } from '../scripts/lib/archive-pac
 import { archiveCommand } from '../scripts/lib/archive.mjs';
 import { maskCommand } from '../scripts/lib/mask-evidence.mjs';
 import { archiveCommandJson } from './archive-command-fixture.mjs';
+import { parallelSummary } from '../scripts/lib/parallel-summary.mjs';
+import { runParallelCommand } from './parallel-command-fixture.mjs';
 import { loadBddOutputConfig } from '../scripts/lib/bdd-output-config.mjs';
 import { verifyReportEvidence } from '../scripts/lib/archive-report.mjs';
-import { archiveLocation, outsideWorktrees, repository, resolveArchiveRoot } from '../scripts/lib/archive-store.mjs';
+import { archiveLocation, outsideWorktrees, repository, resolveArchiveRoot, writeVerifiedArchive } from '../scripts/lib/archive-store.mjs';
+import { manifestLimit } from '../scripts/lib/archive-limits.mjs';
 import { expandArchive } from '../scripts/lib/extract.mjs';
 import { openZip, writeZip } from '../scripts/lib/zip-io.mjs';
 
 const exec = promisify(execFile);
+
+test('compact archives fit the manifest byte limit without dropping metadata', async t => {
+  const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'bdd-manifest-limit-')));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const target = path.join(dir, 'near.zip'), plan = { files: {}, stored: [] };
+  const manifest = { schema: 2, topic: 'large', files: {}, aliases: {}, note: '' };
+  const free = manifestLimit - Buffer.byteLength(JSON.stringify(manifest));
+  manifest.note = '證'.repeat(Math.floor(free / 3)) + 'x'.repeat(free % 3);
+  assert.equal(Buffer.byteLength(JSON.stringify(manifest)), manifestLimit);
+  assert.ok(Buffer.byteLength(JSON.stringify(manifest, null, 2)) > manifestLimit);
+  await writeVerifiedArchive(target, plan, manifest);
+  const restored = await expandArchive({ archive: target, to: path.join(dir, 'restored') });
+  assert.deepEqual(restored.manifest, manifest);
+  manifest.note += 'x';
+  const over = path.join(dir, 'over.zip');
+  await assert.rejects(writeVerifiedArchive(over, plan, manifest), /manifest 超出 8 MiB/);
+  assert.equal(fs.existsSync(over), false);
+});
 
 test('reads a present archive config without a separate existence query', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'bdd-output-config-'));
@@ -170,14 +191,19 @@ test('archive drains bounded independent source reads and returns failures in so
   const names = Array.from({ length: 8 }, (_, i) => path.join(f.evidence, 'parallel-' + i));
   await Promise.all(names.map(file => writeFile(file, 'evidence')));
   const original = fs.createReadStream;
-  let active = 0, peak = 0, release;
+  let active = 0, peak = 0, release, rejectWait, timeout;
   // Only another reader may release the first one; Git setup can finish much later under load.
-  const secondRead = new Promise(resolve => { release = resolve; });
+  const secondRead = new Promise((resolve, reject) => { release = resolve; rejectWait = reject; });
+  t.after(() => clearTimeout(timeout));
   const hook = t.mock.method(fs, 'createReadStream', (file, ...args) => {
     if (!names.includes(file)) return original(file, ...args);
     return (async function* () {
       peak = Math.max(peak, ++active);
-      if (active === 2) release();
+      if (!timeout) timeout = setTimeout(() => rejectWait(new Error('No overlapping archive source read')), 5000);
+      if (active === 2) {
+        clearTimeout(timeout);
+        release();
+      }
       try {
         await secondRead;
         throw new Error('unreadable ' + path.basename(file));
@@ -386,13 +412,17 @@ test('text evidence respects explicit screenshot retention and conditional or ex
   await check(String.raw`\[label](evidence/ignored.csv) and ` + 'a long observation '.repeat(1000) + '[report](REPORT.md)');
 });
 
-test('archive and recompress validate matching image bytes by extension before writing ZIP aliases', async t => {
+let pillowSupport;
+function pillowAvailable() {
   const helper = fileURLToPath(new URL('../scripts/lib/bdd_webp.py', import.meta.url));
-  const pillow = [['python'], ['python3'], ['py', '-3']].some(([exe, ...args]) => {
+  return pillowSupport ??= [['python'], ['python3'], ['py', '-3']].some(([exe, ...args]) => {
     const probe = spawnSync(exe, [...args, helper, 'check'], { encoding: 'utf8', windowsHide: true });
     return probe.status === 0 && JSON.parse(probe.stdout).ok;
   });
-  if (!pillow) return t.skip('Requires Python with Pillow WebP support');
+}
+
+test('archive and recompress validate matching image bytes by extension before writing ZIP aliases', async t => {
+  if (!pillowAvailable()) return t.skip('Requires Python with Pillow WebP support');
   const f = await fixture(t);
   const second = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAI0lEQVR4nGOs1nVmIAUwkaSaYVQDcYCJSHVwMKqBGEByKAEAAk8BC72JhXYAAAAASUVORK5CYII=', 'base64');
   const samples = { 'a-wrong.jpg': bluePng, 'b-first.png': bluePng, 'c-second.png': second, 'd-first-copy.png': bluePng, 'z-wrong.jpg': second };
@@ -473,6 +503,13 @@ test('archiving the same group for different issues keeps each issue independent
 });
 
 test('restored parallel results retain usable masked evidence after WebP conversion', async t => {
+  if (!pillowAvailable()) return t.skip('Requires Python with Pillow WebP support');
+  const previousEncoder = process.env.BDD_WEBP_ENCODER;
+  process.env.BDD_WEBP_ENCODER = 'pillow';
+  t.after(() => {
+    if (previousEncoder === undefined) delete process.env.BDD_WEBP_ENCODER;
+    else process.env.BDD_WEBP_ENCODER = previousEncoder;
+  });
   const f = await fixture(t);
   const run = async (...args) => JSON.parse((await exec(process.execPath, [cli, ...args], { cwd: f.repo })).stdout);
   const [assignment, result] = ['assignment', 'result'].map(contractExample);
@@ -525,12 +562,17 @@ test('restored parallel results retain usable masked evidence after WebP convers
   const webpRecord = ledger.files['evidence/原圖.webp'];
   webpRecord.derivedFrom.name = 'evidence/unrelated.png';
   await writeFile(ledgerFile, JSON.stringify(ledger));
-  const issue = pattern => err => JSON.parse(err.stdout).issues.some(s => pattern.test(s));
-  await assert.rejects(summary('wrong-source'), issue(/Missing artifact/));
+  function expectIssue(name, pattern) {
+    const { status, stdout } = runParallelCommand(t, parallelSummary,
+      ['--assignment', assignmentFile, '--output-dir', path.join(f.base, name)]);
+    assert.equal(status, 1);
+    assert.ok(JSON.parse(stdout).issues.some(message => pattern.test(message)));
+  }
+  expectIssue('wrong-source', /Missing artifact/);
   webpRecord.derivedFrom.name = recordedPath;
   await writeFile(ledgerFile, JSON.stringify(ledger));
   await writeFile(path.join(f.evidence, '原圖.webp'), 'changed bytes');
-  await assert.rejects(summary('changed'), issue(/Invalid image masking/));
+  expectIssue('changed', /Invalid image masking/);
 });
 
 test('a malformed index or unfinished mask operation leaves the archive unpublished', async t => {
@@ -876,7 +918,8 @@ test('archive writes small Git blobs directly to ZIP within a shared budget and 
 });
 
 test('archive reports Git exit diagnostics separately from a missing Git executable', async t => {
-  const { base, repo } = await fixture(t);
+  const base = await realpath(await mkdtemp(path.join(os.tmpdir(), 'bdd-git-diagnostics-')));
+  t.after(() => rm(base, { recursive: true, force: true }));
   const env = { ...process.env, LC_ALL: 'C', GIT_CEILING_DIRECTORIES: path.dirname(base) };
   async function diagnostic(dir, environment, expected) {
     await assert.rejects(exec(process.execPath, [cli, 'archive', '--dir', dir], { cwd: base, env: environment }), error => {
@@ -891,7 +934,7 @@ test('archive reports Git exit diagnostics separately from a missing Git executa
   }
   await diagnostic(base, env, /128[\s\S]*not a git repository/i);
   const withoutGit = Object.fromEntries(Object.entries(env).filter(([key]) => key.toLowerCase() !== 'path'));
-  await diagnostic(repo, { ...withoutGit, PATH: base }, /ENOENT/);
+  await diagnostic(base, { ...withoutGit, PATH: base }, /ENOENT/);
 });
 
 test('archive flattens evidence.zip without replacing loose files that have different content', async t => {

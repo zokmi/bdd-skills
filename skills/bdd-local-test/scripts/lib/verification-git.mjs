@@ -6,17 +6,21 @@ import { pipeline } from 'node:stream/promises';
 import { createInterface } from 'node:readline';
 import { commit, fullCommitId, readStatus, repoRoot } from './git-changes.mjs';
 
+const gitText = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
 function command(root, args) {
   return ['-C', root, '--no-optional-locks', '--literal-pathspecs', '-c', 'core.quotepath=false', ...args];
 }
 
 export function git(root, args, allowed = [0], input) {
   const result = spawnSync('git', command(root, args), {
-    input, encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024,
+    input, windowsHide: true, maxBuffer: 64 * 1024 * 1024,
   });
   if (result.error) throw result.error;
-  if (!allowed.includes(result.status)) throw new Error(result.stderr.trim() || 'git ' + args[0] + ' failed');
-  return result.status === 0 ? result.stdout : null;
+  if (!allowed.includes(result.status)) throw new Error(result.stderr.toString('utf8').trim() || 'git ' + args[0] + ' failed');
+  if (result.status !== 0) return null;
+  try { return gitText.decode(result.stdout); }
+  catch { throw new Error('Invalid UTF-8 in git ' + args[0] + ' output'); }
 }
 
 export function probeCheckoutMetadata(repo, treeCommit, baseRef, testedRef) {
@@ -157,7 +161,9 @@ export function repoIdentity(root) {
 async function patchIds(root, shas) {
   if (!shas.length) return new Map();
   const child = args => spawn('git', command(root, args), { windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] });
-  const show = child(['show', '--stdin', '--no-walk=unsorted', '--no-color', '--format=commit %H', '--patch']);
+  // Fingerprint the stored change independently of presentation settings or external text converters.
+  const show = child(['show', '--stdin', '--no-walk=unsorted', '--no-color', '--no-textconv', '--no-ext-diff',
+    '--unified=3', '--diff-algorithm=myers', '--ignore-submodules=none', '--submodule=short', '--format=commit %H', '--patch']);
   const ids = child(['patch-id', '--stable']);
   function completed(proc) {
     return new Promise((resolve, reject) => {
@@ -223,28 +229,42 @@ export async function commitInfo(root, shas, subjects = commitSubjects(root, sha
 }
 
 function changedPaths(root, shas, rangeDiff, { subjects, roots, emptyCommits }) {
-  const files = new Set(rangeDiff.split('\0'));
+  const files = new Set();
+  const add = file => { if (file && !file.startsWith('.bdd/')) files.add(file); };
+  for (let start = 0, end; start < rangeDiff.length; start = end + 1) {
+    end = rangeDiff.indexOf('\0', start);
+    if (end < 0) throw new Error('Incomplete Git path list');
+    add(rangeDiff.slice(start, end));
+  }
   const headers = subjects || roots || emptyCommits;
   const format = headers ? '--format=%x00%H%x00' + (roots ? '%P%x00' : '') + (subjects ? '%s' : '') : '--format=';
-  const args = ['show', format, '--name-only', '-z', '--no-renames', '--diff-merges=first-parent'];
+  const args = ['show', format, '--name-only', '-z', '--no-renames', '--ignore-submodules=none', '--diff-merges=first-parent'];
   for (const output of readCommitBatches(root, args, shas)) {
-    const fields = output.split('\0');
-    for (let i = 0; i < fields.length - 1; i++) {
-      if (headers && fields[i] === '') {
+    let start = 0;
+    const next = () => {
+      const end = output.indexOf('\0', start);
+      if (end < 0) throw new Error('Incomplete Git commit or path list');
+      const field = output.slice(start, end);
+      start = end + 1;
+      return field;
+    };
+    while (start < output.length) {
+      const field = next();
+      if (headers && field === '') {
         // No path is empty. Header fields include the SHA and the possibly empty subject.
-        const sha = fields[++i];
-        const parents = roots ? fields[++i] : undefined;
+        const sha = next();
+        const parents = roots ? next() : undefined;
         if (roots && !parents) roots.push(sha);
-        const subject = fields[++i];
+        const subject = next();
         if (subjects) subjects.set(sha, subject.trim());
         // Git prefixes only the first path with LF, even if its name also begins with LF.
-        if (fields[i + 1]) files.add(fields[++i].slice(1));
+        if (start < output.length && output[start] !== '\0') add(next().slice(1));
         // Explicit merges can use a different patch format from the first-parent path query.
         else if (!parents?.includes(' ')) emptyCommits?.add(sha);
-      } else files.add(fields[i]);
+      } else add(field);
     }
   }
-  return [...files].filter(p => p && !p.startsWith('.bdd/')).sort((a, b) => a.localeCompare(b));
+  return [...files].sort((a, b) => a.localeCompare(b));
 }
 
 // Keep native Git command lines below the Windows argument length limit.
@@ -500,7 +520,7 @@ export function testedChanges(root, references, base, head, { resolved = false, 
   if (commits.length !== shas.length) {
     // A merge can keep the first parent's tree and still differ from the
     // incoming baseline. Capture that net delta from their common ancestor.
-    const diff = ['diff', '--no-renames', '--name-only', '-z'];
+    const diff = ['diff', '--no-renames', '--ignore-submodules=none', '--name-only', '-z'];
     rangeDiff = git(root, [...diff, '--merge-base', base, head, '--'], [0, 128, 129]);
     if (rangeDiff === null) {
       // Older Git or histories without exactly one merge base need the original lookup.

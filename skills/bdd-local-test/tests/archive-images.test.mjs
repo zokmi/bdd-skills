@@ -123,7 +123,7 @@ test('archive batches conversions, reuses validated images by content and format
     many.push({ ...common, name: 'evidence/訂 單.png' }, textEntry('mixed.md', mixed));
     const literalScans = t.mock.method(String.prototype, 'replaceAll');
     const { rewrittenLinks } = await optimizeImages(many, ledger, 'auto', dir, []);
-    assert.equal(literalScans.mock.calls.filter(call => String(call.this).startsWith('Mixed:')).length, 2);
+    assert.equal(literalScans.mock.calls.filter(call => String(call.this).startsWith('Mixed:')).length, 0);
     literalScans.mock.restore();
     const contents = new Map(many.filter(e => e.data).map(e => [e.name, e.data.toString()]));
     assert.equal(contents.get('mixed.md'), mixed.replaceAll('.png', '.webp'));
@@ -148,6 +148,24 @@ test('archive batches conversions, reuses validated images by content and format
     const revised = await optimizeImages(complex, ledger, 'auto', dir, []);
     assert.equal(complex[1].data.toString(), complexLinks('.webp'));
     assert.equal(revised.rewrittenLinks['links.md'], 2);
+    const largeSet = Array.from({ length: 64 }, (_, i) => ({ ...common, name: 'evidence/訂單 ' + i + '.png' }));
+    const short = largeSet[0].name, longer = short + ' 中文.png';
+    largeSet.push({ ...common, name: longer });
+    const document = '核對 ' + longer + ' 完成，另見 <' + short + '>。';
+    const plainResult = JSON.stringify({ contractVersion: 1, scenarios: [{ evidence: ['REPORT.md#觀察'] }] });
+    const escapedResultText = String.raw`{"contractVersion":1,"scenarios":[{"evidence":["\u0065vidence/訂單 0.png"]}]}`;
+    largeSet.push(textEntry('many.md', document), textEntry('result.json', plainResult),
+      textEntry('coordination/attempt-2/result.json', escapedResultText));
+    const parse = t.mock.method(JSON, 'parse');
+    let revisedSet;
+    try {
+      revisedSet = await optimizeImages(largeSet, ledger, 'auto', dir, [], { privateInputs: true });
+      assert.ok(!parse.mock.calls.some(call => call.arguments[0] === plainResult));
+      assert.ok(parse.mock.calls.some(call => call.arguments[0] === escapedResultText));
+    } finally { parse.mock.restore(); }
+    assert.equal(largeSet.at(-3).data.toString(), '核對 ' + short + ' 中文.webp 完成，另見 <evidence/訂單 0.webp>。');
+    assert.equal(revisedSet.rewrittenLinks['many.md'], 2);
+    assert.deepEqual(JSON.parse(largeSet.at(-1).data).scenarios[0].evidence, ['evidence/訂單 0.webp']);
     for (const [marker, count, reverse] of [['#', 2, false], ['#', 9, true], ['?', 9, false]]) {
       const stem = 'evidence/a.png', special = stem + marker + 'detail.png';
       const names = [stem, special, ...Array.from({ length: count - 2 }, (_, i) => 'evidence/p' + i + '.png')];
@@ -266,6 +284,15 @@ test('Pillow keeps transparent RGB exact and rejects unsupported depths, oversiz
     'codec = runpy.run_path(helper)',
     'if not codec["check"]()["ok"]: sys.exit(77)',
     'from PIL import Image',
+    'with Image.new("RGB",(1024,513)) as rgb, Image.new("RGBA",rgb.size,(0,0,0,255)) as rgba:',
+    '    convert_strip = Image.Image.convert',
+    '    def bounded(self,*args,**kwargs):',
+    '        assert self.width*self.height*4 <= 1024*1024, "expanded the full comparison image"',
+    '        return convert_strip(self,*args,**kwargs)',
+    '    with patch.object(Image.Image,"convert",bounded):',
+    '        assert codec["_same_rgba"](rgb,rgba)',
+    '        rgba.putpixel((1023,512),(0,0,0,254))',
+    '        assert not codec["_same_rgba"](rgba,rgb)',
     'with Image.new("RGBA", (1024,513)) as a, a.copy() as b:',
     '    assert codec["_same_rgba"](a,b)',
     '    b.putpixel((1023,512), (1,2,3,0))',
@@ -276,6 +303,8 @@ test('Pillow keeps transparent RGB exact and rejects unsupported depths, oversiz
     '    assert not codec["_same_rgba"](a,b)',
     'files = [("gif","GIF",Image.new("P",(8,8)),{}, "cannot identify"),',
     '         ("large","PNG",Image.new("1",(10000,4000)),{}, "pixel limit"),',
+    '         ("wide","PNG",Image.new("1",(16384,1)),{}, "dimension limit"),',
+    '         ("tall","PNG",Image.new("1",(1,16384)),{}, "dimension limit"),',
     '         ("animated","PNG",Image.new("RGB",(8,8)),dict(save_all=True,append_images=[Image.new("RGB",(8,8),"white")]),"single-frame"),',
     '         ("16bit","PNG",Image.new("I;16",(64,64),1000),{}, "bit depth")]',
     'for name, fmt, image, options, message in files:',

@@ -146,8 +146,12 @@ export async function writeVerifiedArchive(temporary, plan, manifest) {
   if (restored.length > entryLimit || plan.stored.length + 1 > entryLimit) throw new Error('封存超出還原項目數上限：' + entryLimit);
   if (restored.reduce((sum, entry) => sum + entry.size, 0) > byteLimit) throw new Error('封存超出還原位元組上限：' + byteLimit);
   const prefix = manifest.topic + '/';
-  const data = Buffer.from(JSON.stringify(manifest, null, 2));
-  if (data.length > manifestLimit) throw new Error('封存 manifest 超出 8 MiB 上限');
+  let text = JSON.stringify(manifest, null, 2);
+  if (Buffer.byteLength(text) > manifestLimit) {
+    text = JSON.stringify(manifest);
+    if (Buffer.byteLength(text) > manifestLimit) throw new Error('封存 manifest 超出 8 MiB 上限');
+  }
+  const data = Buffer.from(text);
   const { openZip, writeZip } = await import('./zip-io.mjs');
   const metadata = { name: prefix + 'bdd-manifest.json', data, size: data.length };
   const expected = new Map();

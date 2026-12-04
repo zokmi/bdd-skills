@@ -180,7 +180,7 @@ test('a prune snapshot checks each evidence root type at the point of traversal'
   const f = await fixture(t);
   const other = path.join(f.output, 'coordination', 'attempt-1');
   fs.mkdirSync(other, { recursive: true });
-  const files = Array.from({ length: 32 }, (_, i) => path.join(other, i + '.json'));
+  const files = ['assignment.json', 'result.json'].map(name => path.join(other, name));
   for (const file of files) fs.writeFileSync(file, '{}');
   const stat = fs.lstatSync;
   let probes = 0, collateral = 0, report;

@@ -10,7 +10,7 @@ import { expandArchive, planArchiveInventory, stageEntry } from '../scripts/lib/
 
 function fixture(t) {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-extract-test-')));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 3 }));
   return { archive: path.join(dir, 'old.zip'), to: path.join(dir, 'restored') };
 }
 
@@ -167,10 +167,10 @@ test('identical restores verify legacy payloads and manifest aliases without wri
       const entries = Array.from({ length: 8 }, (_, i) => ({
         name: 'topic/file-' + i, data: Buffer.alloc(4096, i), compress: false,
       }));
-      const files = Object.fromEntries(entries.map(e => [path.posix.basename(e.name),
-        { sha256: createHash('sha256').update(e.data).digest('hex') }]));
       let count = entries.length;
       if (format === 'schema-2') {
+        const files = Object.fromEntries(entries.map(e => [path.posix.basename(e.name),
+          { sha256: createHash('sha256').update(e.data).digest('hex') }]));
         files['alias'] = files['file-0'];
         const manifest = { topic: 'topic', schema: 2, files, aliases: { alias: 'file-0' } };
         entries.push({ name: 'topic/bdd-manifest.json', data: Buffer.from(JSON.stringify(manifest)) });
@@ -521,6 +521,21 @@ test('a schema 2 archive cannot publish a payload omitted from its hash manifest
   await writeZip(opts.archive, entries);
   await assert.rejects(expandArchive(opts), /SHA-256/);
   assert.equal(fs.existsSync(opts.to), false);
+});
+
+test('extract reads Unix and Windows link attributes before publishing regular entries', async t => {
+  const opts = fixture(t);
+  const name = 'flagged.txt';
+  await writeZip(opts.archive, [{ name: 'first.txt', data }, { name, data }]);
+  const zip = fs.readFileSync(opts.archive);
+  const header = zip.lastIndexOf(Buffer.from(name)) - 46;
+  assert.equal(zip.readUInt32LE(header), 0x02014b50);
+  for (const attributes of [0xa0000000, 0x400]) {
+    zip.writeUInt32LE(attributes, header + 38);
+    fs.writeFileSync(opts.archive, zip);
+    await assert.rejects(expandArchive(opts), /不可為連結.*flagged\.txt/);
+    assert.equal(fs.existsSync(opts.to), false);
+  }
 });
 
 test('invalid manifest references never publish payloads or read an existing file as an alias', async t => {

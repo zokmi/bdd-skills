@@ -84,20 +84,28 @@ function sameFeatureVersion(a, b) {
 }
 
 function workingScenarioIds(root, rel, cache) {
-  const file = path.join(root, rel);
-  const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
-  if (!stat?.isFile()) throw new Error('找不到情境檔：' + rel);
-  if (!cache.has(rel)) return readDeclaredScenarioIds(fs.readFileSync(file));
-  const cached = cache.get(rel);
-  if (cached && sameFeatureVersion(cached.stat, stat)) return cached.ids;
-
-  const fd = fs.openSync(file, 'r');
+  const name = path.join(root, rel);
+  let file;
+  try { file = fs.realpathSync.native(name); }
+  catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') throw new Error('找不到情境檔：' + rel);
+    throw error;
+  }
+  const relative = path.relative(root, file);
+  if (!relative || path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep)) {
+    throw new Error('情境檔解析至 checkout 以外：' + rel);
+  }
+  const changed = () => new Error('讀取期間情境檔已變更：' + rel);
+  const cached = cache?.get(name);
+  if (cached && file === cached.file && sameFeatureVersion(cached.stat, fs.statSync(file, { bigint: true }))) return cached.ids;
+  // A named pipe is not a Feature and must not block the verification command.
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
   try {
-    const before = fs.fstatSync(fd, { bigint: true });
+    const stat = fs.fstatSync(fd, { bigint: true });
+    if (!stat.isFile()) throw new Error('找不到情境檔：' + rel);
     const ids = readDeclaredScenarioIds(fs.readFileSync(fd));
-    // Bind the cached IDs to the file actually read, including a symlink's target.
-    const stable = sameFeatureVersion(before, fs.fstatSync(fd, { bigint: true }));
-    cache.set(rel, stable ? { stat: before, ids } : null);
+    if (fs.realpathSync.native(name) !== file || !sameFeatureVersion(stat, fs.statSync(file, { bigint: true }))) throw changed();
+    if (cache?.has(name)) cache.set(name, { file, stat, ids });
     return ids;
   } finally {
     fs.closeSync(fd);
@@ -105,14 +113,17 @@ function workingScenarioIds(root, rel, cache) {
 }
 
 function scenarioRecords(root, selections, tree, historicalHead) {
+  if (!selections.length) return [];
   const historical = historicalHead ? historicalScenarioIds(root, selections, tree) : null;
-  const legacyPaths = new Map();
-  const working = new Map();
-  if (!historical) {
+  let legacyPaths, working;
+  if (!historical) root = fs.realpathSync.native(root);
+  if (!historical && selections.length > 1) {
     const seen = new Set();
-    for (const { path } of selections) {
-      if (seen.has(path)) working.set(path, null);
-      seen.add(path);
+    working = new Map();
+    for (const selection of selections) {
+      const name = path.join(root, selection.path);
+      if (seen.has(name)) working.set(name, null);
+      seen.add(name);
     }
   }
   return selections.map(({ path: rel, ids, role }) => {
@@ -120,10 +131,10 @@ function scenarioRecords(root, selections, tree, historicalHead) {
     let available;
     if (historical) {
       // Non-blobs, missing files and legacy path spellings retain Git's revision:path semantics.
-      available = historical.get(blob) ?? legacyPaths.get(rel);
+      available = historical.get(blob) ?? legacyPaths?.get(rel);
       if (!available) {
         available = readDeclaredScenarioIds(readGitBlob(root, historicalHead + ':' + rel));
-        legacyPaths.set(rel, available);
+        (legacyPaths ??= new Map()).set(rel, available);
       }
     } else {
       available = workingScenarioIds(root, rel, working);
@@ -163,6 +174,10 @@ async function record(file, opts) {
     if (count < 0) throw new Error('--' + name + ' 必須為非負整數');
     return [name === 'not-run' ? 'notRun' : name, count];
   }));
+  const selections = [
+    ...scenarioSelections(opts['changed-scenarios'], 'changed'),
+    ...scenarioSelections(opts['regression-scenarios'], 'regression'),
+  ];
   const checkout = checkoutMetadata('.', {
     forWorktreeSnapshot: !opts.head || opts.head === 'HEAD', testedRef: opts.head,
     baseRef: opts.base === opts.head ? undefined : opts.base,
@@ -189,10 +204,6 @@ async function record(file, opts) {
   const emptyCommits = new Set();
   const changes = testedChanges(root, refs, base, head, { resolved: true, subjects, emptyCommits });
   const paths = [...new Set([...changes.paths, ...sources.map(s => s.path)])];
-  const selections = [
-    ...scenarioSelections(opts['changed-scenarios'], 'changed'),
-    ...scenarioSelections(opts['regression-scenarios'], 'regression'),
-  ];
   const historicalHead = selections.length && head !== currentHead ? head : null;
   const allPaths = [...paths, ...selections.map(s => s.path)];
   const tree = treeEntriesAt(root, head, allPaths, {
@@ -257,8 +268,8 @@ async function check(last, depth, brief) {
   const repo = repoIdentity(root);
   const reasons = [];
   if (!hasEngineeringCoverage(last)) reasons.push('工程檢查缺少對應的受測來源與檔案版本，請依派工重新驗證');
-  const sameUrl = sameRemoteUrl(repo.url, last.repo.url);
-  const sameRepo = sameUrl && (repo.url || last.repo.name === repo.name);
+  const sameRepo = repo.url && last.repo.url ? sameRemoteUrl(repo.url, last.repo.url) :
+    repo.url === last.repo.url && last.repo.name === repo.name;
   if (!sameRepo) reasons.push('repo 不同：紀錄於 ' + last.repo.name + '（' + last.repo.url + '），目前為 ' + repo.name + '（' + repo.url + '）');
   const reachable = reachableCommits(root, head, last.commits, last.head, sameRepo && last.fileScope === 'base');
   // A successful brief check returns a count. Build rows only if a rerun later needs them.

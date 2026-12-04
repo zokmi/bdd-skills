@@ -52,6 +52,8 @@ test('status and concurrent marks retain existing ledger fields and detect later
   assert.equal(saved.schema, 1);
   assert.equal(saved.files['evidence/舊.png'].note, '歷史紀錄');
   assert.equal(saved.files['evidence/new#1.webp'].sha256, sha256File(b));
+  assert.equal(saved.files['evidence/other.gif'].method, 'exempt');
+  assert.equal(saved.files['evidence/other.gif'].note, 'synthetic');
   fs.appendFileSync(b, 'changed');
   assert.deepEqual((await run('--status')).unmasked, ['evidence/new#1.webp']);
   assert.deepEqual(fs.readdirSync(dir).sort(), ['evidence', 'masking.json']);
@@ -245,18 +247,18 @@ test('a restored Windows evidence directory retains its spelling for masking and
   assert.throws(() => artifact(path.join(dir, 'missing-root'), 'evidence/file.txt'), { code: 'ENOENT' });
 });
 
-// A black two-pixel, single-row, uncompressed 24-bit BMP.
-function bmp() {
-  const data = Buffer.alloc(62);
+// Each bottom-up scanline holds two black BGR pixels and two bytes of padding.
+function bmp(height = 1) {
+  const data = Buffer.alloc(54 + 8 * height);
   data.write('BM');
   data.writeUInt32LE(data.length, 2);
   data.writeUInt32LE(54, 10);
   data.writeUInt32LE(40, 14);
   data.writeInt32LE(2, 18);
-  data.writeInt32LE(1, 22);
+  data.writeInt32LE(height, 22);
   data.writeUInt16LE(1, 26);
   data.writeUInt16LE(24, 28);
-  data.writeUInt32LE(8, 34);
+  data.writeUInt32LE(8 * height, 34);
   return data;
 }
 
@@ -299,17 +301,23 @@ test('rectangle masking clips to image bounds and refuses to certify invisible o
 }, async t => {
   const { dir, images, ledger, run } = fixture(t);
   const file = path.join(images, '截圖.bmp');
-  fs.writeFileSync(file, bmp());
+  fs.writeFileSync(file, bmp(2));
   const config = path.join(path.dirname(dir), 'config.json');
-  const rule = { name: 'hide', glob: '*.bmp', rect: [1, -2, 10, 2], color: '#00ff00' };
+  const rule = { name: 'hide', glob: '*.bmp', rect: [1, -2, 10, 1], color: '#ff0000' };
   const saveRule = change => fs.writeFileSync(config, JSON.stringify({ mask: { rects: [{ ...rule, ...change }] } }));
   saveRule({});
   assert.deepEqual((await run('--apply')).applied, ['evidence/截圖.bmp']);
   const pixels = fs.readFileSync(file);
   const offset = pixels.readUInt32LE(10);
-  const stride = pixels.readUInt16LE(28) / 8;
-  assert.deepEqual([...pixels.subarray(offset, offset + 3)], [0, 0, 0]);
-  assert.deepEqual([...pixels.subarray(offset + stride, offset + stride + 3)], [0, 255, 0]);
+  assert.equal(pixels.readInt32LE(18), 2);
+  const height = pixels.readInt32LE(22);
+  assert.equal(Math.abs(height), 2);
+  const bytesPerPixel = pixels.readUInt16LE(28) / 8;
+  const rowBytes = Math.ceil(2 * bytesPerPixel / 4) * 4;
+  for (const y of [0, 1]) for (const x of [0, 1]) {
+    const index = offset + (height > 0 ? 1 - y : y) * rowBytes + x * bytesPerPixel;
+    assert.deepEqual([...pixels.subarray(index, index + 3)], x === 1 && y === 0 ? [0, 0, 255] : [0, 0, 0]);
+  }
   const previous = fs.readFileSync(ledger);
   assert.equal(JSON.parse(previous).files['evidence/截圖.bmp'].sha256, sha256File(file));
   let result;

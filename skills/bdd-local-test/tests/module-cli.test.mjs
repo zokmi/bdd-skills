@@ -1294,17 +1294,132 @@ test('reviewed file-to-scenario mappings narrow only fully covered modules', t =
   assert.notEqual(invalid.status, 0);
   assert.match(invalid.stderr, /IN-01/);
 
-  // An unindexed tag in the first matching module can also occur in a later module.
+  // A reserved tag in the first module must not shadow a real heading in the second.
   const bulkIds = Array.from({ length: 20 }, (_, i) => 'OR-' + (20 + i));
-  fs.appendFileSync(path.join(repo, otherFeature), '\n@OR-20\n');
+  fs.appendFileSync(path.join(repo, otherFeature), '\n@OR-20 @OR-88\n');
   fs.appendFileSync(path.join(repo, feature), bulkIds.map(id => '\n@' + id + ' @#1 @API\nScenario: ' + id).join(''));
   const bulk = bulkIds.map(id => 'src/shared.js=' + id);
   const mappedScopes = entries => buildQualityPlan({ repo, base: 'HEAD', 'review-reason': 'reviewed', 'impact-scenario': entries }).scenarioImpact;
   const [first, second] = mappedScopes([...bulk, bulk[0]]);
   assert.deepEqual(first.mappings, mappedScopes([bulk[0]])[0].mappings);
-  assert.deepEqual(first.mappings, [{ path: 'src/shared.js', id: 'OR-20' }]);
-  assert.deepEqual(second.mappings.map(row => row.id), bulkIds.slice(1));
+  assert.deepEqual(first.mappings, []);
+  assert.deepEqual(second.mappings.map(row => row.id), bulkIds);
+  for (const entries of [['src/shared.js=OR-88'], [...bulk, 'src/shared.js=OR-88']]) {
+    assert.throws(() => mappedScopes(entries), /src\/shared\.js=OR-88/);
+  }
   assert.throws(() => mappedScopes([...bulk, 'src/orders.js=IN-01', 'src/absent.js=OR-20']), /src\/orders\.js=IN-01/);
+});
+
+test('feedback planning shares historical scenario sections and keeps distinct Git path spellings', t => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-feedback-baseline-'));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  initModuleRepo(repo);
+  const dir = path.join(repo, '.bdd', 'modules', 'orders');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'MODULE.md'), '---\nprefix: OR\npaths:\n  - src/**\n---\n');
+  const original = Buffer.from('@OR-99 @#1 @API\nScenario: shared baseline\n');
+  const names = ['a.feature', 'b.feature'];
+  for (const name of names) fs.writeFileSync(path.join(dir, name), original);
+  execFileSync('git', ['-C', repo, 'add', '.']);
+  execFileSync('git', ['-C', repo, '-c', 'commit.gpgsign=false', 'commit', '-qm', 'identical baseline content']);
+  for (const [i, name] of names.entries()) fs.writeFileSync(path.join(dir, name), '@OR-0' + (i + 1) + ' @#1 @API\nScenario: revised\n');
+  const decode = TextDecoder.prototype.decode;
+  let baselines = 0;
+  t.mock.method(TextDecoder.prototype, 'decode', function(bytes, ...args) {
+    if (Buffer.isBuffer(bytes) && bytes.equals(original)) baselines++;
+    return decode.call(this, bytes, ...args);
+  });
+  const options = { repo, base: 'HEAD', issue: '1', 'review-reason': 'updated handlers', 'static-passed': true, 'impact-complete': true };
+  assert.deepEqual(buildQualityPlan(options).selected.flatMap(f => f.scenarios.flatMap(row => row.ids)), ['OR-01', 'OR-02']);
+  assert.equal(baselines, 1);
+  fs.mkdirSync(path.join(repo, 'src'));
+  fs.writeFileSync(path.join(repo, 'src', 'index.js'), 'nested');
+  const literal = 'src\\index.js';
+  if (process.platform !== 'win32') fs.writeFileSync(path.join(repo, literal), 'literal');
+  const expected = process.platform === 'win32' ? 'src/index.js' : literal;
+  const batch = buildQualityPlan({ ...options, 'batch-path': [literal], 'impact-scenario': [literal + '=OR-01'] });
+  assert.deepEqual(batch.paths, [expected]);
+  assert.deepEqual(batch.batchMappings, [{ path: expected, id: 'OR-01' }]);
+  // A deleted POSIX path can still occur in a historical comparison on Windows.
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+  const blob = git('rev-parse', 'HEAD:.bdd/modules/orders/a.feature');
+  const treeBytes = Buffer.concat([Buffer.from('100644 ' + literal + '\0'), Buffer.from(blob, 'hex')]);
+  const tree = execFileSync('git', ['-C', repo, 'hash-object', '-w', '-t', 'tree', '--stdin'], { input: treeBytes, encoding: 'utf8' }).trim();
+  const base = git('commit-tree', tree, '-m', 'historical literal filename');
+  const historical = buildQualityPlan({ ...options, base, 'batch-path': [literal], 'impact-scenario': [literal + '=OR-01'] });
+  assert.deepEqual(historical.paths, [literal]);
+  assert.deepEqual(historical.batchMappings, [{ path: literal, id: 'OR-01' }]);
+});
+
+test('non-batch selection and module queries preserve literal Git names alongside directory paths', async t => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-literal-impact-'));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  initModuleRepo(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+  const manifest = (name, prefix, glob) => {
+    const dir = path.join(repo, '.bdd', 'modules', name);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'MODULE.md'), '---\nprefix: ' + prefix + '\npaths:\n  - ' + glob + '\n---\n');
+    fs.writeFileSync(path.join(dir, 'read.feature'), ['01', '02'].map(id =>
+      '@' + prefix + '-' + id + ' @#1 @API\nScenario: ' + id + '\n').join(''));
+  };
+  const nested = 'src/a', literal = 'src\\a';
+  manifest('nested', 'NE', 'src/**');
+  manifest('flat', 'FL', 'src*');
+  git('add', '.');
+  git('commit', '-qm', 'module ownership');
+  const original = git('rev-parse', 'HEAD');
+  // An intervening commit lets Windows exercise the same deleted POSIX filename.
+  const blob = git('rev-parse', 'HEAD:.bdd/modules/flat/read.feature');
+  const treeList = execFileSync('git', ['-C', repo, 'ls-tree', '-z', 'HEAD']);
+  const tree = execFileSync('git', ['-C', repo, 'mktree', '-z'], {
+    input: Buffer.concat([treeList, Buffer.from('100644 blob ' + blob + '\t' + literal + '\0')]), encoding: 'utf8',
+  }).trim();
+  const base = git('commit-tree', tree, '-p', original, '-m', 'literal source');
+  const head = git('commit-tree', original + '^{tree}', '-p', base, '-m', 'removed literal source');
+  git('update-ref', 'HEAD', head);
+  fs.mkdirSync(path.join(repo, 'src'));
+  fs.writeFileSync(path.join(repo, nested), 'nested');
+  if (process.platform !== 'win32') fs.writeFileSync(path.join(repo, literal), 'literal');
+  const args = ['--repo', repo, '--base', base, '--review-risk', 'MEDIUM', '--static-passed',
+    '--impact-complete', '--review-reason', 'check distinct sources'];
+  const run = async (command, options) => {
+    const result = await invokeCli(t, [command, ...options]);
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const mappings = ['--impact-scenario', nested + '=NE-01', '--impact-scenario', literal + '=FL-01'];
+  const mapped = await run('quality-plan', [...args, ...mappings]);
+  assert.equal(mapped.level, 'TARGETED');
+  assert.deepEqual(new Set(mapped.paths), new Set([nested, literal]));
+  assert.deepEqual(mapped.scenarioImpact.map(m => [m.module, m.mappings, m.unmappedPaths]), [
+    ['flat', [{ path: literal, id: 'FL-01' }], []], ['nested', [{ path: nested, id: 'NE-01' }], []],
+  ]);
+  assert.deepEqual(mapped.selected.flatMap(f => f.scenarios.flatMap(row => row.ids)), ['FL-01', 'NE-01']);
+  const wrong = await invokeCli(t, ['quality-plan', ...args, '--impact-scenario', literal + '=NE-01']);
+  assert.notEqual(wrong.status, 0);
+  assert.ok(JSON.parse(wrong.stderr).error.includes(literal + '=NE-01'));
+  const moduleArgs = ['--repo', repo, '--base', base, '--path', literal, '--path', '.\\src\\a'];
+  assert.deepEqual((await run('modules', moduleArgs)).modules, [
+    { name: 'flat', files: [literal] }, { name: 'nested', files: [nested] },
+  ]);
+  assert.deepEqual((await run('modules', [...moduleArgs, '--brief'])).modules, [
+    { name: 'flat', fileCount: 1 }, { name: 'nested', fileCount: 1 },
+  ]);
+  manifest('flat', 'FL', 'other/**');
+  git('add', '.bdd');
+  git('commit', '-qm', 'remove flat ownership');
+  // Internal artifacts are filtered by the actual directory boundary.
+  const limited = { paths: ['src/**'], name: 'nested' };
+  for (const extras of [[], Array.from({ length: 256 }, (_, i) => ({ name: 'x' + i, paths: ['other/' + i + '/**'] }))]) {
+    const paths = [nested, literal, '.bdd/hidden', '.bdd\\visible'];
+    assert.deepEqual(findUnmatched([limited, ...extras], paths, { fromGit: true }), [literal, '.bdd\\visible']);
+  }
+  const full = await run('quality-plan', [...args, '--full']);
+  assert.ok(full.unmatched.includes(literal));
+  assert.ok(!full.unmatched.includes(nested));
+  const unowned = await run('modules', [...moduleArgs, '--brief', '--group-unmatched']);
+  assert.deepEqual(unowned.unmatchedGroups, [{ directory: '', files: [literal] }]);
 });
 
 test('ESM lint reports manifest, orphan, prefix and scenario tag errors', t => {

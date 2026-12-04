@@ -243,11 +243,11 @@ function liveRevisionIssues(groups, assignments = [], checkFeatures = true, issu
   }
   const worktreeRoots = new Map();
   const locations = assignments.map(({ groupId, target }) => {
-    const repo = approvedRepoKey(target.repo);
     let workDir;
     try {
       if (path.isAbsolute(target.workDir)) workDir = fs.realpathSync.native(target.workDir);
     } catch { /* An inaccessible spelling cannot borrow another assignment's checkout. */ }
+    const repo = target.repo === target.workDir ? workDir : approvedRepoKey(target.repo);
     if (workDir && workDir !== repo) worktreeRoots.set(workDir, null);
     return { groupId, repo, workDir };
   });
@@ -310,16 +310,14 @@ function checkDependencies(groups, records, issues) {
 function generateAssignments(plan, files, complete) {
   const groups = new Map(plan.groups.map(group => [group.groupId, group]));
   const records = files.map(file => readTemplate(plan, groups, file));
-  let issues;
-  if (complete) {
-    issues = compareApprovedPlan(plan, records);
-    if (!issues.length) issues = liveRevisionIssues(plan.groups, [], false);
-  } else {
-    const group = groups.get(records[0].groupId);
-    issues = liveRevisionIssues(plan.scope === 'batch' ? plan.groups : [group], records);
-    compareGroup(plan, group, records[0], issues);
-  }
+  const issues = complete ? compareApprovedPlan(plan, records) : [];
+  const group = !complete && groups.get(records[0].groupId);
+  if (!complete) compareGroup(plan, group, records[0], issues);
   checkDependencies(groups, records, issues);
+  if (!issues.length) {
+    if (complete) liveRevisionIssues(plan.groups, [], false, issues);
+    else liveRevisionIssues(plan.scope === 'batch' ? plan.groups : [group], records, true, issues);
+  }
   if (issues.length) throw new Error(issues.join('\n'));
   return records;
 }
@@ -372,10 +370,10 @@ function publishAssignments(plan, manifest, outputDir, relativeAssignments) {
       fs.mkdirSync(path.dirname(target), { recursive: true });
       fs.writeFileSync(target, JSON.stringify(records[index], null, 2) + '\n', { flag: 'wx' });
     }
-    checkPlanBeforePublication(plan);
     // Git may omit working-tree edits to assume-unchanged files. Read approved IDs after staging.
     const issues = liveRevisionIssues(plan.groups, records);
     if (issues.length) throw new Error(issues.join('\n'));
+    checkPlanBeforePublication(plan);
     fs.renameSync(staged, groupsDir);
     const receipt = { runId: plan.runId, approvedPlan: plan.reference };
     if (relativeAssignments) return { ...receipt, groupsDir, assignmentPaths: paths };

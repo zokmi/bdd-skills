@@ -52,6 +52,16 @@ async function fixture(t, entries) {
   return { root, archive, index, original, originalSha256: created.sha256, run };
 }
 
+async function expectMissingEncoder(archive) {
+  const previous = process.env.BDD_WEBP_ENCODER;
+  try {
+    process.env.BDD_WEBP_ENCODER = 'none';
+    await assert.rejects(recompressCommand(['--archive', archive]), /Pillow/);
+  } finally {
+    process.env.BDD_WEBP_ENCODER = previous;
+  }
+}
+
 test('archive text reuses strict decoders across encodings and after malformed entries', async t => {
   const { decodeArchiveText } = await import('../scripts/lib/archive-text.mjs?text-decoder-test');
   const constructors = t.mock.method(globalThis, 'TextDecoder');
@@ -223,7 +233,7 @@ test('a retry without source images verifies all payloads without writing them t
   });
   assert.deepEqual({ writes, bytes }, { writes: 0, bytes: 0 });
   assert.ok(!smallWrite.mock.calls.some(({ arguments: [file] }) => /^payload-\d+$/.test(path.basename(file))));
-  await assert.rejects(f.run({ BDD_WEBP_ENCODER: 'none' }), /Pillow/);
+  await expectMissingEncoder(f.archive);
   assert.deepEqual(await readFile(f.index), index);
   assert.deepEqual(await readFile(f.archive), f.original);
 });
@@ -248,7 +258,7 @@ test('existing WebP destinations keep all-conflict recompression read-only and p
     { file: 'evidence/z.jpg', reason: 'name-conflict' },
   ];
   assert.deepEqual(skipped, expected);
-  await assert.rejects(f.run({ BDD_WEBP_ENCODER: 'none' }), /Pillow/);
+  await expectMissingEncoder(f.archive);
   if (pillowAvailable()) {
     const index = await readFile(f.index);
     const result = await archiveCommandJson(t, recompressCommand, ['--archive', f.archive]);
@@ -380,8 +390,9 @@ test('recompression preserves historical directory layouts and rolls back a fail
     if (withReport) entries.push({ name: folder + 'REPORT.md', data: Buffer.from('evidence/' + encodeURIComponent('來源.bmp')) });
     const f = await fixture(t, entries), initial = await readFile(f.index);
     const originalOpen = fs.promises.open;
+    const appendExisting = fs.constants.O_RDWR | fs.constants.O_APPEND | (fs.constants.O_NOFOLLOW ?? 0);
     const failAppend = t.mock.method(fs.promises, 'open', (file, flags, ...args) => {
-      if (file === f.index && flags === 'a+') throw new Error('simulated index append failure');
+      if (file === f.index && flags === appendExisting) throw new Error('simulated index append failure');
       return originalOpen(file, flags, ...args);
     });
     syncBuiltinESMExports();

@@ -10,12 +10,13 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { appendIndexEvents, archiveIssue, previousArchives, readArchiveStates, withIndexLock } from '../scripts/lib/archive-index.mjs';
+import { appendIndexEvents, archiveIssue, countArchiveStatuses, previousArchives, readArchiveStates, withIndexLock } from '../scripts/lib/archive-index.mjs';
 import { archiveIndexCommand } from '../scripts/lib/archive-manager.mjs';
 import { archiveCommandJson } from './archive-command-fixture.mjs';
 
 const exec = promisify(execFile);
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
+const appendExisting = fs.constants.O_RDWR | fs.constants.O_APPEND | (fs.constants.O_NOFOLLOW ?? 0);
 
 test('chunk replay accepts split UTF-8, mixed delimiters and a final unterminated row', async t => {
   const { root, index } = await fixture(t);
@@ -60,6 +61,56 @@ test('consecutive and interleaved status events resolve each repeated absolute a
   assert.equal(calls, 2);
 });
 
+test('single archive replay skips unrelated basenames, matches relative dot segments and validates every row', async t => {
+  const { root, index } = await fixture(t);
+  await mkdir(root);
+  const wanted = path.join(root, 'wanted.zip');
+  const relative = path.relative(process.cwd(), wanted) + path.sep + 'nested' + path.sep + '..';
+  const unrelated = new Set(Array.from({ length: 80 }, (_, i) => path.join(root, 'other-' + i + '.zip')));
+  const rows = Array.from(unrelated, archive => ({ event: 'created', archive }));
+  rows.push({ event: 'created', archive: relative }, { event: 'status', archive: wanted, status: 'uploaded' });
+  await writeFile(index, rows.map(row => JSON.stringify(row)).join('\n'));
+  const resolve = path.resolve;
+  let unrelatedResolves = 0;
+  t.mock.method(path, 'resolve', (...args) => {
+    if (args.length === 1 && unrelated.has(args[0])) unrelatedResolves++;
+    return resolve(...args);
+  });
+  const states = await readArchiveStates(index, { archive: wanted, brief: true });
+  assert.deepEqual(states.map(s => [s.archive, s.status]), [[relative, 'uploaded']]);
+  assert.equal(unrelatedResolves, 0);
+  await fs.promises.appendFile(index, '\n{"event":"created","archive":"other.zip",broken');
+  await assert.rejects(readArchiveStates(index, { archive: wanted }), SyntaxError);
+});
+
+test('filtered status counts discard unrelated creations while listings retain the first creation order', async t => {
+  const { root, index } = await fixture(t);
+  await mkdir(root);
+  const first = path.join(root, 'first.zip'), second = path.join(root, 'second.zip');
+  const unrelated = Array.from({ length: 80 }, (_, i) => path.join(root, 'other-' + i + '.zip'));
+  const created = (archive, issue) => ({ event: 'created', archive, issue });
+  const rows = [created(first, '7'), ...unrelated.map(archive => created(archive, '7')),
+    created(second, '42'), created(first, '42'), created(unrelated[0], '42'),
+    ...[first, second, unrelated[0]].map(archive => ({ event: 'status', archive, status: 'uploaded' })),
+    created(unrelated[0], '7')];
+  await writeFile(index, rows.map(row => JSON.stringify(row)).join('\n'));
+  const unrelatedKeys = new Set(unrelated.map(file => process.platform === 'win32' ? file.toLowerCase() : file));
+  const filters = { issue: '42', status: 'uploaded' };
+  const set = Map.prototype.set;
+  let placeholders = 0, counts;
+  try {
+    Map.prototype.set = function (key, value) {
+      if (value === null && unrelatedKeys.has(key)) placeholders++;
+      return set.call(this, key, value);
+    };
+    counts = await countArchiveStatuses(index, filters);
+  } finally { Map.prototype.set = set; }
+  assert.equal(placeholders, 0);
+  assert.equal(counts.count, 2);
+  assert.deepEqual({ ...counts.byStatus }, { uploaded: 2 });
+  assert.deepEqual((await readArchiveStates(index, filters)).map(s => s.archive), [first, second]);
+});
+
 test('replay rejects malformed UTF-8 and a short snapshot ending at a valid event boundary', async t => {
   const { root, index } = await fixture(t);
   await mkdir(root);
@@ -83,8 +134,8 @@ test('large filtered index replay hashes only the captured bytes in bounded sequ
   const ignored = { event: 'created', archive: 'other.zip', issue: '7', topic: 'UI' };
   const status = { event: 'status', archive: created.archive, status: 'uploaded-verified', attachments: ['1234'] };
   const header = Buffer.from('\uFEFF' + row(created) + row(ignored));
-  const other = row({ ...status, archive: ignored.archive, attachments: ['x'.repeat(1000)] });
-  const block = Buffer.from(other.repeat(256));
+  const other = row({ ...status, archive: ignored.archive, attachments: ['x'.repeat(16 * 1024)] });
+  const block = Buffer.from(other.repeat(16));
   const blocks = [header, ...Array(Math.ceil(8 * 1024 ** 2 / block.length)).fill(block), Buffer.from(row(status))];
   await writeFile(index, blocks);
   const expected = createHash('sha256');
@@ -320,6 +371,43 @@ test('the shared writer lock protects existing JSONL including an unterminated l
   assert.deepEqual((await readFile(index, 'utf8')).trimEnd().split('\n').map(line => JSON.parse(line)), [a, b]);
 });
 
+test('acquiring a lock in an existing directory skips mkdir and releasing it respects a new owner', async t => {
+  const { root, index } = await fixture(t);
+  await mkdir(root);
+  const lock = index + '.lock';
+  const mkdirCalls = t.mock.method(fs.promises, 'mkdir');
+  syncBuiltinESMExports();
+  try {
+    await withIndexLock(index, async () => {
+      await fs.promises.rename(lock, lock + '.former');
+      await writeFile(lock, 'new owner');
+    });
+    assert.equal(await readFile(lock, 'utf8'), 'new owner');
+    await rm(lock);
+    await withIndexLock(index, () => fs.promises.unlink(lock));
+    await assert.rejects(readFile(lock), { code: 'ENOENT' });
+    assert.equal(mkdirCalls.mock.callCount(), 0);
+  } finally { mkdirCalls.mock.restore(); syncBuiltinESMExports(); }
+});
+
+test('append refuses a replaced or removed index after its stat was captured', async t => {
+  const { root, index } = await fixture(t);
+  await mkdir(root);
+  const previous = 'before\n', replacement = 'after!\n';
+  await writeFile(index, previous);
+  const captured = await fs.promises.stat(index);
+  const append = () => appendIndexEvents(index, captured, [{ event: 'status', status: 'uploaded' }]);
+  await fs.promises.rename(index, index + '.former');
+  await writeFile(index, replacement);
+  assert.equal(Buffer.byteLength(replacement), captured.size);
+  await assert.rejects(append(), /索引已變動/);
+  assert.equal(await readFile(index, 'utf8'), replacement);
+  await rm(index);
+  await assert.rejects(append(), { code: 'ENOENT' });
+  await assert.rejects(readFile(index), { code: 'ENOENT' });
+  assert.equal(await readFile(index + '.former', 'utf8'), previous);
+});
+
 test('an upload needs an attachment identifier and marking never certifies a changed ZIP', async t => {
   const { importArgs, run, index } = await importFixture(t);
   const { archive } = await run(...importArgs);
@@ -349,7 +437,7 @@ test('bulk index appends preserve row order and recover from failed serializatio
   const open = fs.promises.open;
   const hook = t.mock.method(fs.promises, 'open', async (...args) => {
     const handle = await open(...args);
-    if (args[0] === index && args[1] === 'a+') {
+    if (args[0] === index && args[1] === appendExisting) {
       const write = handle.write.bind(handle);
       handle.write = data => write(data.subarray(0, 64));
     }
@@ -361,6 +449,45 @@ test('bulk index appends preserve row order and recover from failed serializatio
   assert.equal(await readFile(index, 'utf8'), first);
   await append(rows);
   assert.equal(await readFile(index, 'utf8'), first + '\n' + rows.map(row => JSON.stringify(row) + '\n').join(''));
+});
+
+test('append rollback preserves another write after a short append and a replacement before sync', async t => {
+  const { root, index } = await fixture(t);
+  await mkdir(root);
+  const initial = 'original\n', foreign = 'another writer\n';
+  await writeFile(index, initial);
+  const captured = await fs.promises.stat(index);
+  const originalOpen = fs.promises.open;
+  let prefix;
+  const hook = t.mock.method(fs.promises, 'open', async (file, flags, ...args) => {
+    const handle = await originalOpen(file, flags, ...args);
+    if (file === index && flags === appendExisting) {
+      const write = handle.write.bind(handle);
+      handle.write = async data => {
+        prefix = data.subarray(0, 3);
+        const result = await write(prefix);
+        fs.appendFileSync(index, foreign);
+        return result;
+      };
+    } else if (file === index && flags === 'ax+') {
+      handle.sync = async () => {
+        await fs.promises.rename(index, index + '.former');
+        await writeFile(index, foreign);
+        throw new Error('simulated sync failure');
+      };
+    }
+    return handle;
+  });
+  syncBuiltinESMExports();
+  try {
+    const rows = [{ event: 'status', archive: 'item.zip', status: 'uploaded' }];
+    await assert.rejects(appendIndexEvents(index, captured, rows), /寫入不完整/);
+    assert.equal(await readFile(index, 'utf8'), initial + prefix.toString() + foreign);
+    await rm(index);
+    await assert.rejects(appendIndexEvents(index, null, rows), /simulated sync failure/);
+    assert.equal(await readFile(index, 'utf8'), foreign);
+    assert.equal(await readFile(index + '.former', 'utf8'), JSON.stringify(rows[0]) + '\n');
+  } finally { hook.mock.restore(); syncBuiltinESMExports(); }
 });
 
 test('a second archive can be marked while the first archive is being hashed', async t => {

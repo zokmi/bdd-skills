@@ -1,4 +1,4 @@
-import { createReadStream } from 'node:fs';
+import { constants, createReadStream } from 'node:fs';
 import { lstat, mkdir, open, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -17,13 +17,17 @@ async function indexStat(index, options) {
 }
 
 export async function withIndexLock(index, callback, statOptions) {
-  await mkdir(path.dirname(index), { recursive: true });
   const lockPath = index + '.lock';
   const expiration = Date.now() + 5000;
-  let lock;
+  let lock, createdParent = false;
   while (!lock) {
     try { lock = await open(lockPath, 'wx', 0o600); }
     catch (err) {
+      if (err.code === 'ENOENT' && !createdParent) {
+        await mkdir(path.dirname(index), { recursive: true });
+        createdParent = true;
+        continue;
+      }
       if (err.code !== 'EEXIST') throw err;
       if (Date.now() >= expiration) throw new Error(`封存索引正由其他程序使用：${lockPath}`);
       await delay(50);
@@ -32,8 +36,20 @@ export async function withIndexLock(index, callback, statOptions) {
   try {
     return await callback(await indexStat(index, statOptions));
   } finally {
-    await lock.close();
-    await unlink(lockPath);
+    try {
+      const owned = await lock.stat({ bigint: true });
+      if (await namesSameFile(lockPath, owned)) await unlink(lockPath);
+    } finally { await lock.close(); }
+  }
+}
+
+async function namesSameFile(file, owned) {
+  try {
+    const current = await lstat(file, { bigint: true });
+    return current.isFile() && current.dev === owned.dev && current.ino === owned.ino;
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return false;
   }
 }
 
@@ -139,13 +155,19 @@ export function archiveIssue({ issue, sourceDir, topic }, { includeBatchDirector
   return topic?.match(/^(\d+)-/)?.[1] ?? '';
 }
 
-async function replayArchiveStates(index, { archive, issue, topic, topics, brief, statusOnly, markOnly, includeVerifiedOriginals, digest }, lockedStat) {
+async function replayArchiveStates(index, { archive, issue, topic, topics, brief, statusOnly, unorderedCount, markOnly, includeVerifiedOriginals, digest }, lockedStat) {
   const states = new Map();
   const wanted = archive && archiveKey(archive);
+  const wantedName = wanted && path.basename(wanted);
   const wantedIssue = issue?.toLowerCase(), wantedTopic = topic?.toLowerCase();
   const keyFor = replayKeys();
   const stat = lockedStat === undefined ? await indexStat(index) : lockedStat;
   await replayIndex(index, stat, key => states.get(key)?.issue, keyFor, event => {
+    if (wantedName && typeof event.archive === 'string') {
+      const name = path.basename(event.archive);
+      if (name && name !== '.' && name !== '..' &&
+          (process.platform === 'win32' ? name.toLowerCase() : name) !== wantedName) return;
+    }
     const key = keyFor(event.archive);
     if (wanted && wanted !== key) return;
     if (event.event === 'created') {
@@ -154,7 +176,8 @@ async function replayArchiveStates(index, { archive, issue, topic, topics, brief
           (wantedTopic && String(event.topic ?? '').toLowerCase() !== wantedTopic) ||
           (topics && (typeof event.topic !== 'string' || !topics.has(event.topic.toLowerCase())))) {
         // Keep the original position if a later creation at this path matches the filters.
-        states.set(key, null);
+        if (unorderedCount) states.delete(key); // Counting one status exposes no path order.
+        else states.set(key, null);
         return;
       }
       if (statusOnly) {
@@ -219,7 +242,7 @@ export async function readArchiveStates(index, options = {}, lockedStat) {
 }
 
 export async function countArchiveStatuses(index, filters) {
-  const states = await replayArchiveStates(index, { ...filters, statusOnly: true });
+  const states = await replayArchiveStates(index, { ...filters, statusOnly: true, unorderedCount: Boolean(filters.status) });
   const byStatus = Object.create(null);
   let count = 0;
   for (const state of states.values()) {
@@ -252,37 +275,64 @@ export async function previousArchives(index, stat, created) {
   return previous;
 }
 
+function sameIndexVersion(current, expected) {
+  return current.isFile() && Number(current.nlink) === 1 &&
+    current.dev === expected.dev && current.ino === expected.ino && current.size === expected.size &&
+    (current.mtimeNs ?? current.mtimeMs) === (expected.mtimeNs ?? expected.mtimeMs) &&
+    (current.ctimeNs ?? current.ctimeMs) === (expected.ctimeNs ?? expected.ctimeMs);
+}
+
+async function rollbackAppend(index, output, prior, data, written) {
+  const owned = await output.stat({ bigint: true });
+  const start = Number(prior?.size ?? 0);
+  const length = Number(owned.size) - start;
+  if (length < 0 || length > data.length || (written !== undefined && length !== written) ||
+      Number(owned.nlink) !== 1 || !(await namesSameFile(index, owned))) return;
+  // A failed write may have appended a prefix. Only roll back bytes belonging to this append.
+  const chunk = Buffer.allocUnsafe(Math.min(length, 65536));
+  for (let offset = 0; offset < length;) {
+    const count = Math.min(chunk.length, length - offset);
+    const { bytesRead } = await output.read(chunk, 0, count, start + offset);
+    if (!bytesRead || !chunk.subarray(0, bytesRead).equals(data.subarray(offset, offset + bytesRead))) return;
+    offset += bytesRead;
+  }
+  if (!prior) {
+    if (sameIndexVersion(await output.stat({ bigint: true }), owned) && await namesSameFile(index, owned)) await unlink(index);
+    return;
+  }
+  if (!length) return;
+  // Windows append handles cannot truncate. Recheck the identity on the writable handle.
+  const recovery = process.platform === 'win32' ? await open(index, 'r+') : output;
+  try {
+    if (sameIndexVersion(await recovery.stat({ bigint: true }), owned)) await recovery.truncate(start);
+  } finally { if (recovery !== output) await recovery.close(); }
+}
+
 export async function appendIndexEvents(index, stat, events) {
   // Finish serialization before opening the file. The entire publication is one append.
   const rows = events.length === 1 ? JSON.stringify(events[0]) ?? '' : events.map(event => JSON.stringify(event)).join('\n');
-  const output = await open(index, stat ? 'a+' : 'ax+', 0o600);
-  let failed = false;
-  let writing = false;
+  const existingFlags = constants.O_RDWR | constants.O_APPEND | (constants.O_NOFOLLOW ?? 0);
+  const output = await open(index, stat ? existingFlags : 'ax+', 0o600);
+  let data, written;
   try {
+    if (stat && !sameIndexVersion(await output.stat({ bigint: typeof stat.size === 'bigint' }), stat)) {
+      throw new Error(`封存索引已變動，請重試：${index}`);
+    }
     let prefix = '';
     if (stat?.size) {
       const last = Buffer.alloc(1);
       await output.read(last, 0, 1, Number(stat.size) - 1);
       if (last[0] !== 10) prefix = '\n';
     }
-    const data = Buffer.from(prefix + rows + '\n');
-    writing = true;
-    if ((await output.write(data)).bytesWritten !== data.length) throw new Error(`封存索引寫入不完整：${index}`);
+    data = Buffer.from(prefix + rows + '\n');
+    written = (await output.write(data)).bytesWritten;
+    if (written !== data.length) throw new Error(`封存索引寫入不完整：${index}`);
     await output.sync();
   } catch (err) {
-    failed = true;
-    if (stat && writing) {
-      // Windows append-only handles cannot truncate. Recover using a handle to the same inode.
-      const recovery = process.platform === 'win32' ? await open(index, 'r+') : output;
-      try {
-        const original = await output.stat({ bigint: true }), current = await recovery.stat({ bigint: true });
-        if (original.dev === current.dev && original.ino === current.ino) await recovery.truncate(Number(stat.size));
-      } finally { if (recovery !== output) await recovery.close(); }
-    }
+    if (data) await rollbackAppend(index, output, stat, data, written);
     throw err;
   } finally {
     await output.close();
-    if (failed && !stat) await unlink(index);
   }
 }
 

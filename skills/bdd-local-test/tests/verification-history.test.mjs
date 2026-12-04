@@ -4,8 +4,55 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { isAncestor, sameRemoteUrl, reachableCommits, repoIdentity, testedChanges } from '../scripts/lib/verification-git.mjs';
+import { commitInfo, isAncestor, sameRemoteUrl, reachableCommits, repoIdentity, selectedCommitPaths, testedChanges } from '../scripts/lib/verification-git.mjs';
 import { fixture, localVerification } from './verification-fixture.mjs';
+
+test('history retains raw Git paths and patch identity across local diff settings', async t => {
+  const { repo, git } = fixture(t);
+  const file = path.join(repo, 'observed.data');
+  const lines = Array.from({ length: 30 }, (_, i) => 'original ' + i);
+  fs.writeFileSync(path.join(repo, '.gitattributes'), '*.data diff=masked\n');
+  fs.writeFileSync(file, lines.join('\n') + '\n');
+  git('add', '.');
+  git('commit', '-qm', 'baseline');
+  lines[10] = 'tested change';
+  fs.writeFileSync(file, lines.join('\n') + '\n');
+  git('commit', '-qam', 'verification marker');
+  const head = git('rev-parse', 'HEAD');
+  const baseline = (await commitInfo(repo, [head]))[0];
+  assert.ok(baseline.patchId);
+  git('config', 'diff.masked.textconv', 'node -p 1');
+  git('config', 'diff.context', '0');
+  git('config', 'diff.algorithm', 'histogram');
+  assert.deepEqual((await commitInfo(repo, [head]))[0], baseline);
+
+  git('update-index', '--add', '--cacheinfo', '160000,' + head + ',dependency');
+  git('commit', '-qm', 'record gitlink');
+  const linked = git('rev-parse', 'HEAD');
+  const linkInfo = (await commitInfo(repo, [linked]))[0];
+  assert.ok(linkInfo.patchId);
+  git('config', 'diff.ignoreSubmodules', 'all');
+  git('config', 'diff.submodule', 'log');
+  assert.deepEqual((await commitInfo(repo, [linked]))[0], linkInfo);
+  let splitHistories = 0;
+  const split = String.prototype.split;
+  const observe = t.mock.method(String.prototype, 'split', function(separator, ...args) {
+    if (separator === '\0' && this.includes('observed.data') && this.includes('verification marker')) splitHistories++;
+    return split.call(this, separator, ...args);
+  });
+  const subjects = new Map();
+  assert.deepEqual(selectedCommitPaths(repo, [head, linked], subjects), ['dependency', 'observed.data']);
+  assert.equal(subjects.get(head), 'verification marker');
+  assert.equal(splitHistories, 0);
+  observe.mock.restore();
+
+  // Construct an invalid UTF-8 filename in a Git tree without asking the host filesystem to create it.
+  const blob = git('rev-parse', head + ':observed.data');
+  const bytes = Buffer.concat([Buffer.from('100644 path'), Buffer.from([0xff, 0]), Buffer.from(blob, 'hex')]);
+  const tree = execFileSync('git', ['-C', repo, 'hash-object', '-w', '-t', 'tree', '--stdin'], { input: bytes, encoding: 'utf8' }).trim();
+  const badPathCommit = git('commit-tree', tree, '-m', 'invalid path');
+  assert.throws(() => selectedCommitPaths(repo, [badPathCommit]), /Invalid UTF-8 in git show output/);
+});
 
 test('repository identity follows Git remote selection and fetch URL semantics', t => {
   const { git, repo } = fixture(t);

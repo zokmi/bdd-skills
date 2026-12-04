@@ -28,7 +28,10 @@ function temp(t) {
 test('installed kit runs from a standalone scripts directory', async t => {
   const root = temp(t);
   const installed = path.join(root, 'skill #1', 'scripts');
-  fs.cpSync(scripts, installed, { recursive: true });
+  fs.cpSync(scripts, installed, {
+    recursive: true,
+    filter: source => !['node_modules', '__pycache__'].includes(path.basename(source)),
+  });
   fs.mkdirSync(path.join(root, '.bdd'));
   fs.writeFileSync(path.join(root, '.bdd', 'config.json'), '{"kit":{"database":{"enabled":false}}}');
 
@@ -306,6 +309,11 @@ test('partial writes preserve the previous role and allow the evidence filename 
   assert.throws(() => api.saveEvidence('result.json', { ok: true }), /simulated write failure/);
   assert.deepEqual(fs.readdirSync(dir), ['reader.json']);
   write.mock.restore();
+  const rename = t.mock.method(fs, 'renameSync', () => { throw new Error('cache publication failed'); });
+  assert.throws(() => api.saveToken('reader', 'replacement'), /cache publication failed/);
+  assert.deepEqual(fs.readdirSync(dir), ['reader.json']);
+  assert.equal(api.token('reader'), 'old-value');
+  rename.mock.restore();
   api.saveEvidence('result.json', { ok: true });
   assert.throws(() => api.saveEvidence('result.json', 'different'), /EEXIST/);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'result.json'))), { ok: true });
@@ -323,11 +331,17 @@ test('evidence filenames reject Windows devices and trailing dots before writing
 test('login uses mapped explicit/env inputs, stores only in temp, and API never follows redirects', async (t) => {
   const env = 'BDD_FIXTURE_PASSWORD';
   const beforeTls = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+  let loginBytes;
   const transport = mockHttp(t, (url, options, body, response) => {
     let result;
     if (url.pathname === '/login') {
+      loginBytes = Buffer.byteLength(body);
       const input = JSON.parse(body);
-      result = { session: { value: input.account === 'sample' && input.pass === 'fixture-placeholder' ? 'opaque' : null } };
+      result = { session: { value: input.account === '測試帳號' && input.pass === 'fixture-placeholder' ? 'opaque' : null } };
+      if (input.account === 'denied') {
+        response.statusCode = 401;
+        result = { session: { value: 'rejected-session' } };
+      }
     } else {
       response.statusCode = 302;
       response.headers = { location: 'http://example.invalid/' };
@@ -351,7 +365,9 @@ test('login uses mapped explicit/env inputs, stores only in temp, and API never 
       env: { password: env }, tokenPath: ['session', 'value'],
     } },
   });
-  assert.deepEqual(await api.login('reader', 'primary', { name: 'sample' }), { status: 200, ok: true });
+  assert.deepEqual(await api.login('reader', 'primary', { name: '測試帳號' }), { status: 200, ok: true });
+  const loginHeaders = transport.mock.calls[0].arguments[1].headers;
+  assert.equal(loginHeaders['Content-Length'], loginBytes);
   assert.equal(api.token('reader'), 'opaque');
   const result = await api.call('reader', 'GET', 'test:/redirect', undefined, { authorization: 'override' });
   assert.equal(result.status, 302);
@@ -361,6 +377,9 @@ test('login uses mapped explicit/env inputs, stores only in temp, and API never 
   assert.equal(transport.mock.calls[2].arguments[0].port, '8080');
   assert.deepEqual(result.body, { accepted: true });
   assert.deepEqual(await api.login('reader', 'primary', { name: 'bad' }), { status: 200, ok: false });
+  assert.equal(api.token('reader'), null);
+  api.saveToken('reader', 'previous-session');
+  assert.deepEqual(await api.login('reader', 'primary', { name: 'denied' }), { status: 401, ok: false });
   assert.equal(api.token('reader'), null);
   await assert.rejects(api.login('../reader', 'primary'), /role/);
   await assert.rejects(api.login('reader', 'primary'), /Missing credential input/);
@@ -384,6 +403,16 @@ test('timeout is a total deadline even if HTTP response keeps producing data', a
   t.mock.timers.tick(1);
   assert.equal(closed, true);
   await deadline;
+});
+
+test('a completed API request cancels its deadline before the connection can be reused', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const transport = mockHttp(t, (_url, _options, _body, response) => response.emit('end'));
+  const api = createApi({ ip: '127.0.0.2', timeoutMs: 30 });
+  assert.equal((await api.call('none', 'GET', 'http://127.0.0.2/')).status, 200);
+  const destroy = t.mock.method(transport.mock.calls[0].result, 'destroy');
+  t.mock.timers.tick(30);
+  assert.equal(destroy.mock.callCount(), 0);
 });
 
 test('API reuses the slot connection per client and can release it before a service restart', async t => {
@@ -495,7 +524,7 @@ test('only the HTTPS transport receives the private certificate exception', asyn
 test('DB shares one pool in a scope, waits for pending queries, and reconnects after failure', async t => {
   const root = temp(t);
   fs.writeFileSync(path.join(root, 'settings.json'), JSON.stringify({
-    ConnectionStrings: { DefaultConnection: 'Server=fixture;Database=fixture;UID=fixture' },
+    ConnectionStrings: { DefaultConnection: 'Server=fixture-host;Database=fixture-db;UID=fixture' },
   }));
   const driver = path.join(root, 'node_modules', 'mssql');
   fs.mkdirSync(driver, { recursive: true });
@@ -505,6 +534,7 @@ test('DB shares one pool in a scope, waits for pending queries, and reconnects a
     export const state = { events: [], offline: false };
     const { events } = state;
     export class ConnectionPool {
+      constructor(config) { state.config = config; }
       async connect() { events.push('connect'); if (state.offline) throw Error('offline'); }
       async close() { events.push('close'); if (state.closeError) throw Error('close failed'); }
       request() {
@@ -523,6 +553,8 @@ test('DB shares one pool in a scope, waits for pending queries, and reconnects a
     scoped = session;
     return Promise.all([session.query('SELECT @id', { id: 7 }), session.run('SELECT 2')]);
   }), [['SELECT @id'], [['SELECT 2'], []]]);
+  assert.equal(sql.config.server, 'fixture-host');
+  assert.equal(sql.config.database, 'fixture-db');
   assert.deepEqual(sql.events.splice(0), ['connect', ['id', 7], 'SELECT @id', 'close']);
   await assert.rejects(scoped.query('SELECT 3'), /session is closed/);
   await assert.rejects(db.withSession(session => {

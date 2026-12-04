@@ -121,9 +121,31 @@ function completeImagePath(text, start, end) {
     (/[.,;:!]/.test(after) && (end + 1 === text.length || /\s/.test(text[end + 1])));
 }
 
-function rewriteMarkdown(text, pairs, literals) {
+function rewriteMarkdown(text, pairs, lengths) {
   // Both literal and URL-encoded conversion paths start inside evidence/.
   if (!/evidence\//i.test(text)) return null;
+  if (lengths) {
+    // Raw and encoded spellings share the evidence/ prefix. Check only lengths that
+    // actually occur, longest first so a longer filename wins over a prose boundary.
+    const prefix = /evidence\//gi, pieces = [];
+    let start = 0, match;
+    while ((match = prefix.exec(text))) {
+      for (const length of lengths) {
+        const end = match.index + length;
+        // All candidate suffixes are three or four letters; avoid hashing other slices.
+        if (end > text.length || (text[end - 4] !== '.' && text[end - 5] !== '.')) continue;
+        const to = pairs.get(text.slice(match.index, end));
+        if (to === undefined || !completeImagePath(text, match.index, end)) continue;
+        pieces.push(text.slice(start, match.index), to);
+        start = prefix.lastIndex = end;
+        break;
+      }
+    }
+    if (!pieces.length) return null;
+    const count = pieces.length / 2;
+    pieces.push(text.slice(start));
+    return { text: pieces.join(''), count };
+  }
   let count = 0;
   function replace(from, offset, source) {
     const to = pairs.get(from);
@@ -131,12 +153,13 @@ function rewriteMarkdown(text, pairs, literals) {
     count++;
     return to;
   }
-  for (const from of literals) text = text.replaceAll(from, replace);
-  if (literals.size < pairs.size) text = text.replace(/evidence\/[a-z0-9_-]+\.(?:png|jpe?g|bmp)/gi, replace);
+  text = text.replace(/evidence\/[a-z0-9_-]+\.(?:png|jpe?g|bmp)/gi, replace);
   return count ? { text, count } : null;
 }
 
 function rewriteResult(text, convertedPaths) {
+  // Escaped JSON strings may spell either the directory or its separator with escapes.
+  if (!text.includes('\\') && !/evidence\//i.test(text)) return null;
   let result;
   try { result = JSON.parse(text); } catch { return null; }
   if (result?.contractVersion !== 1 || !Array.isArray(result.scenarios)) return null;
@@ -162,9 +185,9 @@ function rewriteResult(text, convertedPaths) {
 
 async function rewriteReferences(entries, ledger, converted, rewrittenLinks, privateInputs) {
   const pairs = new Map();
-  const literals = new Set();
   const convertedPaths = new Map();
   let ledgerChanged = false;
+  let complexPaths = false;
   for (const image of converted) {
     const { originalName, originalSha256 } = image.extra;
     convertedPaths.set(evidencePathKey(originalName), image.name);
@@ -172,13 +195,13 @@ async function rewriteReferences(entries, ledger, converted, rewrittenLinks, pri
     // filename with those characters (or with a percent escape) uses its encoded URL.
     if (!/[?#]|%[\da-f]{2}/i.test(originalName)) {
       pairs.set(originalName, image.name);
-      if (converted.length <= 8 || !simpleImage.test(originalName)) literals.add(originalName);
+      if (!simpleImage.test(originalName)) complexPaths = true;
     }
     // URL encoding only changes names containing characters outside this path alphabet.
     if (/[^A-Za-z0-9_./~-]/.test(originalName)) {
       const encoded = urlPath(originalName);
       pairs.set(encoded, urlPath(image.name));
-      literals.add(encoded);
+      complexPaths = true;
     }
     const old = maskRecord(ledger, originalName);
     if (!old || String(old.sha256).toUpperCase() !== originalSha256) continue;
@@ -187,6 +210,8 @@ async function rewriteReferences(entries, ledger, converted, rewrittenLinks, pri
     ledgerChanged = true;
   }
   // Recompression aliases refer to the same private, previously verified payload.
+  const lengths = complexPaths
+    ? [...new Set(Array.from(pairs.keys(), name => name.length))].sort((a, b) => b - a) : null;
   const markdownCache = privateInputs ? new Map() : null, resultCache = privateInputs ? new Map() : null;
   for (const [i, entry] of entries.entries()) {
     if (ledgerChanged && entry.name.toLowerCase() === 'masking.json') {
@@ -201,7 +226,7 @@ async function rewriteReferences(entries, ledger, converted, rewrittenLinks, pri
         const digest = hashBytes(bytes);
         if (digest !== entry.sha256) throw new Error(`封存時來源已變動：${entry.name}`);
         const text = decodeArchiveText(bytes);
-        const revised = result ? rewriteResult(text, convertedPaths) : rewriteMarkdown(text, pairs, literals);
+        const revised = result ? rewriteResult(text, convertedPaths) : rewriteMarkdown(text, pairs, lengths);
         record = { digest, count: revised?.count ?? 0, update: revised && replacement(revised.text) };
         cache?.set(entry.path, record);
       } else if (record.digest !== entry.sha256) throw new Error(`封存時來源已變動：${entry.name}`);

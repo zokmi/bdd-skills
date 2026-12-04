@@ -53,6 +53,11 @@ test('release checks verify the installed names and the commit behind the actual
   fs.writeFileSync(clientFile, JSON.stringify({ ...JSON.parse(original), name: 'different' }));
   assert.match(check().stderr, /name and version must match/);
   fs.writeFileSync(clientFile, original);
+  const codexFile = path.join(repo, '.codex-plugin/plugin.json');
+  const codex = fs.readFileSync(codexFile);
+  fs.writeFileSync(codexFile, JSON.stringify({ ...JSON.parse(codex), version: version + '-stale' }));
+  assert.match(check().stderr, /\.codex-plugin\/plugin\.json name and version must match/);
+  fs.writeFileSync(codexFile, codex);
   fs.writeFileSync(path.join(repo, '.agents/plugins/marketplace.json'), '{"plugins":[]}');
   assert.match(check().stderr, /must list/);
 });
@@ -185,6 +190,44 @@ test('CLI evidence capture leaves no file when masks do not match or capture fai
   assert.deepEqual(fs.readdirSync(output), []);
   await assert.rejects(captureEvidence(session, root, { filename: '.bdd/run/evidence/CON.png' }), /evidence path/);
   await assert.rejects(captureEvidence(session, root, { filename: '.bdd/run/evidence/../outside.png' }), /evidence path/);
+  const outside = path.join(root, 'external');
+  fs.mkdirSync(outside);
+  fs.symlinkSync(outside, path.join(output, 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
+  const unreachable = { run: () => assert.fail('started a capture through a linked directory') };
+  await assert.rejects(captureEvidence(unreachable, root, { filename: '.bdd/run/evidence/linked/image.png' }), /link or junction/);
+  assert.deepEqual(fs.readdirSync(outside), []);
+});
+
+test('full-page PNG capture preserves a competing file when publication falls back to copying', async t => {
+  const { root, output } = screenshotFixture(t);
+  const filename = '.bdd/run/evidence/full.png';
+  const png = Buffer.from('89504e470d0a1a0a0000000d', 'hex');
+  const visible = { or() { return this; }, filter() { return this; }, first() { return this; }, isVisible: () => true };
+  const page = {
+    locator: () => visible,
+    screenshot(options) {
+      assert.equal(options.fullPage, true);
+      assert.equal(options.scale, 'device');
+      assert.equal(options.type, 'png');
+      assert.equal(Object.hasOwn(options, 'quality'), false);
+      fs.writeFileSync(options.path, png);
+    },
+  };
+  const session = { run: (_, code) => vm.runInNewContext(`(${code})`)(page) };
+  const capture = () => captureEvidence(session, root, { filename, fullPage: true, scale: 'device' });
+  let race = false;
+  t.mock.method(fs.promises, 'link', async (_, destination) => {
+    if (race) fs.writeFileSync(destination, 'other capture', { flag: 'wx' });
+    throw Object.assign(new Error('cross-device link'), { code: 'EXDEV' });
+  });
+  await capture();
+  const outputFile = path.join(output, 'full.png');
+  assert.deepEqual(fs.readFileSync(outputFile), png);
+  fs.unlinkSync(outputFile);
+  race = true;
+  await assert.rejects(capture(), /already exists/);
+  assert.equal(fs.readFileSync(outputFile, 'utf8'), 'other capture');
+  assert.deepEqual(fs.readdirSync(path.join(root, '.bdd')).sort(), ['config.json', 'run']);
 });
 
 test('gitignore checks without writing, preserves bytes, and is idempotent', t => {
@@ -359,6 +402,7 @@ test('gitignore batches quoted failure details without changing Git display text
 test('gitignore apply stops at the first mismatch and verifies every path after writing', t => {
   const { repo } = fixture(t);
   const files = Array.from({ length: 8300 }, (_, i) => '.bdd/run/' + i + '.txt');
+  const remaining = new Set(files);
   const queries = [0, 0];
   const original = childProcess.spawnSync;
   const spy = t.mock.method(childProcess, 'spawnSync', (command, args, options) => {
@@ -366,13 +410,18 @@ test('gitignore apply stops at the first mismatch and verifies every path after 
       const tag = args.includes('-t') ? '? ' : '';
       return { status: 0, stdout: files.map(file => tag + file + '\0').join('') };
     }
-    if (args.includes('check-ignore')) queries[Number(fs.existsSync(path.join(repo, '.gitignore')))]++;
+    if (args.includes('check-ignore')) {
+      const applied = fs.existsSync(path.join(repo, '.gitignore'));
+      queries[Number(applied)]++;
+      if (applied) for (const file of options.input.split('\0')) remaining.delete(file);
+    }
     return original(command, args, options);
   });
   syncBuiltinESMExports();
   try {
     assert.equal(ensureGitignore(repo, false).updated, true);
     assert.deepEqual(queries, [1, 3]);
+    assert.equal(remaining.size, 0, 'every indexed path must be rechecked after applying rules');
   } finally {
     spy.mock.restore();
     syncBuiltinESMExports();
