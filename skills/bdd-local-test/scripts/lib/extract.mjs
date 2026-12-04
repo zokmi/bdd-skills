@@ -36,14 +36,14 @@ function siblingPaths(root) {
   };
 }
 
-function inspect(file, directory) {
+function inspect(file, directory, bigint = false) {
   const parent = path.dirname(file);
   if (parent !== file && !inspect(parent, true)) return undefined;
-  return inspectEntry(file, directory);
+  return inspectEntry(file, directory, bigint);
 }
 
-function inspectEntry(file, directory) {
-  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+function inspectEntry(file, directory, bigint = false) {
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false, bigint });
   if (stat?.isSymbolicLink()) throw new Error('解壓路徑含重新解析點：' + file);
   if (stat && !(directory ? stat.isDirectory() : stat.isFile())) {
     throw new Error('解壓路徑與現有檔案或目錄衝突：' + file);
@@ -200,21 +200,52 @@ export async function planArchiveInventory(entries, destination, {
   return { files, manifest, folder, verifiedFiles };
 }
 
-export async function stageEntry(entry, file) {
-  if (entry.size <= 64 * 1024) {
-    const bytes = await boundedBytes(entry, 'ZIP entry size mismatch: ' + entry.name);
+export async function stageEntry(entry, file, stagedFiles, mtime) {
+  const bytes = entry.size <= 64 * 1024 ? await boundedBytes(entry, 'ZIP entry size mismatch: ' + entry.name) : null;
+  if (bytes && !stagedFiles) {
     await fs.promises.writeFile(file, bytes, { flag: 'wx' });
     return hashBytes(bytes);
   }
-  const digest = createHash('sha256');
-  const hashAndForward = new Transform({
-    transform(bytes, encoding, done) {
-      digest.update(bytes);
-      done(null, bytes);
-    },
-  });
-  await pipeline(await entry.open(), hashAndForward, fs.createWriteStream(file, { flags: 'wx', ...sequentialReadOptions(entry.size) }));
-  return digest.digest('hex').toUpperCase();
+  const handle = await fs.promises.open(file, 'wx');
+  let openedInput = false;
+  try {
+    let hash;
+    if (bytes) {
+      await fs.promises.writeFile(handle, bytes);
+      hash = hashBytes(bytes);
+    } else {
+      const digest = createHash('sha256');
+      const hashAndForward = new Transform({
+        transform(chunk, encoding, done) {
+          digest.update(chunk);
+          done(null, chunk);
+        },
+      });
+      // The pipeline may destroy its stream on error. The caller of open owns the
+      // descriptor until it has recorded which inode received even partial bytes.
+      const output = fs.createWriteStream(file, {
+        fd: handle.fd, ...sequentialReadOptions(entry.size),
+        fs: { write: fs.write, writev: fs.writev, close: (_fd, done) => done(null) },
+      });
+      await pipeline(async function* () {
+        const input = await entry.open();
+        openedInput = true;
+        yield* input;
+      }, hashAndForward, output);
+      hash = digest.digest('hex').toUpperCase();
+    }
+    if (mtime) fs.futimesSync(handle.fd, mtime, mtime);
+    return hash;
+  } finally {
+    try {
+      if (stagedFiles) stagedFiles.set(file, fs.fstatSync(handle.fd, { bigint: true }));
+      else if (!openedInput) {
+        const created = fs.fstatSync(handle.fd, { bigint: true });
+        const current = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+        if (sameStagedFile(created, current)) fs.unlinkSync(file);
+      }
+    } finally { await handle.close(); }
+  }
 }
 
 async function identicalExisting(item, stat = inspect(item.file, false)) {
@@ -228,31 +259,50 @@ function sameFileVersion(a, b) {
     a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
 }
 
+function sameNode(a, b) {
+  return a && b && a.dev === b.dev && a.ino === b.ino;
+}
+
+function sameStagedFile(staged, current) {
+  return sameNode(staged, current) && staged.size === current.size && staged.ctimeNs === current.ctimeNs &&
+    staged.mtimeNs === current.mtimeNs;
+}
+
+function removeEmpty(dir) {
+  try { fs.rmdirSync(dir); }
+  catch (error) { if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error.code)) throw error; }
+}
+
 function ensureDirectory(dir, created) {
   const parent = path.dirname(dir);
   if (parent !== dir) ensureDirectory(parent, created);
   if (inspectEntry(dir, true)) return;
   try {
     fs.mkdirSync(dir);
-    created.push(dir);
   } catch (error) {
     if (error.code !== 'EEXIST' || !inspect(dir, true)) throw error;
     return;
   }
   // Creating a directory can race with replacement of the directory or an ancestor.
-  inspect(dir, true);
+  created.push({ dir, stat: inspect(dir, true, true) });
 }
 
-function publishFile(item) {
+async function publishFile(item, staged) {
+  const current = fs.lstatSync(item.staged, { bigint: true });
+  if (!sameStagedFile(staged, current)) throw new Error('解壓暫存檔已變動：' + item.staged);
   try {
     // link() is an atomic, no-overwrite publication on the same filesystem.
     fs.linkSync(item.staged, item.file);
   } catch (error) {
     if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'EMLINK', 'ENOSYS'].includes(error.code)) throw error;
-    fs.copyFileSync(item.staged, item.file, fs.constants.COPYFILE_EXCL);
-    return true;
+    const { copyVerifiedFile } = await import('./archive-store.mjs');
+    inspect(path.dirname(item.file), true);
+    return copyVerifiedFile(item.staged, item.file, { version: staged, sha256: item.hash }, item.mtime);
   }
-  return false;
+  const saved = fs.lstatSync(item.file, { bigint: true });
+  if (!sameNode(staged, saved)) throw new Error('發布期間還原檔已變動：' + item.file);
+  // The user may edit a file as soon as the link becomes visible. Do not roll back that edit.
+  return staged.size === saved.size && staged.mtimeNs === saved.mtimeNs ? saved : null;
 }
 
 export async function expandArchive({
@@ -267,7 +317,8 @@ export async function expandArchive({
   const destination = path.resolve(to);
   const destinationExists = Boolean(inspect(destination, true));
   const zip = await openZip(archivePath, { maxEntries });
-  let staging;
+  let staging, stagingStat;
+  const stagedFiles = new Map();
   const createdDirs = [];
   const published = [];
   let complete = false;
@@ -275,48 +326,91 @@ export async function expandArchive({
     const { files, manifest, folder, verifiedFiles } = await planArchiveInventory(zip.entries, destination, {
       evidenceZip, maxEntries, maxOutputBytes,
     });
-    if (destinationExists) {
+    function scanDestinations(afterStaging) {
+      let lastParent, parentExists;
       for (const item of files.values()) {
         const payload = item.original ?? item;
-        if (payload.needsStaging) continue;
-        const stat = inspect(item.file, false);
-        if (!stat) payload.needsStaging = true;
-        else if (stat.size !== item.size) throw new Error('目的地已有同名但內容不同的檔案，不覆蓋：' + item.file);
+        if (!afterStaging && payload.needsStaging) continue;
+        const parent = path.dirname(item.file);
+        // Scope this cache to the synchronous prescan. Publication rechecks the full path.
+        if (parent !== lastParent) {
+          parentExists = inspect(parent, true);
+          lastParent = parent;
+        }
+        const stat = parentExists && inspectEntry(item.file, false);
+        if (stat && stat.size !== item.size) throw new Error('目的地已有同名但內容不同的檔案，不覆蓋：' + item.file);
+        if (afterStaging) item.existing = stat;
+        else if (!stat) payload.needsStaging = true;
       }
     }
+    if (destinationExists) scanDestinations(false);
     ensureDirectory(destination, createdDirs);
     let index = 0, written = 0, restoredAliases = 0, skippedIdentical = 0;
     function stagedPath() {
       if (!staging) {
         inspect(destination, true);
         staging = fs.mkdtempSync(path.join(destination, '.bdd-extract-'));
+        stagingStat = fs.lstatSync(staging, { bigint: true });
+        if (!stagingStat.isDirectory()) throw new Error('解壓暫存目錄已變動：' + staging);
       }
       return path.join(staging, String(index++));
     }
-    async function prepareMissing(item, privateSource) {
-      if (!item.staged) {
-        item.staged = stagedPath();
-        if (privateSource) {
-          // Each restored alias must be independently editable.
-          fs.copyFileSync(privateSource, item.staged, fs.constants.COPYFILE_FICLONE);
-        } else {
-          const hash = await stageEntry((item.original ?? item).entry, item.staged);
-          if (hash !== item.hash) throw new Error('還原後內容不符：' + item.file);
+    function openStagedSource(file, size) {
+      const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+      try {
+        if (!sameStagedFile(stagedFiles.get(file), fs.fstatSync(fd, { bigint: true }))) {
+          throw new Error('解壓暫存檔已變動：' + file);
         }
+        return fs.createReadStream(file, { fd, ...sequentialReadOptions(size), ...(size && { end: size - 1 }) });
+      } catch (error) {
+        fs.closeSync(fd);
+        throw error;
       }
-      if (item.mtime) fs.utimesSync(item.staged, item.mtime, item.mtime);
     }
-    for (const item of files.values()) {
+    async function prepareMissing(item, privateSource) {
+      if (item.staged) return;
+      item.staged = stagedPath();
+      // Before publication, aliases can reuse the decoded source but own their new files.
+      const entry = privateSource
+        ? { name: item.file, size: item.size, open: () => openStagedSource(privateSource, item.size) }
+        : (item.original ?? item).entry;
+      const hash = await stageEntry(entry, item.staged, stagedFiles, item.mtime);
+      if (item.hash !== undefined && hash !== item.hash) throw new Error('還原後內容不符：' + item.file);
+      item.hash = hash;
+    }
+    async function prepare(item) {
       if (item.original) item.hash = item.original.hash;
       else if (!destinationExists || item.needsStaging) {
-        item.staged = stagedPath();
-        item.hash = await stageEntry(item.entry, item.staged);
+        await prepareMissing(item);
       } else {
         item.hash = await hashStream(await item.entry.chunks());
       }
       if (item.expectedHash && item.hash !== item.expectedHash) throw new Error('還原後內容不符：' + item.file);
-      item.existing = await identicalExisting(item);
+      if (destinationExists) item.existing = await identicalExisting(item);
       if (!item.existing) await prepareMissing(item, item.original?.staged);
+    }
+    const batch = [];
+    async function drain() {
+      const results = await Promise.allSettled(batch.map(prepare));
+      batch.length = 0;
+      for (const result of results) if (result.status === 'rejected') throw result.reason;
+    }
+    for (const item of files.values()) {
+      if (item.original) {
+        // Physical entries precede aliases in the inventory.
+        if (batch.length) await drain();
+        await prepare(item);
+      } else {
+        batch.push(item);
+        if (batch.length === 4) await drain();
+      }
+    }
+    if (batch.length) await drain();
+    if (!destinationExists) {
+      // The destination was absent at preflight. Check for competing files in one
+      // synchronous pass before publishing anything; only hash names that now exist.
+      scanDestinations(true);
+      for (const item of files.values()) if (item.existing) await identicalExisting(item, item.existing);
     }
     for (const item of files.values()) {
       if (item.existing) {
@@ -331,18 +425,13 @@ export async function expandArchive({
       }
       ensureDirectory(path.dirname(item.file), createdDirs);
       inspectEntry(item.file, false);
-      let copied;
-      try { copied = publishFile(item); }
+      let stat;
+      try { stat = await publishFile(item, stagedFiles.get(item.staged)); }
       catch (error) {
         if (error.code === 'EEXIST' && await identicalExisting(item)) { skippedIdentical++; continue; }
         throw error;
       }
-      const publication = { file: item.file, stat: fs.lstatSync(item.file) };
-      published.push(publication);
-      if (copied && item.mtime) {
-        fs.utimesSync(item.file, item.mtime, item.mtime);
-        publication.stat = fs.lstatSync(item.file);
-      }
+      published.push({ file: item.file, stat });
       if (item.original) restoredAliases++; else written++;
     }
     complete = true;
@@ -364,22 +453,25 @@ export async function expandArchive({
     try {
       if (!complete) {
         for (const { file, stat } of published.reverse()) {
+          if (!stat) continue;
           inspect(path.dirname(file), true);
-          const now = fs.lstatSync(file, { throwIfNoEntry: false });
-          if (sameFileVersion(stat, now)) fs.unlinkSync(file);
+          const now = fs.lstatSync(file, { throwIfNoEntry: false, bigint: true });
+          if (sameNode(stat, now) && stat.size === now.size && stat.mtimeNs === now.mtimeNs && stat.ctimeNs === now.ctimeNs) fs.unlinkSync(file);
         }
       }
     } finally {
       try {
-        if (staging) {
-          inspect(staging, true);
-          fs.rmSync(staging, { recursive: true, force: true });
+        if (staging && inspect(path.dirname(staging), true) &&
+            sameNode(stagingStat, fs.lstatSync(staging, { throwIfNoEntry: false, bigint: true }))) {
+          for (const [file, owned] of stagedFiles) {
+            const now = fs.lstatSync(file, { throwIfNoEntry: false, bigint: true });
+            if (sameNode(owned, now) && (now.nlink > 1n || (owned.size === now.size && owned.mtimeNs === now.mtimeNs))) fs.unlinkSync(file);
+          }
+          removeEmpty(staging);
         }
         if (!complete) {
-          for (const dir of createdDirs.reverse()) {
-            inspect(dir, true);
-            try { fs.rmdirSync(dir); }
-            catch (error) { if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error.code)) throw error; }
+          for (const { dir, stat } of createdDirs.reverse()) {
+            if (inspect(path.dirname(dir), true) && sameNode(stat, fs.lstatSync(dir, { throwIfNoEntry: false, bigint: true }))) removeEmpty(dir);
           }
         }
       } finally { await zip.close(); }

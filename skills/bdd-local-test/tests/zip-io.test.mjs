@@ -284,3 +284,50 @@ test('retains an existing target and removes an incomplete new ZIP on input fail
   await assert.rejects(writeZip(partial, [{ name: 'readable.txt', path: readable }]), { code: 'EIO' });
   await assert.rejects(fs.stat(partial), { code: 'ENOENT' });
 });
+
+test('a failed ZIP stream retains a replacement at the output name', async t => {
+  const { dir, zip } = await fixture(t);
+  const source = path.join(dir, 'input');
+  await fs.writeFile(source, 'original');
+  t.mock.method(nativeFs, 'createReadStream', () => Readable.from((async function* () {
+    yield Buffer.from('o');
+    await fs.rename(zip, zip + '.original');
+    await fs.writeFile(zip, 'another job');
+    throw Object.assign(new Error('input read failed'), { code: 'EIO' });
+  })()));
+  await assert.rejects(writeZip(zip, [{ name: 'input', path: source }]), { code: 'EIO' });
+  assert.equal(await fs.readFile(zip, 'utf8'), 'another job');
+});
+
+test('an initial ZIP stat failure closes the descriptor and removes only its own output', async t => {
+  const { zip } = await fixture(t);
+  const open = fs.open;
+  const fault = Object.assign(new Error('cannot inspect ZIP output'), { code: 'EIO' });
+  for (const state of ['original', 'replaced', 'unidentifiable']) {
+    const target = zip + '.' + state;
+    let handle;
+    const opening = t.mock.method(fs, 'open', async (...args) => {
+      handle = await open(...args);
+      t.mock.method(handle, 'stat', async () => {
+        if (state === 'replaced') {
+          await fs.rename(target, target + '.original');
+          await fs.writeFile(target, 'another job', { flag: 'wx' });
+        }
+        throw fault;
+      });
+      return handle;
+    });
+    const fallback = state === 'unidentifiable' && t.mock.method(nativeFs, 'fstatSync', () => { throw fault; });
+    try {
+      await assert.rejects(writeZip(target, []), error => error === fault);
+      assert.equal(handle.fd, -1, state);
+      if (state === 'original') await assert.rejects(fs.stat(target), { code: 'ENOENT' });
+      if (state === 'replaced') assert.equal(await fs.readFile(target, 'utf8'), 'another job');
+      if (state === 'unidentifiable') assert.equal((await fs.stat(target)).size, 0);
+    } finally {
+      opening.mock.restore();
+      if (fallback) fallback.mock.restore();
+      await handle?.close();
+    }
+  }
+});

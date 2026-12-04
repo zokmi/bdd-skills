@@ -4,8 +4,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { Readable } from 'node:stream';
+import { syncBuiltinESMExports } from 'node:module';
 import { createHash } from 'node:crypto';
-import { writeZip } from '../scripts/lib/zip-io.mjs';
+import { openZip, writeZip } from '../scripts/lib/zip-io.mjs';
+import { openReader } from '../scripts/lib/zip-runtime.mjs';
 import { expandArchive, planArchiveInventory, stageEntry } from '../scripts/lib/extract.mjs';
 
 function fixture(t) {
@@ -31,7 +33,7 @@ async function writeHistoricalZip(archive) {
 }
 
 test('large staged ZIP payloads group small decompressor chunks into bounded disk writes', async t => {
-  const { to } = fixture(t);
+  const { to, archive } = fixture(t);
   const chunk = Buffer.alloc(16 * 1024, 61);
   const chunks = Array(512).fill(chunk);
   // Mark the boundary between two 1 MiB batches so reordered writes are visible on disk.
@@ -41,7 +43,7 @@ test('large staged ZIP payloads group small decompressor chunks into bounded dis
   const counter = { writes: 0 };
   const output = fs.createWriteStream;
   t.mock.method(fs, 'createWriteStream', (file, options) => output(file, { ...options, fs: {
-    open: fs.open, close: fs.close,
+    ...options.fs,
     write(...args) { counter.writes++; return fs.write(...args); },
     writev(...args) { counter.writes++; return fs.writev(...args); },
   } }));
@@ -58,6 +60,22 @@ test('large staged ZIP payloads group small decompressor chunks into bounded dis
     assert.deepEqual([...boundary], [21, 87]);
   } finally { await staged.close(); }
   assert.ok(counter.writes > 0 && counter.writes < 64, 'writes: ' + counter.writes);
+  await writeZip(archive, [{ name: 'large', path: to, compress: false }]);
+  const zip = await openZip(archive);
+  const opened = t.mock.method(zip.entries[0], 'open');
+  let timeout;
+  try {
+    await assert.rejects(stageEntry(zip.entries[0], to), { code: 'EEXIST' });
+    assert.equal(opened.mock.callCount(), 0);
+  } finally {
+    try {
+      await Promise.race([zip.close(), new Promise((_, reject) => {
+        timeout = setTimeout(() => reject(Error('ZIP reader retained after EEXIST')), 2000);
+      })]);
+    } finally { clearTimeout(timeout); }
+  }
+  await assert.rejects(stageEntry({ size, open() { throw Error('input unavailable'); } }, to + '-failed'), /input unavailable/);
+  assert.equal(fs.existsSync(to + '-failed'), false);
 });
 
 test('small staged payloads use one exclusive file write after consuming all verified bytes', async t => {
@@ -167,18 +185,28 @@ test('identical restores verify legacy payloads and manifest aliases without wri
       const entries = Array.from({ length: 8 }, (_, i) => ({
         name: 'topic/file-' + i, data: Buffer.alloc(4096, i), compress: false,
       }));
-      let count = entries.length;
+      let count = entries.length, payloadReads;
       if (format === 'schema-2') {
         const files = Object.fromEntries(entries.map(e => [path.posix.basename(e.name),
           { sha256: createHash('sha256').update(e.data).digest('hex') }]));
         files['alias'] = files['file-0'];
-        const manifest = { topic: 'topic', schema: 2, files, aliases: { alias: 'file-0' } };
+        files['another-alias'] = files['file-0'];
+        const manifest = { topic: 'topic', schema: 2, files, aliases: { alias: 'file-0', 'another-alias': 'file-0' } };
         entries.push({ name: 'topic/bdd-manifest.json', data: Buffer.from(JSON.stringify(manifest)) });
-        count++;
+        count += 2;
       }
       await writeZip(opts.archive, entries);
+      if (format === 'schema-2') {
+        const raw = await openReader(opts.archive);
+        for await (const _ of raw.eachEntry()) { /* close the probe */ }
+        payloadReads = t.mock.method(Object.getPrototypeOf(raw), 'openReadStreamPromise');
+      }
       const first = await expandArchive(opts);
       assert.equal(first.writtenPaths.length, count);
+      if (payloadReads) {
+        assert.equal(payloadReads.mock.calls.filter(call => call.arguments[0].fileName === 'topic/file-0').length, 1);
+        assert.equal(first.restoredAliases, 2);
+      }
       const write = fs.createWriteStream;
       let stagedBytes = 0;
       t.mock.method(fs, 'createWriteStream', (...args) => {
@@ -271,6 +299,195 @@ test('a pre-existing file of a different size stops restore before staging unrel
   await assert.rejects(expandArchive(opts), /不覆蓋/);
   assert.equal(staging.mock.callCount(), 0);
   assert.deepEqual(fs.readdirSync(opts.to), ['existing']);
+});
+
+test('a synchronous restore prescan shares the parent check for adjacent siblings', async t => {
+  const opts = fixture(t);
+  const folder = path.join(opts.to, 'group');
+  fs.mkdirSync(folder, { recursive: true });
+  await writeZip(opts.archive, Array.from({ length: 48 }, (_, i) => ({ name: 'group/' + i, data })));
+  const lstat = fs.lstatSync, stage = fs.mkdtempSync;
+  let scanning = true, probes = 0;
+  t.mock.method(fs, 'lstatSync', (file, ...args) => {
+    if (scanning && file === folder) probes++;
+    return lstat(file, ...args);
+  });
+  t.mock.method(fs, 'mkdtempSync', (...args) => { scanning = false; return stage(...args); });
+  assert.equal((await expandArchive(opts)).written, 48);
+  assert.equal(probes, 1);
+});
+
+test('restore overlaps four independent payloads and drains failures in archive order', async t => {
+  const opts = fixture(t);
+  await writeZip(opts.archive, Array.from({ length: 8 }, (_, i) => ({ name: 'file-' + i, data })));
+  const open = fs.promises.open, write = fs.promises.writeFile;
+  const ids = new Map();
+  t.mock.method(fs.promises, 'open', async (file, ...args) => {
+    const handle = await open(file, ...args);
+    if (args[0] === 'wx') ids.set(handle, Number(path.basename(file)));
+    return handle;
+  });
+  let active = 0, peak = 0;
+  const entered = [], finished = [];
+  let release, ready;
+  const paused = new Promise(resolve => { release = resolve; });
+  const fourWrites = new Promise(resolve => { ready = resolve; });
+  t.mock.method(fs.promises, 'writeFile', async (handle, ...args) => {
+    const id = ids.get(handle);
+    entered.push(id);
+    peak = Math.max(peak, ++active);
+    if (active === 4) ready();
+    try {
+      await paused;
+      if (id === 1 || id === 3) {
+        await write(handle, Buffer.from('partial'));
+        throw new Error('payload ' + id);
+      }
+      return await write(handle, ...args);
+    } finally { active--; finished.push(id); }
+  });
+  const restored = assert.rejects(expandArchive(opts), /payload 1/);
+  let timeout;
+  try { await Promise.race([fourWrites, new Promise(resolve => { timeout = setTimeout(resolve, 2000); })]); }
+  finally { clearTimeout(timeout); release(); }
+  await restored;
+  assert.equal(peak, 4);
+  assert.equal(active, 0);
+  assert.deepEqual(entered.sort(), [0, 1, 2, 3]);
+  assert.deepEqual(finished.sort(), entered);
+  assert.equal(fs.existsSync(opts.to), false);
+});
+
+test('rollback retains a new file at a path another writer replaced after publication', async t => {
+  const opts = fixture(t);
+  await writeZip(opts.archive, ['first', 'last'].map(name => ({ name, data })));
+  const link = fs.linkSync, first = path.join(opts.to, 'first');
+  t.mock.method(fs, 'linkSync', (from, to) => {
+    if (to !== first) throw new Error('later failure');
+    link(from, to);
+    fs.renameSync(to, to + '.saved');
+    fs.writeFileSync(to, 'new file');
+  });
+  await assert.rejects(expandArchive(opts), /發布期間還原檔已變動/);
+  assert.equal(fs.readFileSync(first, 'utf8'), 'new file');
+  assert.deepEqual(fs.readFileSync(first + '.saved'), data);
+  assert.equal(fs.existsSync(path.join(opts.to, 'last')), false);
+});
+
+test('exclusive copy restore keeps another writer’s replacement and can retry with the archived time', async t => {
+  const opts = fixture(t);
+  const mtime = new Date(2020, 4, 20, 12);
+  await writeZip(opts.archive, ['item', 'last'].map(name => ({ name, data, mtime })));
+  const target = path.join(opts.to, 'item');
+  let failLater = false;
+  t.mock.method(fs, 'linkSync', (from, to) => {
+    if (failLater && path.basename(to) === 'last') throw new Error('later failure');
+    throw Object.assign(Error('cross device'), { code: 'EXDEV' });
+  });
+  const open = fs.promises.open;
+  const hook = t.mock.method(fs.promises, 'open', async (file, ...args) => {
+    const handle = await open(file, ...args);
+    if (file === target) {
+      const sync = handle.sync.bind(handle);
+      handle.sync = async () => {
+        await sync();
+        fs.renameSync(target, target + '.saved');
+        fs.writeFileSync(target, 'another job');
+      };
+    }
+    return handle;
+  });
+  syncBuiltinESMExports();
+  try { await assert.rejects(expandArchive(opts), /發布期間.*變動/); }
+  finally { hook.mock.restore(); syncBuiltinESMExports(); }
+  assert.equal(fs.readFileSync(target, 'utf8'), 'another job');
+  fs.unlinkSync(target);
+  failLater = true;
+  await assert.rejects(expandArchive(opts), /later failure/);
+  assert.equal(fs.existsSync(target), false);
+  failLater = false;
+  assert.equal((await expandArchive(opts)).written, 2);
+  assert.deepEqual(fs.readFileSync(target), data);
+  assert.equal(fs.statSync(target).mtimeMs, mtime.valueOf());
+});
+
+test('restore rejects a changed staged payload and keeps the new staging contents', async t => {
+  const opts = fixture(t);
+  await writeZip(opts.archive, ['first', 'second'].map(name => ({ name, data })));
+  const link = fs.linkSync;
+  let changed;
+  t.mock.method(fs, 'linkSync', (from, to) => {
+    link(from, to);
+    if (path.basename(to) === 'first') {
+      changed = path.join(path.dirname(from), '1');
+      fs.writeFileSync(changed, 'independent edit');
+    }
+  });
+  await assert.rejects(expandArchive(opts), /解壓暫存檔已變動/);
+  assert.equal(fs.readFileSync(changed, 'utf8'), 'independent edit');
+  for (const name of ['first', 'second']) assert.equal(fs.existsSync(path.join(opts.to, name)), false);
+});
+
+test('CRC failure before exclusive creation preserves a preexisting staging name', async t => {
+  const opts = fixture(t);
+  await writeZip(opts.archive, [{ name: 'item', data }]);
+  const bytes = fs.readFileSync(opts.archive);
+  const central = bytes.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+  assert.ok(central > 0);
+  bytes[central + 16] ^= 1;
+  fs.writeFileSync(opts.archive, bytes);
+  let foreign;
+  const make = fs.mkdtempSync;
+  t.mock.method(fs, 'mkdtempSync', (...args) => {
+    const dir = make(...args);
+    foreign = path.join(dir, '0');
+    fs.writeFileSync(foreign, 'another writer');
+    return dir;
+  });
+  await assert.rejects(expandArchive(opts), /CRC32/);
+  assert.equal(fs.readFileSync(foreign, 'utf8'), 'another writer');
+  assert.equal(fs.existsSync(path.join(opts.to, 'item')), false);
+});
+
+test('a staged path replaced before its first path stat cannot be adopted or published', async t => {
+  const opts = fixture(t);
+  await writeZip(opts.archive, [{ name: 'item', data }]);
+  const stat = fs.lstatSync;
+  let foreign;
+  t.mock.method(fs, 'lstatSync', (file, ...args) => {
+    if (!foreign && path.basename(file) === '0' && path.basename(path.dirname(file)).startsWith('.bdd-extract-')) {
+      foreign = file;
+      fs.renameSync(file, file + '-original');
+      fs.writeFileSync(file, 'another writer');
+    }
+    return stat(file, ...args);
+  });
+  await assert.rejects(expandArchive(opts), /解壓暫存檔已變動/);
+  assert.equal(fs.readFileSync(foreign, 'utf8'), 'another writer');
+  assert.deepEqual(fs.readFileSync(foreign + '-original'), data);
+  assert.equal(fs.existsSync(path.join(opts.to, 'item')), false);
+});
+
+test('restore cleanup keeps replacement directories and unrelated staging entries', async t => {
+  for (const kind of ['stage-replaced', 'extra-file', 'target-replaced']) await t.test(kind, async t => {
+    const opts = fixture(t);
+    await writeZip(opts.archive, [{ name: 'folder/file', data }]);
+    const root = path.dirname(opts.to);
+    let keep;
+    t.mock.method(fs, 'linkSync', (from, to) => {
+      const dir = kind === 'target-replaced' ? path.dirname(to) : path.dirname(from);
+      if (kind !== 'extra-file') {
+        fs.renameSync(dir, path.join(root, 'formerly-owned'));
+        fs.mkdirSync(dir);
+      }
+      keep = dir;
+      if (kind !== 'target-replaced') fs.writeFileSync(path.join(dir, 'another-job'), 'preserve');
+      throw new Error('publication interrupted');
+    });
+    await assert.rejects(expandArchive(opts), /publication interrupted/);
+    assert.ok(fs.statSync(keep).isDirectory());
+    if (kind !== 'target-replaced') assert.equal(fs.readFileSync(path.join(keep, 'another-job'), 'utf8'), 'preserve');
+  });
 });
 
 test('checks the shared parent once between publishing a source and its alias', async t => {

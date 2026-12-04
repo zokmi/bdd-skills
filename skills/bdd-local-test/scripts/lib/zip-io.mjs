@@ -55,11 +55,12 @@ export async function openZip(file, { maxEntries = entryLimit, readTimestamps = 
 export async function writeZip(target, entries) {
   const writer = new ZipWriter();
   const file = await fs.promises.open(target, 'wx', 0o600);
-  const out = file.createWriteStream();
-  let input;
-  writer.on('error', error => writer.outputStream.destroy(error));
-  const finished = pipeline(writer.outputStream, out);
+  let owned, input, finished;
   try {
+    owned = await file.stat({ bigint: true });
+    const out = file.createWriteStream();
+    writer.on('error', error => writer.outputStream.destroy(error));
+    finished = pipeline(writer.outputStream, out);
     let bufferBudget = 1024 * 1024;
     let directDeflates = 4;
     for (const entry of entries) {
@@ -88,11 +89,20 @@ export async function writeZip(target, entries) {
     writer.end();
     await finished;
   } catch (error) {
-    input?.destroy();
-    writer.emit('error', error);
-    await finished.catch(() => {});
+    if (finished) {
+      input?.destroy();
+      writer.emit('error', error);
+      await finished.catch(() => {});
+    }
+    if (!owned) {
+      // If the initial stat failed, retry on the still-open descriptor before considering removal.
+      try { owned = fs.fstatSync(file.fd, { bigint: true }); } catch { /* ownership unknown */ }
+    }
     await file.close();
-    await fs.promises.unlink(target);
+    const current = owned && fs.lstatSync(target, { throwIfNoEntry: false, bigint: true });
+    if (current?.isFile() && current.dev === owned.dev && current.ino === owned.ino) {
+      await fs.promises.unlink(target).catch(err => { if (err.code !== 'ENOENT') throw err; });
+    }
     throw error;
   }
 }

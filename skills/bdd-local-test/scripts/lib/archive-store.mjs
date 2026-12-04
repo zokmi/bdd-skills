@@ -140,7 +140,7 @@ async function publishFile(temporary, target, verified) {
   } catch (err) {
     if (err.code === 'EEXIST') throw new Error(`封存檔已存在：${target}`);
     if (!['ENOTSUP', 'EOPNOTSUPP', 'EPERM', 'EXDEV', 'EMLINK', 'ENOSYS'].includes(err.code)) throw err;
-    return copyVerifiedArchive(temporary, target, verified);
+    return copyVerifiedFile(temporary, target, verified);
   }
   const saved = await lstat(target, { bigint: true });
   // Creating our hard link changes ctime on POSIX.
@@ -148,7 +148,7 @@ async function publishFile(temporary, target, verified) {
   return saved;
 }
 
-async function copyVerifiedArchive(temporary, target, verified) {
+export async function copyVerifiedFile(temporary, target, verified, mtime) {
   const output = await open(target, 'wx+', Number(verified.version.mode & 0o777n));
   let written;
   try {
@@ -161,6 +161,12 @@ async function copyVerifiedArchive(temporary, target, verified) {
     const hash = await hashStream(createReadStream(target, { ...options, fd: output.fd, autoClose: false, start: 0 }));
     if (hash !== verified.sha256) throw new Error('發布副本 SHA-256 不符：' + target);
     if (!sameArchive(written, await statIfPresent(target, { bigint: true }))) throw new Error('發布期間封存檔已變動：' + target);
+    if (mtime) {
+      // Apply the archived timestamp to the owned descriptor, even if the path is renamed.
+      await output.utimes(mtime, mtime);
+      written = await output.stat({ bigint: true });
+      if (!sameArchive(written, await statIfPresent(target, { bigint: true }))) throw new Error('發布期間封存檔已變動：' + target);
+    }
     return written;
   } catch (error) {
     if (written) await unlinkOwned(target, written);
