@@ -52,7 +52,7 @@ test('verification-round reads the selected receipt index and projects original 
     engineeringChecks: ['DB-01', 'CLI-01', 'OLD-01'],
     engineeringSources: [{ id: 'CLI-01', path: 'tool.sh' }, { id: 'DB-01', path: '舊檔名.txt' }],
   };
-  const original = '\uFEFF' + JSON.stringify({ rounds: [round, { head, files: { constructor: head }, note: 'later' }] });
+  const original = '\uFEFF' + JSON.stringify({ rounds: [round, { head, files: { constructor: head, ['__proto__']: null }, note: 'later' }] });
   fs.writeFileSync(file, original);
   const args = (index, head, ...extra) => ['--file', file, '--index=' + index, '--head', head, ...extra];
   const cliRead = head => spawnSync(process.execPath, [cli, 'verification-round', ...args('0', head)], { encoding: 'utf8' });
@@ -100,6 +100,8 @@ test('verification-round reads the selected receipt index and projects original 
   });
   expectPart(1, 'result', { note: 'later' });
   expectPart(0, 'counts', { result: round.result });
+  assert.equal(readVerificationRound(args('0', head.toUpperCase(), '--part', 'counts')), 0);
+  assert.deepEqual(printed, { roundIndex: 0, head, result: round.result });
   expectPart(1, 'counts', {});
   expectPart(0, 'scenarios', { scenarios: round.scenarios });
   const scenarios = (...names) => readVerificationRound(args('0', head, '--part', 'scenarios', ...names.flatMap(name => ['--path', name])));
@@ -122,21 +124,25 @@ test('verification-round reads the selected receipt index and projects original 
   expectPart(0, 'files', {
     files: round.files, fileModes: round.fileModes, fileScope: 'base', base: round.base, baseRef: 'origin/develop', dirtyPaths: round.dirtyPaths,
   });
-  expectPart(1, 'files', { files: { constructor: head } });
+  expectPart(1, 'files', { files: { constructor: head, ['__proto__']: null } });
   const selected = (...opts) => readVerificationRound(args('0', head, '--part', 'files', ...opts));
   selected('--path', '舊檔名.txt', '--path', 'tool.sh', '--path', 'tool.sh');
   assert.deepEqual(printed, { roundIndex: 0, head, files: { '舊檔名.txt': null, 'tool.sh': head },
     fileModes: round.fileModes, dirtyPaths: ['舊檔名.txt', '舊檔名.txt -> file -> moved', 'old -> tool.sh'],
     base: round.base, baseRef: round.baseRef, fileScope: 'base' });
-  readVerificationRound(args('1', head, '--part', 'files', '--path', 'constructor'));
-  assert.deepEqual(printed, { roundIndex: 1, head, files: { constructor: head } });
+  readVerificationRound(args('1', head, '--part', 'files', '--path', 'constructor', '--path', '__proto__'));
+  assert.deepEqual(printed, { roundIndex: 1, head, files: { constructor: head, ['__proto__']: null } });
   assert.throws(() => selected('--path', 'tool.sh', '--path', 'constructor'), /未記錄/);
   assert.throws(() => readVerificationRound(args('0', head, '--path', 'tool.sh')), /--part files/);
   expectPart(1, 'engineering', {});
   for (const index of ['2', '0.0', '-1']) {
     assert.throws(() => readVerificationRound(args(index, head)), /roundIndex/);
   }
+  const reads = t.mock.method(fs, 'readFileSync');
   assert.throws(() => readVerificationRound(args('0', head, '--part', 'constructor')), /--part/);
+  assert.throws(() => readVerificationRound(args('0', 'short', '--part', 'counts')), /HEAD/);
+  assert.equal(reads.mock.callCount(), 0);
+  reads.mock.restore();
   assert.equal(fs.readFileSync(file, 'utf8'), original);
 });
 
@@ -1127,7 +1133,7 @@ test('verification-round expands a bound compact rerun receipt and rejects confl
   assert.throws(() => readVerificationRound(['--exceptions-only']), /須搭配/);
   const run = () => readVerificationRound(['--expand-rerun', receiptFile]);
   for (const changes of [{ missing: [1] }, { missing: [9] }, { patch: [[2]] }, { subject: null },
-    { patch: [[2, 'wrong-target']] }, { subject: [[1, 'a'.repeat(41)]] }]) {
+    { patch: [[2, 'wrong-target']] }, { subject: [[1, 'a'.repeat(41)]] }, { patch: [[2, head]] }]) {
     save({ ...receipt, commitMatches: { ...receipt.commitMatches, ...changes } });
     await assert.rejects(run, /回執/);
     await assert.rejects(exceptions, /回執/);
@@ -1137,4 +1143,15 @@ test('verification-round expands a bound compact rerun receipt and rejects confl
   save({ ...receipt, recorded: { head: other } });
   await assert.rejects(run, /原輪次/);
   assert.throws(() => readVerificationRound(['--expand-rerun', receiptFile, '--part', 'round']), /單獨/);
+  const reads = t.mock.method(fs, 'readFileSync');
+  for (const malformed of [{ roundSha256: null }, { commitMatches: { ...receipt.commitMatches, missing: [3, 3] } }]) {
+    save({ ...receipt, ...malformed });
+    await assert.rejects(run, /回執/);
+  }
+  assert.equal(reads.mock.calls.filter(call => call.arguments[0] === file).length, 0);
+  reads.mock.restore();
+  const invalid = { ...round, commits: [{ sha: 'broken' }, ...round.commits.slice(1)] };
+  fs.writeFileSync(file, JSON.stringify({ rounds: [invalid] }));
+  save({ ...receipt, roundSha256: createHash('sha256').update(JSON.stringify(invalid)).digest('hex') });
+  await assert.rejects(run, /來源 commit SHA 無效：0/);
 });
