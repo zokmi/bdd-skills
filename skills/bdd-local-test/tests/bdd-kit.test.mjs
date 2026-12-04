@@ -282,6 +282,88 @@ test('an absent role reads as anonymous without allocating a private cache', t =
   assert.equal(create.mock.callCount(), 0);
 });
 
+test('token and evidence workflows allocate transport pools only when each protocol is used', async t => {
+  const httpPool = t.mock.method(http, 'Agent');
+  const httpsPool = t.mock.method(https, 'Agent');
+  const api = createApi({ ip: '127.0.0.2', evidenceDir: temp(t) });
+  api.closeConnections();
+  api.saveEvidence('summary.txt', 'passed');
+  assert.equal(httpPool.mock.callCount() + httpsPool.mock.callCount(), 0);
+  mockHttp(t, (_url, _opts, _body, response) => response.emit('end'));
+  await api.call('none', 'GET', 'http://127.0.0.2/');
+  await api.call('none', 'GET', 'http://127.0.0.2/');
+  assert.equal(httpPool.mock.callCount(), 1);
+  assert.equal(httpsPool.mock.callCount(), 0);
+  api.closeConnections();
+});
+
+test('an unsuccessful first login leaves the implicit role cache unallocated', async t => {
+  const api = createApi({ ip: '127.0.0.2', login: {
+    reader: { endpoint: 'http://127.0.0.2/login', fields: { name: 'account' }, tokenPath: ['token'] },
+  } });
+  const create = t.mock.method(fs, 'mkdtempSync', () => assert.fail('invalid or denied login allocated a cache'));
+  await assert.rejects(api.login('reader', 'unknown'), /Unknown login profile/);
+  await assert.rejects(api.login('reader', 'reader'), /Missing credential/);
+  mockHttp(t, (_url, _opts, _body, response) => { response.statusCode = 401; response.emit('end'); });
+  assert.deepEqual(await api.login('reader', 'reader', { account: 'sample' }), { status: 401, ok: false });
+  assert.equal(create.mock.callCount(), 0);
+  api.closeConnections();
+});
+
+test('small HTTP responses avoid copying bytes or parsing plain text, while split JSON decodes UTF-8', async t => {
+  const api = createApi({ ip: '127.0.0.2' });
+  let chunks = [];
+  mockHttp(t, (_url, _opts, _body, response) => {
+    for (const bytes of chunks) response.emit('data', bytes);
+    response.emit('end');
+  });
+  const concat = t.mock.method(Buffer, 'concat');
+  const parse = t.mock.method(JSON, 'parse');
+  const read = () => api.call('none', 'GET', 'http://127.0.0.2/');
+  for (const raw of ['', '  completed', '<ok/>']) {
+    chunks = raw ? [Buffer.from(raw)] : [];
+    const result = await read();
+    assert.equal(result.raw, raw);
+    assert.equal(result.body, raw);
+  }
+  assert.equal(concat.mock.callCount(), 0);
+  assert.equal(parse.mock.callCount(), 0);
+  for (const raw of ['false', ' null', '\t-4.5', '"value"', '[2]', '{bad']) {
+    chunks = [Buffer.from(raw)];
+    const expected = raw === '{bad' ? raw : JSON.parse(raw);
+    assert.deepEqual((await read()).body, expected);
+  }
+  const raw = '{"label":"繁體"}';
+  const encoded = Buffer.from(raw);
+  chunks = [encoded.subarray(0, 11), encoded.subarray(11)];
+  const result = await read();
+  assert.equal(result.raw, raw);
+  assert.deepEqual(result.body, { label: '繁體' });
+  api.closeConnections();
+});
+
+test('failed evidence writes preserve the replacement at the output path', t => {
+  const dir = temp(t);
+  const file = path.join(dir, 'result.txt');
+  const api = createApi({ ip: '127.0.0.2', evidenceDir: dir });
+  const write = fs.writeFileSync;
+  let interrupt = true;
+  t.mock.method(fs, 'writeFileSync', (fd, data) => {
+    write(fd, data);
+    fs.renameSync(file, file + '.original');
+    write(file, 'other task');
+    if (interrupt) throw new Error('write interrupted');
+  });
+  assert.throws(() => api.saveEvidence('result.txt', 'first result'), /write interrupted/);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'other task');
+  assert.equal(fs.readFileSync(file + '.original', 'utf8'), 'first result');
+  fs.unlinkSync(file);
+  fs.unlinkSync(file + '.original');
+  interrupt = false;
+  assert.throws(() => api.saveEvidence('result.txt', 'second result'), /replaced/);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'other task');
+});
+
 test('token reads validate shared cache records and preserve missing role semantics', t => {
   const dir = temp(t);
   const api = createApi({ ip: '127.0.0.2', tokenDir: dir });
