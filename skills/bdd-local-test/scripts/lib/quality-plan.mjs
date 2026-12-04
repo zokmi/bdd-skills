@@ -8,7 +8,7 @@ import { readGitBlobs } from './git-blobs.mjs';
 import { groupUnmatched } from './group-unmatched.mjs';
 import { changedPaths, commit, hasCollationTies, repoRoot, worktreePaths } from './git-changes.mjs';
 import { lint } from './module-lint.mjs';
-import { moduleIndex, findImpact, findUnmatched, featureText, parseFeature, reviewableScenarios, hasMatchingScenarioTags, scenarioIds, sourcePath } from './module-index.mjs';
+import { moduleIndex, findImpact, findUnmatched, featureText, parseFeature, reviewableScenarios, hasMatchingScenarioTags, scenarioIdTag, sourcePath } from './module-index.mjs';
 import { git, probeCheckoutMetadata, treeEntriesAt } from './verification-git.mjs';
 import { previousWorktreeChanges } from './worktree-snapshot.mjs';
 import { preflightNewOutput, resolveNewOutput, writeNewFile } from './write-new-file.mjs';
@@ -90,17 +90,17 @@ function selectPreviewScenarios(feature, ids) {
     throw new Error('無效的選測預覽檔：Feature 情境清單須為陣列');
   }
   const matches = row => {
-    let rowIds = row?.ids;
+    const rowIds = row?.ids;
     // Unattached markers reserve their explicitly recorded IDs; tags on them do not describe a heading.
     if (row?.unattached && rowIds === undefined) return false;
-    if (rowIds === undefined && Array.isArray(row?.tags) && row.tags.every(tag => typeof tag === 'string')) {
-      rowIds = scenarioIds(row.tags);
-    }
-    if (!Array.isArray(rowIds) || !rowIds.every(id => typeof id === 'string')) {
-      throw new Error('無效的選測預覽檔：情境列須有字串陣列 ids 或可還原的 tags');
-    }
+    const values = rowIds ?? row?.tags;
+    const invalid = '無效的選測預覽檔：情境列須有字串陣列 ids 或可還原的 tags';
+    if (rowIds === null || !Array.isArray(values)) throw new Error(invalid);
     let include = false;
-    for (const id of rowIds) {
+    for (const value of values) {
+      if (typeof value !== 'string') throw new Error(invalid);
+      if (rowIds === undefined && !scenarioIdTag.test(value)) continue;
+      const id = rowIds === undefined ? value.slice(1) : value;
       if (requested.has(id)) {
         include = true;
         missing.delete(id);
@@ -118,6 +118,9 @@ function previewFeatures(selected, paths, compact, ids) {
   const missing = new Set(paths);
   const found = new Map();
   for (const row of selected) {
+    if (typeof row?.feature !== 'string' || !row.feature.trim()) {
+      throw new Error('無效的選測預覽檔：Feature 路徑無效');
+    }
     if (!missing.delete(row.feature)) continue;
     const feature = ids ? selectPreviewScenarios(row, ids) : row;
     found.set(row.feature, compact ? compactFeature(feature, compactStoredRow) : feature);
@@ -231,10 +234,15 @@ export function qualityPlan(args) {
   if (!v.output?.trim() || !v['run-id']?.trim() || !v.issue || (v['issue-scope'] ?? 'batch') !== 'batch') {
     throw new Error('批次選測存檔須搭配 --issue、--run-id 與 --output');
   }
-  const repo = fs.realpathSync.native(repoRoot(v.repo));
-  const output = resolveNewOutput([repo], v.output, '--output');
+  const options = planOptions(v);
+  // The approval captures HEAD itself. Only a separate base needs to be
+  // resolved alongside the checkout root.
+  const checkout = v.base && v.base !== 'HEAD' ? probeCheckoutMetadata(v.repo, undefined, v.base) : null;
+  const repo = fs.realpathSync.native(checkout?.root ?? repoRoot(v.repo));
+  preflightNewOutput([repo], v.output, '--output');
   const revision = captureApprovedRevision(repo);
-  const plan = selectPlan(v, planContext(v, { root: repo, head: revision.head }), revision);
+  const pinnedBase = checkout?.head === revision.head ? checkout.base : undefined;
+  const plan = selectPlan(v, { ...options, repo, head: revision.head, pinnedBase }, revision);
   if (plan.bddStatus !== 'PENDING') {
     throw new Error('無法建立派工選測檔：' + plan.bddStatus + ' ' + [...(plan.blockers ?? []), ...plan.lint.map(p => p.message)].join('；'));
   }
@@ -249,6 +257,7 @@ export function qualityPlan(args) {
   if (revision.head !== after.head || revision.dirtySha256 !== after.dirtySha256) {
     throw new Error('建立選測檔期間候選版本已變更，請重新選測');
   }
+  const output = resolveNewOutput([repo], v.output, '--output');
   const sha256 = savePlan(output, { ...plan, repo, runId: v['run-id'], revision });
   console.log(JSON.stringify({ path: output.file, sha256 }));
   return 0;
@@ -537,7 +546,7 @@ function feedbackPlan(repo, opts, candidates, result, currentSources, { includeS
   return { ...result, level: 'TARGETED', reason, selected, ...coverage };
 }
 
-function planContext(v, checkout) {
+function planOptions(v) {
   const issueScope = v['issue-scope'] ?? (v.issue !== undefined ? 'batch' : undefined);
   if (issueScope !== undefined && (v.issue === undefined || !['batch', 'issue'].includes(issueScope))) {
     throw new Error('--issue-scope batch 或 issue 須與 --issue 一起使用');
@@ -553,10 +562,15 @@ function planContext(v, checkout) {
   }
   if (!['HIGH', 'MEDIUM', 'LOW'].includes(risk)) throw new Error('無效的 --review-risk');
   if (v.issue !== undefined && !/^\d+$/.test(v.issue)) throw new Error('--issue 須為數字');
-  checkout ??= probeCheckoutMetadata(v.repo, undefined, v.base);
+  return { issueScope, risk, staticPassed, previous };
+}
+
+function planContext(v) {
+  const options = planOptions(v);
+  const checkout = probeCheckoutMetadata(v.repo, undefined, v.base);
   const repo = checkout?.root ?? repoRoot(v.repo);
   const head = checkout?.head ?? commit(repo, 'HEAD');
-  return { repo, head, pinnedBase: checkout?.base, issueScope, risk, staticPassed, previous };
+  return { ...options, repo, head, pinnedBase: checkout?.base };
 }
 
 export function buildQualityPlan(v) {
