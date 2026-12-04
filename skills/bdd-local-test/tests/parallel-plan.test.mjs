@@ -389,6 +389,54 @@ test('report, preflight and multi-template publication reject a plan replaced du
   assert.equal(fs.existsSync(staleOutput), false);
 });
 
+test('live review parses a shared physical Feature once and rejects later file or directory-link replacements', t => {
+  const f = fixture(t);
+  const actual = path.join(f.repo, featurePath);
+  const alias = path.join(f.repo, 'alias'), outside = path.join(f.dir, 'other');
+  const type = process.platform === 'win32' ? 'junction' : 'dir';
+  fs.mkdirSync(outside);
+  fs.copyFileSync(actual, path.join(outside, 'list.feature'));
+  fs.appendFileSync(path.join(f.repo, '.git/info/exclude'), '\n/alias\n');
+  fs.symlinkSync(path.dirname(actual), alias, type);
+  f.plan.groups[0].scenarios[0].feature = 'alias/list.feature';
+  writeJson(f.file, f.plan);
+  const read = fs.readFileSync;
+  let reads = 0, change;
+  t.mock.method(fs, 'readFileSync', function(file, ...args) {
+    const bytes = read.call(this, file, ...args);
+    if (file === fs.realpathSync.native(actual)) { reads++; change?.(); }
+    return bytes;
+  });
+  const valid = f.run('--report');
+  assert.equal(valid.status, 0, valid.stderr);
+  assert.equal(reads, 1);
+  const target = path.join(f.dir, 'stale.md');
+  change = () => { fs.unlinkSync(alias); fs.symlinkSync(outside, alias, type); };
+  assert.match(f.run('--report', '--output', target).stderr, /Feature changed during review.*alias/);
+  assert.equal(fs.existsSync(target), false);
+  fs.unlinkSync(alias);
+  fs.symlinkSync(path.dirname(actual), alias, type);
+  change = () => fs.writeFileSync(actual, 'Feature: replaced\n');
+  assert.match(f.run('--report', '--output', target).stderr, /Feature changed during review/);
+  assert.equal(fs.existsSync(target), false);
+});
+
+test('multi-template publication rejects visibility changes during the final Feature read', t => {
+  const f = fixture(t), output = path.join(f.repo, 'dispatch');
+  const exclude = path.join(f.repo, '.git/info/exclude');
+  fs.writeFileSync(exclude, '/dispatch/\n');
+  const { args } = prepareTemplates(f, output);
+  const read = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', function(file, ...options) {
+    if (typeof file === 'string' && file.endsWith('.feature')) fs.writeFileSync(exclude, '/dispatch/.bdd-staging-*/\n');
+    return read.call(this, file, ...options);
+  });
+  const result = f.run(...args);
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /visible in the reviewed checkout/);
+  assert.equal(fs.existsSync(output), false);
+});
+
 test('single dispatch preserves the reviewed checkout and checks the plan before publishing', t => {
   const f = fixture(t);
   const template = path.join(f.dir, 'group.json');
@@ -443,7 +491,12 @@ test('multi-template batch publishes complete assignments with bounded revision 
   writeJson(f.file, plan);
   f.template.target.workDir = path.join(repo, '.bdd', 'modules');
   const { manifest, files, args } = prepareTemplates(f, destination);
-  writeJson(manifest, [files[0], files[0]]);
+  writeJson(manifest, [files[0], './' + files[0]]);
+  const templateReads = t.mock.method(fs, 'readFileSync');
+  try {
+    assert.match(f.run(...args).stderr, /duplicate assignment group/);
+    assert.ok(!templateReads.mock.calls.some(call => call.arguments[0] === path.join(f.dir, files[0])));
+  } finally { templateReads.mock.restore(); }
   const invalidTrace = path.join(f.dir, 'invalid-dispatch-trace');
   const invalid = spawnSync(process.execPath, [cli, 'parallel-plan', '--plan', f.file, ...args],
     { encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: invalidTrace } });
