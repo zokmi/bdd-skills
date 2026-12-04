@@ -16,6 +16,7 @@ import { compactGitignoreResult, ensureGitignore } from '../scripts/lib/gitignor
 import { resolveNewOutput } from '../scripts/lib/write-new-file.mjs';
 import { copyEmptyGitDir } from './empty-git-fixture.mjs';
 import { runCli } from '../scripts/bdd.mjs';
+import { checkRelease } from '../../../tools/check-release.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
 const compatibilityCli = fileURLToPath(new URL('../scripts/bdd.cjs', import.meta.url));
@@ -32,7 +33,7 @@ test('release checks verify the installed names and the commit behind the actual
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.copyFileSync(new URL(file, root), dest);
   }
-  const check = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL('tools/check-release.mjs', root)), ...args],
+  const cliCheck = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL('tools/check-release.mjs', root)), ...args],
     { cwd: repo, encoding: 'utf8', windowsHide: true });
   const git = (...args) => execFileSync('git', ['-C', repo, '-c', 'user.name=BDD', '-c', 'user.email=bdd@example.invalid',
     '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', '-c', 'core.hooksPath=' + path.join(repo, '.git', 'hooks'),
@@ -40,26 +41,54 @@ test('release checks verify the installed names and the commit behind the actual
   copyEmptyGitDir(repo);
   git('commit', '--allow-empty', '-qm', 'first');
   git('update-ref', 'refs/remotes/origin/main', 'HEAD');
-  assert.notEqual(check('--tag', tag).status, 0, 'missing tag');
+  const missing = cliCheck('--tag', tag);
+  assert.equal(missing.status, 1);
+  assert.ok(missing.stderr.includes(tag));
+  assert.doesNotMatch(missing.stderr, /at (?:file:|checkRelease)/);
   git('tag', '-a', tag, '-m', 'release');
-  assert.equal(check('--tag', tag).status, 0);
+  const calls = [];
+  const spawn = childProcess.spawnSync;
+  const spy = t.mock.method(childProcess, 'spawnSync', (command, args, opts) => {
+    if (command === 'git') calls.push(args[0]);
+    return spawn(command, args, opts);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { spy.mock.restore(); syncBuiltinESMExports(); });
+  const verified = cliCheck('--tag', tag);
+  assert.equal(verified.status, 0, verified.stderr);
+  assert.match(verified.stdout, /verified/);
+  assert.equal(checkRelease(repo, tag), version);
+  assert.deepEqual(calls.splice(0), ['rev-parse']);
   git('commit', '--allow-empty', '-qm', 'second');
-  assert.match(check('--tag', tag).stderr, /but HEAD is/);
+  assert.throws(() => checkRelease(repo, tag), /but HEAD is/);
   git('tag', '-f', tag);
-  assert.match(check('--tag', tag).stderr, /not on origin\/main/);
-  assert.equal(check().status, 0, 'ordinary PR check does not require a release tag');
+  assert.throws(() => checkRelease(repo, tag), /not on origin\/main/);
+  // Empty commits share a worktree. Point all three fixture refs at the desired history together.
+  execFileSync('git', ['-C', repo, 'update-ref', '--stdin'], {
+    input: 'update refs/remotes/origin/main HEAD\nupdate refs/tags/' + tag + ' HEAD^\nupdate HEAD HEAD^\n', windowsHide: true,
+  });
+  assert.equal(checkRelease(repo, tag), version, 'older tagged commit on origin/main');
+  calls.length = 0;
+  assert.equal(checkRelease(repo), version, 'ordinary PR check does not require a release tag');
+  assert.equal(calls.length, 0);
   const clientFile = path.join(repo, '.claude-plugin/plugin.json');
   const original = fs.readFileSync(clientFile);
   fs.writeFileSync(clientFile, JSON.stringify({ ...JSON.parse(original), name: 'different' }));
-  assert.match(check().stderr, /name and version must match/);
+  assert.throws(() => checkRelease(repo, 'v0.0.0'), /tag must match/);
+  assert.throws(() => checkRelease(repo), /name and version must match/);
   fs.writeFileSync(clientFile, original);
   const codexFile = path.join(repo, '.codex-plugin/plugin.json');
   const codex = fs.readFileSync(codexFile);
   fs.writeFileSync(codexFile, JSON.stringify({ ...JSON.parse(codex), version: version + '-stale' }));
-  assert.match(check().stderr, /\.codex-plugin\/plugin\.json name and version must match/);
+  assert.throws(() => checkRelease(repo), /\.codex-plugin\/plugin\.json name and version must match/);
   fs.writeFileSync(codexFile, codex);
-  fs.writeFileSync(path.join(repo, '.agents/plugins/marketplace.json'), '{"plugins":[]}');
-  assert.match(check().stderr, /must list/);
+  const marketplace = path.join(repo, '.agents/plugins/marketplace.json');
+  for (const data of [null, {}, { plugins: [] }, { plugins: [null, { name: 'bdd-skills' }, { name: 'bdd-skills' }] }]) {
+    fs.writeFileSync(marketplace, JSON.stringify(data));
+    assert.throws(() => checkRelease(repo), /marketplace\.json must list/);
+  }
+  fs.writeFileSync(marketplace, '{');
+  assert.throws(() => checkRelease(repo), /Cannot read .agents\/plugins\/marketplace\.json/);
 });
 
 test('documented Playwright CLI install commands select the release-tested version', () => {
