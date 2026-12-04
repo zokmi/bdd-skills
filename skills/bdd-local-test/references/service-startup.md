@@ -1,17 +1,21 @@
 # 服務管理者的本機環境準備
 
-開始操作前讀取本 worktree 的 `.bdd/config.json`。優先使用內建轉送、createApi 與已啟用的 createDb。工具缺少情境能力時才寫本輪腳本。參閱[內建實測工具](test-kit.md)。
+實測或派工前先完成[環境與資料庫確認](environment-confirmation.md)。範圍審核及環境確認通過後，依[服務與測資分工](service-data-preparation.md)派服務管理者。從受測 worktree 的 `.bdd/config.json` 取設定，優先用內建轉送、`createApi` 與已啟用的 `createDb`。能力不足才寫本輪腳本。[內建工具](test-kit.md)
 
-實測或派工前，依[環境與資料庫確認](environment-confirmation.md)核對清單、實際目標與授權範圍。
+## 選擇本輪啟動方式
 
-範圍審核與環境確認完成後，依[並行準備服務與測資](service-data-preparation.md)派工。下列環境準備由服務子代理負責，已核對的就緒資訊交給測資代理及適用的實測代理。
+核對清單所需服務的原 URL、設定來源、啟動命令及 proxy／SSR 上游。
 
-依核准清單查出所需服務的原始 URL、設定來源、啟動命令及適用的 proxy／SSR 上游。worktree 自動隔離，多專案主 checkout 加 `--isolate`。各組共用本輪服務管理者交付的 IP 與有效埠。整輪只需 API 時，管理者可用 `node bdd.mjs loopback-slot --ports <API 原埠>` 取得對應。純 API 組直接核對服務版本、真實身分及資料範圍；瀏覽器及路由探測僅在操作或必要前置需要 UI 時準備。
+| 工作區與入口 | 準備方式 |
+| --- | --- |
+| 一般單專案主 checkout | 沿用專案 localhost。需要瀏覽器操作或前置才準備[一般具名 Playwright CLI session](worktree-playwright.md)。 |
+| 隔離工作區，全輪純 API | 依[隔離服務與 slot](worktree-loopback.md#服務與-slot)一次取得原埠對應。核對服務版本、真實身分與資料範圍。 |
+| 隔離工作區，有 UI 操作或前置 | 以[本輪 CLI 準備回執](worktree-playwright.md#準備-playwright-cli-設定)取得 IP 與所有服務有效埠，各組共用該對應。UI 組以自己的具名 session [通過探測](playwright-session.md#啟動專用-cli-工作階段)後再導覽。 |
 
-操作或必要前置涉及 UI 時，依[Playwright 工作階段](worktree-playwright.md)準備工具。一般主 checkout 使用專案的 localhost 設定，隔離工作區使用本輪具名 session。
+worktree 自動隔離，多專案主 checkout 加 `--isolate`。從包含本輪異動的工作區建置，依有效埠啟動服務及設定 API／proxy／SSR。
 
-- 依本輪有效埠啟動服務。需要前端時設定 API／proxy／SSR。隔離工作區的 UI 組在[路由探測](playwright-session.md#啟動專用-cli-工作階段)通過後，以同一 session 導覽。
-- Node 專案若在 `npm run build` 時報埠號占用，檢查 `package.json` 的 `prebuild`、`build`、`postbuild` 及它們啟動的子程序。純建置可並行。啟動 dev server、preview 或 SSR 的命令須使用本輪有效埠；若流程可拆開，先完成 build，再以有效埠啟動提供建置產物的服務。建置時若會連到 API 或把 API URL 寫入產物，也要在建置程序中套用本輪 API 目標。
-- 核對受測服務的實際監聽位址、程序歸屬、版本及 HTTP 回應。UI 有呼叫 API 時也須確認請求進入本輪版本。若需要另起服務，從包含本輪待測異動的工作區建置，避免測到舊版本。缺少上述證據時，相關情境列為阻塞。
-- 報告記錄原 URL、原埠與有效埠、占用判定、實際 UI／API 網址及版本證據。清理時使用同一輪記錄的有效埠。
-- 啟動失敗、缺帳號、缺資料庫權限 → 相關情境標「阻塞」並寫明原因，其餘能跑的照跑，不要整批放棄。
+## 交付就緒資訊
+
+管理者核對實際監聽位址、程序歸屬、HTTP 回應與版本。有 UI 呼叫 API 時核對請求進入本輪 API。將原 URL、原埠與有效埠、占用判定、實際 UI／API 網址及版本證據記入報告，交測資與實測代理共用，有效埠留供清理。啟動、帳號、DB 權限或版本證據有缺口時，說明原因並阻塞相關情境，其餘照跑。
+
+`npm run build` 報占埠時查 `prebuild`、`build`、`postbuild` 與子程序。純建置可並行。dev server、preview 或 SSR 用本輪埠，能拆時先 build 再啟動。建置會呼叫 API 或將 URL 寫入產物時，建置程序也須設定本輪 API 目標。
