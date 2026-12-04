@@ -648,7 +648,7 @@ test('DB shares one pool in a scope, waits for pending queries, and reconnects a
       request() {
         return {
           input(name, value) { events.push([name, value]); },
-          async query(text) { await nextTurn(); events.push(text); return { recordset: [text] }; },
+          async query(text) { await nextTurn(); events.push(text); return state.reply ?? { recordset: [text] }; },
           async batch(text) { return { recordsets: [[text], []] }; },
         };
       }
@@ -665,6 +665,16 @@ test('DB shares one pool in a scope, waits for pending queries, and reconnects a
   assert.equal(sql.config.database, 'fixture-db');
   assert.deepEqual(sql.events.splice(0), ['connect', ['id', 7], 'SELECT @id', 'close']);
   await assert.rejects(scoped.query('SELECT 3'), /session is closed/);
+  const lookup = 'SELECT @tenant AS TenantId; SELECT @fixture AS FixtureId';
+  const params = { tenant: 'group A', fixture: "row '7'" };
+  const sets = [[{ TenantId: 'group A' }], []];
+  sql.reply = { recordset: sets[0], recordsets: sets };
+  for (const execute of [() => db.querySets(lookup, params), () => db.withSession(s => s.querySets(lookup, params))]) {
+    assert.deepEqual(await execute(), sets);
+    assert.deepEqual(sql.events.splice(0), ['connect', ['tenant', params.tenant], ['fixture', params.fixture], lookup, 'close']);
+  }
+  delete sql.reply;
+  await assert.rejects(scoped.querySets(lookup, params), /session is closed/);
   await assert.rejects(db.withSession(session => {
     session.query('SELECT 4');
     throw Error('verification failed');
