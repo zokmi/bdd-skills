@@ -22,8 +22,11 @@ test('one named CLI session probes before restoring state and reports command er
   const configPath = path.join(root, 'cli config.json');
   const storageState = path.join(root, 'storage state.json');
   const cliPath = path.join(root, 'installed cli.mjs');
-  fs.writeFileSync(configPath, JSON.stringify({ browser: { browserName: 'chromium', isolated: true,
-    launchOptions: { args: ['--host-resolver-rules=MAP localhost ' + ip] } } }));
+  const resolver = '--host-resolver-rules=MAP localhost ' + ip;
+  const writeConfig = args => fs.writeFileSync(configPath, JSON.stringify({ browser: {
+    browserName: 'chromium', isolated: true, launchOptions: { args },
+  } }));
+  writeConfig([resolver]);
   fs.writeFileSync(storageState, '{}');
   fs.writeFileSync(cliPath, `
     import assert from 'node:assert/strict';
@@ -47,6 +50,8 @@ test('one named CLI session probes before restoring state and reports command er
     } else if (args[0] === 'list') {
       const browsers = fs.existsSync('active') ? [{ name: '${isolationId}' }] : [];
       console.log(JSON.stringify({ browsers }));
+    } else if (args[0] === 'open' && fs.existsSync('nested-error')) {
+      console.log(JSON.stringify({ result: { isError: true, error: 'nested open error' } }));
     } else if ((args[0] === 'open' || args[0] === 'close') && fs.existsSync('fail-' + args[0])) {
       console.log(JSON.stringify({ isError: true, error: 'fixture ' + args[0] + ' failure' }));
       process.exitCode = 1;
@@ -59,6 +64,15 @@ test('one named CLI session probes before restoring state and reports command er
   await assert.rejects(openWorktreeCli({ ...manifest, cliPath: 'relative.mjs' }), /absolute/);
   await assert.rejects(openWorktreeCli({ ...manifest, cliPath: path.join(root, 'missing.mjs') }), /missing or empty/);
   await assert.rejects(openWorktreeCli({ ...manifest, preflight: { ...manifest.preflight, ip: '127.0.0.5' } }), /resolver/);
+  writeConfig([resolver, '--host-resolver-rules=MAP localhost 127.0.0.5']);
+  await assert.rejects(openWorktreeCli(manifest), /resolver/);
+  writeConfig([resolver]);
+  const startLock = configPath + '.starting';
+  fs.writeFileSync(startLock, 'another startup');
+  await assert.rejects(openWorktreeCli(manifest), { code: 'EEXIST' });
+  assert.equal(fs.readFileSync(startLock, 'utf8'), 'another startup');
+  fs.unlinkSync(startLock);
+  assert.equal(fs.existsSync(path.join(root, 'calls.jsonl')), false);
   const stat = t.mock.method(fs, 'statSync');
   const session = await openWorktreeCli(manifest);
   try {
@@ -90,6 +104,11 @@ test('one named CLI session probes before restoring state and reports command er
   assert.deepEqual(calls(), [['list']]);
 
   fs.unlinkSync(path.join(root, 'active'));
+  fs.writeFileSync(logPath, '');
+  fs.writeFileSync(path.join(root, 'nested-error'), '');
+  await assert.rejects(openWorktreeCli(manifest), /nested open error/);
+  assert.deepEqual(calls(), [['list'], ['open', '--config=' + configPath], ['close']]);
+  fs.unlinkSync(path.join(root, 'nested-error'));
   fs.writeFileSync(path.join(root, 'fail-open'), '');
   fs.writeFileSync(path.join(root, 'fail-close'), '');
   await assert.rejects(openWorktreeCli(manifest), error => error instanceof AggregateError &&
@@ -102,9 +121,9 @@ test('one named CLI session probes before restoring state and reports command er
   assert.equal(fs.readFileSync(logPath, 'utf8'), '');
 });
 
-function request(url, host = url.host) {
+function request(url, host = url.host, method = 'GET') {
   return new Promise((resolve, reject) => {
-    http.get(url, { headers: { Host: host } }, async response => {
+    http.get(url, { method, headers: { Host: host } }, async response => {
       try {
         let body = '';
         response.setEncoding('utf8');
@@ -145,6 +164,7 @@ test('probe requires the current localhost challenge on the isolated listener', 
     directUrl.hostname = ip;
     assert.equal((await request(directUrl)).status, 404);
     assert.equal((await request(new URL('/wrong', directUrl), probeUrl.host)).status, 404);
+    assert.equal((await request(directUrl, probeUrl.host, 'POST')).status, 404);
     const response = await request(directUrl, probeUrl.host);
     assert.equal(response.status, 200);
     assert.equal(response.headers['cache-control'], 'no-store');
