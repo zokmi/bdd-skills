@@ -493,10 +493,18 @@ test('an oversized tracked-evidence listing streams all topics in one Git proces
   const f = await batchFixture(t, 6);
   const blob = execFileSync('git', ['-C', f.repo, 'hash-object', '-w', '--stdin'], { input: '', encoding: 'utf8' }).trim();
   const rows = [];
+  // Long index-only paths reach the streaming threshold with fewer rows.
+  const directory = Array(5).fill('x'.repeat(180)).join('/');
+  let listingBytes = 0;
   for (const item of f.ordered) {
     const prefix = path.relative(f.repo, item.evidence).split(path.sep).join('/');
-    for (let i = 0; i < 1200; i++) rows.push('100644 ' + blob + '\t' + prefix + '/' + 'x'.repeat(140) + i);
+    for (let i = 0; i < 200; i++) {
+      const file = prefix + '/' + directory + '/' + i;
+      rows.push('100644 ' + blob + '\t' + file);
+      listingBytes += Buffer.byteLength(file) + 1;
+    }
   }
+  assert.ok(listingBytes > 1024 ** 2);
   execFileSync('git', ['-C', f.repo, 'update-index', '-z', '--index-info'], { input: rows.join('\0') + '\0' });
   const trace = path.join(f.base, 'oversized-index.trace');
   const { stdout } = await run(process.execPath, [cli, 'prune', ...f.args], {

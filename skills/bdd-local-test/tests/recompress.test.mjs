@@ -29,9 +29,10 @@ after(() => {
   else process.env.BDD_WEBP_ENCODER = inheritedEncoder;
 });
 
+let tempRoot;
 async function archiveFixture(t, entries) {
-  const tmp = await realpath(os.tmpdir());
-  const root = await mkdtemp(path.join(tmp, 'bdd-test-recompress-'));
+  tempRoot ??= await realpath(os.tmpdir());
+  const root = await mkdtemp(path.join(tempRoot, 'bdd-test-recompress-'));
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 3 }));
   const archive = path.join(root, '歷史.zip');
   await writeZip(archive, entries);
@@ -48,7 +49,7 @@ async function fixture(t, entries) {
   const run = (env = {}) => execute(process.execPath, [cli, 'recompress', '--archive', archive], {
     windowsHide: true, env: { ...process.env, BDD_WEBP_ENCODER: 'pillow', ...env },
   }).then(r => JSON.parse(r.stdout));
-  return { root, archive, index, original, run };
+  return { root, archive, index, original, originalSha256: created.sha256, run };
 }
 
 test('archive text reuses strict decoders across encodings and after malformed entries', async t => {
@@ -218,7 +219,7 @@ test('a retry without source images verifies all payloads without writing them t
   await recompressCommand(['--archive', f.archive]);
   assert.deepEqual(JSON.parse(output.mock.calls[0].arguments[0]), {
     archive: f.archive, previousBytes: f.original.length, converted: 0, skipped: [],
-    changed: false, bytes: f.original.length, savedBytes: 0, sha256: sha(f.original),
+    changed: false, bytes: f.original.length, savedBytes: 0, sha256: f.originalSha256,
   });
   assert.deepEqual({ writes, bytes }, { writes: 0, bytes: 0 });
   assert.ok(!smallWrite.mock.calls.some(({ arguments: [file] }) => /^payload-\d+$/.test(path.basename(file))));
@@ -250,7 +251,7 @@ test('existing WebP destinations keep all-conflict recompression read-only and p
   await assert.rejects(f.run({ BDD_WEBP_ENCODER: 'none' }), /Pillow/);
   if (pillowAvailable()) {
     const index = await readFile(f.index);
-    const result = await f.run();
+    const result = await archiveCommandJson(t, recompressCommand, ['--archive', f.archive]);
     assert.deepEqual(result.skipped, expected);
     assert.equal(result.changed, false);
     assert.deepEqual(await readFile(f.archive), f.original);
@@ -278,7 +279,7 @@ test('verification without source images rejects corrupt payloads and mismatched
       assert.notEqual(at, -1);
       expected[at] ^= 1;
       await writeFile(f.archive, expected);
-      const events = (await readFile(f.index, 'utf8')).replace(sha(f.original), sha(expected));
+      const events = (await readFile(f.index, 'utf8')).replace(f.originalSha256, sha(expected));
       await writeFile(f.index, events);
     }
     const index = await readFile(f.index);
@@ -393,14 +394,14 @@ test('recompression preserves historical directory layouts and rolls back a fail
     assert.deepEqual(await readFile(f.archive), f.original);
     assert.deepEqual(await readFile(f.index), initial);
     assert.deepEqual((await readdir(f.root)).sort(), ['index.jsonl', '歷史.zip']);
-    // Cover CLI transport once. Each layout still undergoes real encoding and restoration.
-    const retry = folder ? await f.run() : await archiveCommandJson(t, recompressCommand, ['--archive', f.archive]);
+    // Retry the real encoder and restore each historical layout after rollback.
+    const retry = await archiveCommandJson(t, recompressCommand, ['--archive', f.archive]);
     assert.equal(retry.converted, 1);
     const to = path.join(f.root, 'restored');
     const restored = await expandArchive({ archive: f.archive, to });
     assert.equal(restored.folder, path.join(to, folder ? 'old' : '歷史'));
     assert.equal(restored.manifest.legacy, true);
-    assert.equal(restored.manifest.recompressedFrom.sha256, sha(f.original));
+    assert.equal(restored.manifest.recompressedFrom.sha256, f.originalSha256);
     assert.equal(restored.manifest.files['evidence/來源.webp'].originalSha256, sha(data));
     if (withReport) assert.equal(await readFile(path.join(restored.folder, 'REPORT.md'), 'utf8'), 'evidence/' + encodeURIComponent('來源.webp'));
   }
@@ -444,7 +445,7 @@ test('concurrent recompression keeps one index transition, historical references
   const [state] = await readArchiveStates(f.index);
   const bytes = await readFile(f.archive);
   assert.equal(state.sha256, sha(bytes));
-  assert.equal(state.issueCopySha256, sha(f.original));
+  assert.equal(state.issueCopySha256, f.originalSha256);
   assert.equal(state.status, 'uploaded-verified');
   assert.deepEqual(state.attachments, ['42']);
   const beforeRetry = await readFile(f.index);

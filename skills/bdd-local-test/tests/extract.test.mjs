@@ -78,7 +78,7 @@ test('small staged payloads use one exclusive file write after consuming all ver
 });
 
 test('inventory checks shared parent chains once and detects ancestor file conflicts', async t => {
-  const { to } = fixture(t);
+  const to = process.cwd();
   const shared = path.join(to, 'topic', 'reports', 'daily');
   const entries = Array.from({ length: 20 }, (_, i) => ({ name: 'topic/reports/daily/part-' + i, size: 1 }));
   const join = t.mock.method(path, 'join');
@@ -432,7 +432,7 @@ test('inventory verifies declared file and alias sizes while accepting historica
 });
 
 test('manifest file records look up validated names without rebuilding their directory paths', async t => {
-  const { to } = fixture(t);
+  const to = process.cwd();
   const folder = path.join(to, 'topic');
   const entries = Array.from({ length: 40 }, (_, i) => ({ name: 'topic/deep/group/' + i, size: 1 }));
   const files = Object.fromEntries(entries.map(({ name }, i) => [
