@@ -26,7 +26,7 @@ import { openZip, writeZip } from '../scripts/lib/zip-io.mjs';
 const exec = promisify(execFile);
 
 test('compact archives fit the manifest byte limit without dropping metadata', async t => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'bdd-manifest-limit-'));
+  const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'bdd-manifest-limit-')));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const target = path.join(dir, 'near.zip'), plan = { files: {}, stored: [] };
   const manifest = { schema: 2, topic: 'large', files: {}, aliases: {}, note: '' };
