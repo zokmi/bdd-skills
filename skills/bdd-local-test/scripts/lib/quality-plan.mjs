@@ -8,7 +8,7 @@ import { readGitBlobs } from './git-blobs.mjs';
 import { groupUnmatched } from './group-unmatched.mjs';
 import { changedPaths, commit, hasCollationTies, repoRoot, worktreePaths } from './git-changes.mjs';
 import { lint } from './module-lint.mjs';
-import { moduleIndex, findImpact, findUnmatched, parseFeature, reviewableScenarios, hasMatchingScenarioTags, scenarioIds } from './module-index.mjs';
+import { moduleIndex, findImpact, findUnmatched, featureText, parseFeature, reviewableScenarios, hasMatchingScenarioTags, scenarioIds } from './module-index.mjs';
 import { git, probeCheckoutMetadata, treeEntriesAt } from './verification-git.mjs';
 import { previousWorktreeChanges } from './worktree-snapshot.mjs';
 import { preflightNewOutput, resolveNewOutput, writeNewFile } from './write-new-file.mjs';
@@ -426,7 +426,7 @@ function changedScenarioIds(feature, originalBytes, currentBytes) {
     return { ids: [], needsMapping: feature.requiresFullFeature === true ||
       (hasSharedDeclaration(text) && !scenarioSections(text, feature)) };
   }
-  const previousText = originalBytes.toString('utf8');
+  const previousText = featureText(originalBytes, feature.feature);
   const before = scenarioSections(previousText, parseFeature(previousText, feature.feature));
   if (!before) return { ids: [], needsMapping: true };
   const after = scenarioSections(currentBytes.toString('utf8'), feature);

@@ -657,6 +657,7 @@ test('summary batches historical Features across groups and isolates a missing p
   for (const [i, feature] of features.slice(0, 3).entries()) {
     fs.writeFileSync(path.join(repo, feature), '@' + ids[i] + '\nScenario: At the tested revision\n');
   }
+  fs.writeFileSync(path.join(repo, 'bad-encoding.feature'), Buffer.concat([Buffer.from('@AA-01\nScenario: '), Buffer.from([0xff])]));
   git('add', '.');
   git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'features');
   const head = git('rev-parse', 'HEAD');
@@ -715,6 +716,11 @@ test('summary batches historical Features across groups and isolates a missing p
   const legacy = summarize(files, path.join(root, 'legacy-spelling'));
   assert.ok(legacy.issues.includes('Unexpected result scenario: ' + legacyName + '|' + ids[0]));
   assert.ok(!legacy.issues.some(issue => issue.startsWith('team-0:')), legacy.issues.join('\n'));
+  legacyResult.scenarios[0].feature = legacyRound.rounds[0].scenarios[0].path = 'bad-encoding.feature';
+  write(resultFile, legacyResult);
+  write(verificationFile, legacyRound);
+  const damaged = summarize(files, path.join(root, 'invalid-historical-encoding'));
+  assert.ok(damaged.issues.some(issue => issue.startsWith('team-0: Invalid UTF-8 in Feature')));
   write(resultFile, savedResult);
   write(verificationFile, savedRound);
 

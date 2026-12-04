@@ -7,9 +7,10 @@ const relative = (root, file) => path.relative(root, file).split(path.sep).join(
 const compare = (a, b) => a.localeCompare(b);
 const compareEntries = (a, b) => compare(a.name, b.name);
 export const modulePrefixPattern = /^[A-Z]{2,3}$/;
-const featureDecoder = new TextDecoder('utf-8', { fatal: true });
+// Preserve the leading BOM in full-text comparisons. The line parser trims it.
+const featureDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
-function featureText(bytes, name) {
+export function featureText(bytes, name) {
   if (typeof bytes === 'string') return bytes;
   try { return featureDecoder.decode(bytes); }
   catch { throw new Error('Invalid UTF-8 in Feature' + (name ? ': ' + name : '')); }

@@ -4,7 +4,7 @@ import { EOL } from 'node:os';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { hasEngineeringCoverage } from './engineering-checks.mjs';
 import { commit, fullCommitId, repoRoot } from './git-changes.mjs';
-import { readGitBlobs } from './git-blobs.mjs';
+import { readGitBlob, readGitBlobs } from './git-blobs.mjs';
 import { checkScenarioIds, readDeclaredScenarioIds } from './module-index.mjs';
 import { git, repoIdentity, treeEntriesAt } from './verification-git.mjs';
 import { parseContractJson, readContract } from './parallel-contracts.mjs';
@@ -192,7 +192,7 @@ function historicalFeatureReader(submissions) {
       paths.clear();
     }
     if (!ids.has(feature)) {
-      const source = git(repo, ['cat-file', 'blob', head + ':' + feature]);
+      const source = readGitBlob(repo, head + ':' + feature);
       ids.set(feature, readDeclaredScenarioIds(source));
     }
     const available = ids.get(feature);

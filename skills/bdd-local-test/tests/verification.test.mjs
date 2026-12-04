@@ -714,6 +714,8 @@ test('historical record batches unique Feature blobs and preserves scenario role
   const feature = id => 'Feature: 訂單\n' + id.map(n => '@OR-' + n + ' @#42 @API\nScenario: 狀態 ' + n).join('\n');
   for (const file of [first, alias]) fs.writeFileSync(path.join(repo, file), feature(['01', '02']));
   fs.writeFileSync(path.join(repo, second), feature(['03']));
+  const damaged = dir + '/bad-encoding.feature';
+  fs.writeFileSync(path.join(repo, damaged), Buffer.concat([Buffer.from(feature(['04'])), Buffer.from([0xff])]));
   // Recorded product paths and scenario paths together cross the Windows Git argument batch boundary.
   for (let i = 0; i < 130; i++) fs.writeFileSync(path.join(repo, 'p'.repeat(94) + i), '');
   git('add', '.');
@@ -764,6 +766,11 @@ test('historical record batches unique Feature blobs and preserves scenario role
   const single = run(0, '--record', '--head', tested, '--base', tested, '--regression-scenarios', first + '::OR-01');
   assert.deepEqual(single.scenarios, [{ path: first, blob: firstBlob, ids: ['OR-01'], role: 'regression' }]);
   const published = fs.readFileSync(path.join(output, 'verification.json'));
+  const invalidLegacy = spawnSync(process.execPath, args('--record', '--head', tested, '--base', tested,
+    '--changed-scenarios', '././' + damaged), { cwd: repo, encoding: 'utf8' });
+  assert.notEqual(invalidLegacy.status, 0);
+  assert.match(invalidLegacy.stderr, /Invalid UTF-8 in Feature/);
+  assert.deepEqual(fs.readFileSync(path.join(output, 'verification.json')), published);
   for (const invalid of [dir + '/absent.feature', second + '::OR-99', dir, submodule, second.replace('/other', '//other')]) {
     const rejected = spawnSync(process.execPath, args('--record', '--head', tested, '--base', tested,
       '--changed-scenarios', first + ';' + invalid), { cwd: repo, encoding: 'utf8' });

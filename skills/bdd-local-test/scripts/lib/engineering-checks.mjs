@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { engineeringChecks } from './parallel-validators.mjs';
+import { engineeringChecks } from './engineering-validator.mjs';
 
 export function hasEngineeringCoverage(round) {
   const { engineeringChecks: ids, engineeringSources: sources, files, fileModes } = round;

@@ -210,6 +210,14 @@ test('feedback selection reads old Feature blobs in one process and preserves ma
   assert.ok(modeOnly.paths.includes(dir + '/mode.feature'));
   assert.ok(!modeOnly.blockers[0].includes(dir + '/mode.feature'));
   assert.ok(modeOnly.blockers[0].includes(dir + '/shared.feature'));
+
+  // A damaged historical step and a real replacement character must not compare equal.
+  const damaged = Buffer.concat([Buffer.from(content('11', '')), Buffer.from([0xff])]);
+  write('old-encoding.feature', damaged);
+  git('add', '--', dir + '/old-encoding.feature');
+  git('-c', 'commit.gpgsign=false', 'commit', '-qm', 'malformed historical step', '--only', '--', dir + '/old-encoding.feature');
+  write('old-encoding.feature', damaged.toString('utf8'));
+  assert.throws(() => buildQualityPlan(options), /Invalid UTF-8.*old-encoding\.feature/);
 });
 
 test('record reuses stable working Feature IDs across roles and re-reads a replaced file', async t => {

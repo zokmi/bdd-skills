@@ -5,7 +5,6 @@ import { buffer } from 'node:stream/consumers';
 import { hashBytes } from './archive-pack.mjs';
 import { decodeArchiveText } from './archive-text.mjs';
 import { isEvidenceImage } from './mask-ledger.mjs';
-import { result as validResult } from './parallel-validators.mjs';
 import { markdownAnchors, reportEvidence } from './report-anchors.mjs';
 import { pathKey } from './summary-evidence.mjs';
 
@@ -53,13 +52,17 @@ async function dispatches(entries) {
     folders.get(folder)[match[2].toLowerCase()] = entry;
   }
   const attempts = new Map();
+  let validResult;
   for (const [folder, files] of folders) {
     const plan = files.assignment && JSON.parse(await entryText(files.assignment));
     const record = files.result && JSON.parse(await entryText(files.result));
     if (!folder && ![plan, record].some(item => item?.contractVersion != null || item?.groupId != null)) continue;
     const name = (files.result ?? files.assignment).name;
     const attempt = folder ? Number(folder) : (record ?? plan).attempt;
-    if (record && (!validResult(record) || record.attempt !== attempt)) throw new Error('派工結果格式或 attempt 不符：' + name);
+    if (record) {
+      validResult ??= (await import('./parallel-validators.mjs')).result;
+      if (!validResult(record) || record.attempt !== attempt) throw new Error('派工結果格式或 attempt 不符：' + name);
+    }
     if (plan && record && (['runId', 'groupId', 'attempt'].some(k => plan[k] !== record[k]) ||
         plan.approvedPlan?.sha256 !== record.approvedPlanSha256)) throw new Error('派工與結果身分不符：' + name);
     if (!Number.isSafeInteger(attempt) || attempt < 1 || attempts.has(attempt)) throw new Error('派工 attempt 重複或無效：' + name);
