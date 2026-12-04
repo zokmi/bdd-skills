@@ -331,13 +331,23 @@ test('gitignore counts one tracked output for all index stages and refreshes sta
 test('gitignore preserves a same-size edit between reading and opening the file', t => {
   const { repo } = fixture(t);
   const file = path.join(repo, '.gitignore');
+  const timestamp = new Date('2020-01-01T00:00:00Z');
   fs.writeFileSync(file, '# one\n');
+  fs.utimesSync(file, timestamp, timestamp);
   const open = fs.openSync;
+  let edited = false;
   t.mock.method(fs, 'openSync', (target, flags, ...args) => {
-    if (target === file && flags === 'r+') fs.writeFileSync(file, '# two\n');
+    // Git can return the physical path even when the temporary directory is reached through an alias.
+    if (flags === 'r+') {
+      fs.writeFileSync(target, '# two\n');
+      fs.utimesSync(target, timestamp, timestamp);
+      edited = true;
+    }
     return open(target, flags, ...args);
   });
   assert.throws(() => ensureGitignore(repo, false), /changed during preflight/);
+  assert.ok(edited, 'the edit must occur before the writable handle is opened');
+  assert.equal(fs.statSync(file).mtimeMs, timestamp.getTime());
   assert.equal(fs.readFileSync(file, 'utf8'), '# two\n');
 });
 
