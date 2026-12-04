@@ -95,6 +95,44 @@ test('an archive modified since indexing is preserved together with the existing
   assert.deepEqual((await readdir(f.root)).sort(), ['index.jsonl', '歷史.zip']);
 });
 
+test('a stale historical byte count can be recovered from the unchanged archive digest', async t => {
+  if (!pillowAvailable()) return t.skip('Requires Python with Pillow WebP support');
+  const f = await fixture(t, [{ name: 'REPORT.md', data: Buffer.from('report') }]);
+  const rows = (await readFile(f.index, 'utf8')).trimEnd().split('\n').map(line => JSON.parse(line));
+  rows[0].bytes = f.original.length + 1;
+  const historical = rows.map(row => JSON.stringify(row)).join('\n') + '\n';
+  await writeFile(f.index, historical);
+  const result = await archiveCommandJson(t, recompressCommand, ['--archive', f.archive]);
+  assert.equal(result.changed, false);
+  assert.equal(result.previousBytes, f.original.length);
+  assert.equal(result.sha256, f.originalSha256);
+  assert.deepEqual(await readFile(f.archive), f.original);
+  assert.equal(await readFile(f.index, 'utf8'), historical);
+});
+
+test('fallback backup copying preserves a backup created by another writer', async t => {
+  if (!pillowAvailable()) return t.skip('Requires Python with Pillow WebP support');
+  const f = await fixture(t, [{ name: 'evidence/source.bmp', data: solidBmp() }]);
+  const index = await readFile(f.index);
+  const backup = f.archive + '.bak';
+  const link = fs.promises.link;
+  const unavailable = t.mock.method(fs.promises, 'link', async (from, to) => {
+    if (to !== backup) return link(from, to);
+    await writeFile(backup, 'other backup', { flag: 'wx' });
+    throw Object.assign(new Error('link unavailable'), { code: 'EXDEV' });
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(recompressCommand(['--archive', f.archive]), { code: 'EEXIST' });
+  } finally {
+    unavailable.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.equal(await readFile(backup, 'utf8'), 'other backup');
+  assert.deepEqual(await readFile(f.archive), f.original);
+  assert.deepEqual(await readFile(f.index), index);
+});
+
 test('legacy archives sharing a topic reuse its directory and retain mixed sibling layouts', async t => {
   const entries = Array.from({ length: 20 }, (_, i) => ({ name: 'topic/log/' + i, data: Buffer.from([i]) }));
   const { root, archive } = await archiveFixture(t, entries);
