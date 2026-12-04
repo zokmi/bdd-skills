@@ -190,6 +190,44 @@ test('CLI evidence capture leaves no file when masks do not match or capture fai
   assert.deepEqual(fs.readdirSync(output), []);
   await assert.rejects(captureEvidence(session, root, { filename: '.bdd/run/evidence/CON.png' }), /evidence path/);
   await assert.rejects(captureEvidence(session, root, { filename: '.bdd/run/evidence/../outside.png' }), /evidence path/);
+  const outside = path.join(root, 'external');
+  fs.mkdirSync(outside);
+  fs.symlinkSync(outside, path.join(output, 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
+  const unreachable = { run: () => assert.fail('started a capture through a linked directory') };
+  await assert.rejects(captureEvidence(unreachable, root, { filename: '.bdd/run/evidence/linked/image.png' }), /link or junction/);
+  assert.deepEqual(fs.readdirSync(outside), []);
+});
+
+test('full-page PNG capture preserves a competing file when publication falls back to copying', async t => {
+  const { root, output } = screenshotFixture(t);
+  const filename = '.bdd/run/evidence/full.png';
+  const png = Buffer.from('89504e470d0a1a0a0000000d', 'hex');
+  const visible = { or() { return this; }, filter() { return this; }, first() { return this; }, isVisible: () => true };
+  const page = {
+    locator: () => visible,
+    screenshot(options) {
+      assert.equal(options.fullPage, true);
+      assert.equal(options.scale, 'device');
+      assert.equal(options.type, 'png');
+      assert.equal(Object.hasOwn(options, 'quality'), false);
+      fs.writeFileSync(options.path, png);
+    },
+  };
+  const session = { run: (_, code) => vm.runInNewContext(`(${code})`)(page) };
+  const capture = () => captureEvidence(session, root, { filename, fullPage: true, scale: 'device' });
+  let race = false;
+  t.mock.method(fs.promises, 'link', async (_, destination) => {
+    if (race) fs.writeFileSync(destination, 'other capture', { flag: 'wx' });
+    throw Object.assign(new Error('cross-device link'), { code: 'EXDEV' });
+  });
+  await capture();
+  const outputFile = path.join(output, 'full.png');
+  assert.deepEqual(fs.readFileSync(outputFile), png);
+  fs.unlinkSync(outputFile);
+  race = true;
+  await assert.rejects(capture(), /already exists/);
+  assert.equal(fs.readFileSync(outputFile, 'utf8'), 'other capture');
+  assert.deepEqual(fs.readdirSync(path.join(root, '.bdd')).sort(), ['config.json', 'run']);
 });
 
 test('gitignore checks without writing, preserves bytes, and is idempotent', t => {
