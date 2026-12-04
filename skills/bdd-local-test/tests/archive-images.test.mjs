@@ -258,18 +258,14 @@ test('unavailable interpreters keep the original in auto mode and required mode 
 });
 
 test('Pillow keeps transparent RGB exact and rejects unsupported depths, oversized and multi-frame inputs', async t => {
-  const python = [['python'], ['python3'], ['py', '-3']].find(([cmd, ...args]) => {
-    const probe = childProcess.spawnSync(cmd, [...args, helper, 'check'], { encoding: 'utf8', windowsHide: true });
-    return probe.status === 0 && JSON.parse(probe.stdout).ok;
-  });
-  if (!python) return t.skip('Requires Python with Pillow WebP support');
   const dir = await temp(t);
-  const check = childProcess.spawnSync(python[0], [...python.slice(1), '-c', [
+  const script = [
     'import pathlib, runpy, sys',
     'from unittest.mock import patch',
-    'from PIL import Image',
     'helper, folder = sys.argv[1], pathlib.Path(sys.argv[2])',
     'codec = runpy.run_path(helper)',
+    'if not codec["check"]()["ok"]: sys.exit(77)',
+    'from PIL import Image',
     'with Image.new("RGBA", (1024,513)) as a, a.copy() as b:',
     '    assert codec["_same_rgba"](a,b)',
     '    b.putpixel((1023,512), (1,2,3,0))',
@@ -341,6 +337,13 @@ test('Pillow keeps transparent RGB exact and rejects unsupported depths, oversiz
     '    result = codec["convert"](jpg,dst,only_smaller=True)',
     '    assert result["notSmaller"] and result["webpBytes"] >= result["sourceBytes"]',
     '    assert rgba.call_count == 1, "unneeded WebP decode"',
-  ].join('\n'), helper, dir], { encoding: 'utf8', windowsHide: true });
-  assert.equal(check.status, 0, check.stderr);
+  ].join('\n');
+  for (const [command, ...args] of [['python'], ['python3'], ['py', '-3']]) {
+    const check = childProcess.spawnSync(command, [...args, '-c', script, helper, dir], { encoding: 'utf8', windowsHide: true });
+    if (check.error?.code === 'ENOENT' || check.status === 77 || check.status === 9009) continue;
+    assert.ifError(check.error);
+    assert.equal(check.status, 0, check.stderr);
+    return;
+  }
+  t.skip('Requires Python with Pillow WebP support');
 });

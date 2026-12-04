@@ -37,7 +37,8 @@ test('archive deduplication reuses shared directories and rejects file-directory
 test('streams file and memory entries, retaining their names, content and source timestamps', async t => {
   const { dir, zip } = await fixture(t);
   const source = path.join(dir, 'report.md');
-  const content = Buffer.from('測試報告\n'.repeat(32000));
+  // Keep more than two 64 KiB source reads, including a partial final one.
+  const content = Buffer.from('測試報告\n'.repeat(11000));
   const mtime = new Date('2021-02-03T04:05:06Z');
   await fs.writeFile(source, content);
   await fs.utimes(source, mtime, mtime);

@@ -364,11 +364,13 @@ test('bulk index appends preserve row order and recover from failed serializatio
 });
 
 test('a second archive can be marked while the first archive is being hashed', async t => {
-  const { dir, root, index, importArgs, run } = await importFixture(t);
-  const first = (await run(...importArgs)).archive;
+  const { dir, root, index, source: firstSource, run } = await importFixture(t);
+  const importSource = (topic, file) => archiveCommandJson(t, archiveIndexCommand,
+    ['--import', '--archive-root', root, '--issue', '42', '--topic', topic, '--archive', file]);
+  const first = (await importSource('42-test', firstSource)).archive;
   const source = path.join(dir, 'second.zip');
   await writeFile(source, 'second');
-  const second = (await run('--import', '--archive-root', root, '--issue', '42', '--topic', '42-other', '--archive', source)).archive;
+  const second = (await importSource('42-other', source)).archive;
   const mark = archive => ['--mark', '--archive-root', root, '--archive', archive, '--status', 'uploaded', '--attachment', '42'];
   const original = fs.createReadStream;
   let markingSecond, summary;

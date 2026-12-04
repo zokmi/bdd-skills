@@ -98,6 +98,8 @@ test('archive inventory checks mandatory root files using their existing directo
 });
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
 const git = (repo, ...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', windowsHide: true }).trim();
+const commitFixture = (repo, ...args) => git(repo, '-c', 'user.name=bdd-test', '-c', 'user.email=test@example.test',
+  '-c', 'commit.gpgsign=false', 'commit', ...args);
 const bluePng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAN0lEQVR4nO3RMQ0AMAzEQLf8OacQ3CWbD8BHcg4Mm+7qOh340A9UiVSJVIlUiVSJVIlUiVSJVIlUiVSJMA+hxgE/8m7SpQAAAABJRU5ErkJggg==', 'base64');
 
 const topic = '123-中文';
@@ -114,8 +116,8 @@ async function prepareSeed(repo) {
   await mkdir(path.dirname(path.join(repo, scenario)), { recursive: true });
   const feature = Buffer.from('Feature: 訂單匯出\n');
   await writeFile(path.join(repo, scenario), feature);
-  git(repo, 'add', '--', scenario);
-  git(repo, '-c', 'user.name=bdd-test', '-c', 'user.email=test@example.test', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'fixture');
+  git(repo, 'add', '-f', '--', scenario);
+  commitFixture(repo, '-qm', 'fixture');
   const [head, blob] = git(repo, 'rev-parse', 'HEAD', 'HEAD:' + scenario).split(/\r?\n/);
   await writeFile(path.join(repo, scenario), 'working tree has diverged');
   await writeFile(path.join(dir, 'verification.json'), JSON.stringify({ rounds: [{ head, scenarios: [{ path: scenario, blob, role: 'changed' }] }] }));
@@ -470,7 +472,7 @@ test('restored parallel results retain usable masked evidence after WebP convers
   const feature = '.bdd/modules/reports/01.feature';
   for (const s of [assignment.scenarios[0], result.scenarios[0]]) s.feature = feature;
   await writeFile(path.join(f.repo, feature), 'Feature: Report\n@' + assignment.scenarios[0].id + '\nScenario: View report\n');
-  git(f.repo, '-c', 'user.name=bdd-test', '-c', 'user.email=test@example.test', 'commit', '-qm', 'report scenario', '--', feature);
+  commitFixture(f.repo, '-qm', 'report scenario', '--', feature);
   const head = git(f.repo, 'rev-parse', 'HEAD');
   Object.assign(assignment.target, { repo: f.repo, workDir: f.repo, head });
   assignment.outputDir = f.dir;
@@ -701,8 +703,8 @@ test('archive batches Git lookups and restores exact bytes and roles for paths s
     scenarios.push({ path: feature, role: i % 2 ? 'regression' : 'changed' });
     contents.set(feature, bytes);
   }
-  git(f.repo, 'add', '--', ...scenarios.map(s => s.path));
-  git(f.repo, '-c', 'user.name=bdd-test', '-c', 'user.email=test@example.test', 'commit', '-qm', 'shared blobs');
+  git(f.repo, 'add', '-f', '--', ...scenarios.map(s => s.path));
+  commitFixture(f.repo, '-qm', 'shared blobs');
   const [head, ...blobs] = git(f.repo, 'rev-parse', 'HEAD', ...scenarios.map(s => 'HEAD:' + s.path)).split(/\r?\n/);
   scenarios.forEach((scenario, i) => { scenario.blob = blobs[i]; });
   const verification = path.join(f.dir, 'verification.json');
@@ -832,8 +834,8 @@ test('archive writes small Git blobs directly to ZIP within a shared budget and 
     await writeFile(path.join(f.repo, feature), bytes);
     scenarios.push({ path: feature, role: 'changed' });
   }
-  git(f.repo, 'add', '--', ...scenarios.map(s => s.path));
-  git(f.repo, '-c', 'user.name=bdd-test', '-c', 'user.email=test@example.test', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'mixed size features');
+  git(f.repo, 'add', '-f', '--', ...scenarios.map(s => s.path));
+  commitFixture(f.repo, '-qm', 'mixed size features');
   const [head, ...blobs] = git(f.repo, 'rev-parse', 'HEAD', ...scenarios.map(s => 'HEAD:' + s.path)).split(/\r?\n/);
   scenarios.forEach((scenario, i) => { scenario.blob = blobs[i]; });
   await writeFile(path.join(f.dir, 'verification.json'), JSON.stringify({ rounds: [{ head, scenarios }] }));
