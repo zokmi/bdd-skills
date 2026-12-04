@@ -18,8 +18,8 @@ import { parallelSummary } from '../scripts/lib/parallel-summary.mjs';
 import { runParallelCommand } from './parallel-command-fixture.mjs';
 import { loadBddOutputConfig } from '../scripts/lib/bdd-output-config.mjs';
 import { verifyReportEvidence } from '../scripts/lib/archive-report.mjs';
-import { archiveLocation, outsideWorktrees, repository, resolveArchiveRoot, writeVerifiedArchive } from '../scripts/lib/archive-store.mjs';
-import { manifestLimit } from '../scripts/lib/archive-limits.mjs';
+import { archiveLocation, outsideWorktrees, repository, resolveArchiveRoot, storeArchive, writeVerifiedArchive } from '../scripts/lib/archive-store.mjs';
+import { byteLimit, manifestLimit } from '../scripts/lib/archive-limits.mjs';
 import { expandArchive } from '../scripts/lib/extract.mjs';
 import { openZip, writeZip } from '../scripts/lib/zip-io.mjs';
 
@@ -41,6 +41,119 @@ test('compact archives fit the manifest byte limit without dropping metadata', a
   const over = path.join(dir, 'over.zip');
   await assert.rejects(writeVerifiedArchive(over, plan, manifest), /manifest 超出 8 MiB/);
   assert.equal(fs.existsSync(over), false);
+});
+
+test('archive size preflight stops at the first oversized payload', async () => {
+  const files = { first: { size: byteLimit + 1 }, get later() { throw new Error('unnecessary read'); } };
+  await assert.rejects(writeVerifiedArchive('unused.zip', { files, stored: [] }, {}), /位元組上限/);
+});
+
+async function publication(t) {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'bdd-publish-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const target = path.join(root, 'saved.zip'), index = path.join(root, 'index.jsonl');
+  const run = () => storeArchive({ index, target }, { files: {}, stored: [] },
+    { topic: 'round', files: {} }, { event: 'created', archive: target, topic: 'round', repo: root });
+  return { root, target, index, run };
+}
+
+test('publication rejects a switched staging file and leaves the replacement in place', async t => {
+  const { root, index, target, run } = await publication(t);
+  const open = fs.promises.open;
+  let staged;
+  const hook = t.mock.method(fs.promises, 'open', async (file, ...args) => {
+    if (file === index + '.lock') {
+      staged = path.join(root, (await readdir(root)).find(name => name.endsWith('.zip.tmp')));
+      await rename(staged, staged + '.original');
+      await writeFile(staged, 'another writer');
+    }
+    return open(file, ...args);
+  });
+  syncBuiltinESMExports();
+  try { await assert.rejects(run(), /變動/); }
+  finally { hook.mock.restore(); syncBuiltinESMExports(); }
+  assert.equal(await readFile(staged, 'utf8'), 'another writer');
+  for (const file of [index, target, index + '.lock']) await assert.rejects(readFile(file), { code: 'ENOENT' });
+});
+
+test('a hard-link limit falls back to an exclusive, digest-checked archive copy', async t => {
+  const { index, target, run } = await publication(t);
+  const link = t.mock.method(fs.promises, 'link', () => { throw Object.assign(Error('limit'), { code: 'EMLINK' }); });
+  const open = fs.promises.open;
+  let fault = 'corrupt';
+  const intercept = t.mock.method(fs.promises, 'open', async (file, ...args) => {
+    const handle = await open(file, ...args);
+    if (file === target && fault) {
+      const write = handle.writeFile.bind(handle);
+      handle.writeFile = async input => {
+        const chunks = [];
+        for await (const chunk of input) chunks.push(chunk);
+        const bytes = Buffer.concat(chunks);
+        if (fault === 'corrupt') {
+          bytes[0] ^= 1;
+          await write(bytes);
+          return;
+        }
+        await write(bytes.subarray(0, 4));
+        if (fault === 'foreign') await writeFile(file, 'other writer');
+        throw new Error('partial copy');
+      };
+    }
+    return handle;
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(run(), /SHA-256/);
+    for (const file of [index, target]) await assert.rejects(readFile(file), { code: 'ENOENT' });
+    fault = 'partial';
+    await assert.rejects(run(), /partial copy/);
+    await assert.rejects(readFile(target), { code: 'ENOENT' });
+    fault = 'foreign';
+    await assert.rejects(run(), /partial copy/);
+    assert.equal(await readFile(target, 'utf8'), 'other writer');
+    await rm(target);
+    fault = null;
+    const result = await run();
+    assert.equal(result.sha256, createHash('sha256').update(await readFile(target)).digest('hex').toUpperCase());
+    assert.equal(JSON.parse(await readFile(index, 'utf8')).sha256, result.sha256);
+  } finally { intercept.mock.restore(); link.mock.restore(); syncBuiltinESMExports(); }
+});
+
+test('an index failure leaves a replacement at the published path intact', async t => {
+  const { index, target, run } = await publication(t);
+  const open = fs.promises.open;
+  const hook = t.mock.method(fs.promises, 'open', async (file, ...args) => {
+    if (file === index) {
+      await rename(target, target + '.original');
+      await writeFile(target, 'independent replacement');
+      throw new Error('index write failed');
+    }
+    return open(file, ...args);
+  });
+  syncBuiltinESMExports();
+  try { await assert.rejects(run(), /index write failed/); }
+  finally { hook.mock.restore(); syncBuiltinESMExports(); }
+  assert.equal(await readFile(target, 'utf8'), 'independent replacement');
+  await assert.rejects(readFile(index), { code: 'ENOENT' });
+});
+
+test('a fallback copy retains an independent in-place write during sync', async t => {
+  const { index, target, run } = await publication(t);
+  const link = t.mock.method(fs.promises, 'link', () => { throw Object.assign(Error('limit'), { code: 'EMLINK' }); });
+  const open = fs.promises.open;
+  const hook = t.mock.method(fs.promises, 'open', async (file, ...args) => {
+    const handle = await open(file, ...args);
+    if (file === target) {
+      const sync = handle.sync.bind(handle);
+      handle.sync = async () => { await sync(); await writeFile(file, 'independent writer'); };
+    }
+    return handle;
+  });
+  syncBuiltinESMExports();
+  try { await assert.rejects(run(), /SHA-256|變動/); }
+  finally { hook.mock.restore(); link.mock.restore(); syncBuiltinESMExports(); }
+  assert.equal(await readFile(target, 'utf8'), 'independent writer');
+  await assert.rejects(readFile(index), { code: 'ENOENT' });
 });
 
 test('reads a present archive config without a separate existence query', async t => {
@@ -180,6 +293,10 @@ test('CLI snapshots the committed Git blob and restores logical duplicates from 
   const to = path.join(f.base, 'restored');
   await exec(process.execPath, [cli, 'extract', '--archive', r.archive, '--to', to], { windowsHide: true });
   const folder = path.join(to, path.basename(f.dir));
+  const restored = ['features/reports/01.feature', 'REPORT.md', 'verification.json', 'evidence/輪次.txt', 'evidence/輪次-2.txt'];
+  const sizes = await Promise.all(restored.map(file => fs.promises.stat(path.join(folder, file))));
+  assert.equal(r.sourceBytes, sizes.reduce((sum, file) => sum + file.size, 0));
+  assert.equal(r.aliasCount, restored.length - r.storedFileCount);
   assert.deepEqual(await readFile(path.join(folder, 'features/reports/01.feature')), f.feature);
   for (const name of ['輪次.txt', '輪次-2.txt']) {
     assert.equal(await readFile(path.join(folder, 'evidence', name), 'utf8'), 'same evidence');

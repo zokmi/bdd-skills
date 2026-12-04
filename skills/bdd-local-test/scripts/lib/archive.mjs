@@ -106,14 +106,14 @@ export async function archiveCommand(args) {
     };
     const event = { event: 'created', archive: location.target, name: path.basename(location.target), issue, topic, commit,
       repo: worktrees[0], sourceDir: source, webp: webp.converted > 0, at: createdAt };
-    const stored = await storeArchive(location, plan, manifest, event);
+    const { sourceBytes, ...stored } = await storeArchive(location, plan, manifest, event);
     const maxAttachmentBytes = config.maxAttachmentBytes ?? null;
     const exceedsAttachmentLimit = Boolean(maxAttachmentBytes && stored.sizeBytes > maxAttachmentBytes);
     if (!masked) warnings.push(`有 ${unmasked.length} 張圖片未登記遮罩，此封存不可上傳 issue；需要上傳時先遮罩再重新封存`);
     if (exceedsAttachmentLimit) warnings.push(`封存檔 ${stored.sizeBytes} 位元組超過附件上限 ${maxAttachmentBytes}`);
     console.log(JSON.stringify({ source, archive: location.target, archiveRoot: location.root, archiveRootSource: location.rootSource,
-      index: location.index, commit, fileCount, storedFileCount: plan.stored.length, aliasCount: Object.keys(plan.aliases).length,
-      sourceBytes: entries.reduce((n, e) => n + e.size, 0), ...stored, masked, flattened, maxAttachmentBytes, exceedsAttachmentLimit,
+      index: location.index, commit, fileCount, storedFileCount: plan.stored.length, aliasCount: entries.length - plan.stored.length,
+      sourceBytes, ...stored, masked, flattened, maxAttachmentBytes, exceedsAttachmentLimit,
       webpEncoder: webp.encoder, webpConverted: webp.converted, webpSavedBytes: webp.savedBytes, warnings }));
     return 0;
   } finally {
