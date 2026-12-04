@@ -390,8 +390,9 @@ test('recompression preserves historical directory layouts and rolls back a fail
     if (withReport) entries.push({ name: folder + 'REPORT.md', data: Buffer.from('evidence/' + encodeURIComponent('來源.bmp')) });
     const f = await fixture(t, entries), initial = await readFile(f.index);
     const originalOpen = fs.promises.open;
+    const appendExisting = fs.constants.O_RDWR | fs.constants.O_APPEND | (fs.constants.O_NOFOLLOW ?? 0);
     const failAppend = t.mock.method(fs.promises, 'open', (file, flags, ...args) => {
-      if (file === f.index && flags === 'a+') throw new Error('simulated index append failure');
+      if (file === f.index && flags === appendExisting) throw new Error('simulated index append failure');
       return originalOpen(file, flags, ...args);
     });
     syncBuiltinESMExports();
