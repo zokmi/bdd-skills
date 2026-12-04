@@ -18,11 +18,30 @@ import { parallelSummary } from '../scripts/lib/parallel-summary.mjs';
 import { runParallelCommand } from './parallel-command-fixture.mjs';
 import { loadBddOutputConfig } from '../scripts/lib/bdd-output-config.mjs';
 import { verifyReportEvidence } from '../scripts/lib/archive-report.mjs';
-import { archiveLocation, outsideWorktrees, repository, resolveArchiveRoot } from '../scripts/lib/archive-store.mjs';
+import { archiveLocation, outsideWorktrees, repository, resolveArchiveRoot, writeVerifiedArchive } from '../scripts/lib/archive-store.mjs';
+import { manifestLimit } from '../scripts/lib/archive-limits.mjs';
 import { expandArchive } from '../scripts/lib/extract.mjs';
 import { openZip, writeZip } from '../scripts/lib/zip-io.mjs';
 
 const exec = promisify(execFile);
+
+test('compact archives fit the manifest byte limit without dropping metadata', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'bdd-manifest-limit-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const target = path.join(dir, 'near.zip'), plan = { files: {}, stored: [] };
+  const manifest = { schema: 2, topic: 'large', files: {}, aliases: {}, note: '' };
+  const free = manifestLimit - Buffer.byteLength(JSON.stringify(manifest));
+  manifest.note = '證'.repeat(Math.floor(free / 3)) + 'x'.repeat(free % 3);
+  assert.equal(Buffer.byteLength(JSON.stringify(manifest)), manifestLimit);
+  assert.ok(Buffer.byteLength(JSON.stringify(manifest, null, 2)) > manifestLimit);
+  await writeVerifiedArchive(target, plan, manifest);
+  const restored = await expandArchive({ archive: target, to: path.join(dir, 'restored') });
+  assert.deepEqual(restored.manifest, manifest);
+  manifest.note += 'x';
+  const over = path.join(dir, 'over.zip');
+  await assert.rejects(writeVerifiedArchive(over, plan, manifest), /manifest 超出 8 MiB/);
+  assert.equal(fs.existsSync(over), false);
+});
 
 test('reads a present archive config without a separate existence query', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'bdd-output-config-'));

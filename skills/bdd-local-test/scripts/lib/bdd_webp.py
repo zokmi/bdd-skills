@@ -21,6 +21,7 @@ from contextlib import contextmanager
 
 INPUT_FORMATS = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG", ".bmp": "BMP"}
 MAX_PIXELS = 32_000_000
+MAX_WEBP_DIMENSION = 16383
 MIN_PILLOW_VERSION = (13, 0, 0)
 
 
@@ -43,6 +44,8 @@ def _rgba(path, image_format, allow_rgb=False):
         with Image.open(source, formats=[image_format]) as im:
             if im.width * im.height > MAX_PIXELS:
                 raise ValueError("image exceeds the pixel limit for lossless WebP")
+            if max(im.size) > MAX_WEBP_DIMENSION:
+                raise ValueError("image exceeds the WebP dimension limit")
             if getattr(im, "n_frames", 1) != 1:
                 raise ValueError("only single-frame images can be converted to lossless WebP")
             if "exif" in im.info and im.getexif().get(274, 1) != 1:
@@ -75,14 +78,13 @@ def _same_rgba(original, restored):
     from PIL import ImageChops
     if original.size != restored.size:
         return False
-    if original.mode != restored.mode:
-        # An opaque RGB input may be restored with an explicit alpha channel.
-        rgb, rgba = (original, restored) if original.mode == "RGB" else (restored, original)
-        with rgb.convert("RGBA") as expanded:
-            return _same_rgba(expanded, rgba)
     # Limit each RGBA comparison buffer to about 1 MiB, including the last partial strip.
     rows = max(1, (1024 * 1024) // (4 * original.width))
     def identical(left, right):
+        if left.mode != right.mode:
+            rgb, rgba = (left, right) if left.mode == "RGB" else (right, left)
+            with rgb.convert("RGBA") as expanded:
+                return identical(expanded, rgba)
         # Count RGB differences even in fully transparent pixels.
         return ImageChops.difference(left, right).getbbox(alpha_only=False) is None
 
@@ -90,8 +92,9 @@ def _same_rgba(original, restored):
         return identical(original, restored)
     for top in range(0, original.height, rows):
         box = (0, top, original.width, min(top + rows, original.height))
-        if not identical(original.crop(box), restored.crop(box)):
-            return False
+        with original.crop(box) as left, restored.crop(box) as right:
+            if not identical(left, right):
+                return False
     return True
 
 
@@ -113,7 +116,7 @@ def convert(src, dst, source_extension=None, only_smaller=False):
         sizes = {"sourceBytes": os.path.getsize(src), "webpBytes": os.path.getsize(dst)}
         if only_smaller and sizes["webpBytes"] >= sizes["sourceBytes"]:
             return {"notSmaller": True, **sizes}
-        with _rgba(dst, "WEBP", allow_rgb=original.mode == "RGB") as restored:
+        with _rgba(dst, "WEBP", allow_rgb=True) as restored:
             identical = profile == (restored.info.get("icc_profile") or b"") and _same_rgba(original, restored)
     return {"identical": identical, **sizes}
 
