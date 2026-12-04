@@ -4,7 +4,6 @@ import { lstat, readdir } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { entryLimit, safePathComponent, sequentialReadOptions } from './archive-limits.mjs';
-import { stageSnapshots } from './archive-snapshots.mjs';
 
 export async function hashStream(stream) {
   const hash = createHash('sha256');
@@ -24,12 +23,24 @@ export async function fileEntry(name, filePath, extra = {}, smallerThan = Infini
     sha256: await hashStream(createReadStream(filePath, sequentialReadOptions(stat.size))), extra };
 }
 
-export async function sourceFiles(source) {
+export async function sourceFiles(source, required = []) {
   const files = [];
   let fileCount = 0;
   const names = new Set();
   async function visit(dir, prefix) {
-    for (const item of await readdir(dir, { withFileTypes: true })) {
+    const items = await readdir(dir, { withFileTypes: true });
+    if (!prefix) {
+      for (const name of required) {
+        let item = items.find(entry => entry.name === name);
+        if (!item) {
+          // A case-insensitive filesystem may resolve a different directory-entry spelling.
+          try { item = await lstat(path.join(dir, name)); }
+          catch (error) { if (error.code !== 'ENOENT') throw error; }
+        }
+        if (!item?.isFile()) throw new Error(`缺少 ${name}，不能封存`);
+      }
+    }
+    for (const item of items) {
       const name = prefix + safePathComponent(item.name);
       if (/^(?:masking\.json\.lock$|\.bdd-(?:mask-stage|extract|prune)-)/i.test(item.name)) {
         throw new Error(`遮罩、還原或清理作業尚未完成，請稍後重試：${name}`);
@@ -70,6 +81,7 @@ export async function addSnapshots(entries, repo, commit, scenarios, staging, op
     if (existing.size > entryLimit) throw new Error('封存超出還原項目數上限：' + entryLimit);
     return { name, key, scenarioPath, blob, extra: { scenarioPath: scenario.path, blob, role: role ?? null } };
   });
+  const { stageSnapshots } = await import('./archive-snapshots.mjs');
   const staged = await stageSnapshots(repo, commit, snapshots, staging, options);
   for (const { name, key, blob, extra } of snapshots) {
     const snapshot = { ...staged.get(blob), name, extra };

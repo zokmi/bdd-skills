@@ -148,6 +148,24 @@ test('archive batches conversions, reuses validated images by content and format
     const revised = await optimizeImages(complex, ledger, 'auto', dir, []);
     assert.equal(complex[1].data.toString(), complexLinks('.webp'));
     assert.equal(revised.rewrittenLinks['links.md'], 2);
+    for (const [marker, count, reverse] of [['#', 2, false], ['#', 9, true], ['?', 9, false]]) {
+      const stem = 'evidence/a.png', special = stem + marker + 'detail.png';
+      const names = [stem, special, ...Array.from({ length: count - 2 }, (_, i) => 'evidence/p' + i + '.png')];
+      if (reverse) names.reverse();
+      const images = names.map(name => ({ ...common, name }));
+      const encoded = stem + encodeURIComponent(marker) + 'detail.png';
+      const document = (plain, full) => '[anchor](' + plain + marker + 'detail.png) [file](<' + full + '?next=evidence/a.png>)';
+      images.push(textEntry('links.md', document(stem, encoded)));
+      const result = await optimizeImages(images, ledger, 'auto', dir, []);
+      const saved = images.find(image => image.extra?.originalName === special).name;
+      assert.equal(images.at(-1).data.toString(), document('evidence/a.webp', saved.replace(marker, encodeURIComponent(marker))));
+      assert.equal(result.rewrittenLinks['links.md'], 2);
+    }
+    const escaped = ['evidence/hash#.png', 'evidence/hash%23.png'].map(name => ({ ...common, name }));
+    escaped.push(textEntry('escaped.md', '[hash](evidence/hash%23.png) [percent](evidence/hash%2523.png)'));
+    const escapedResult = await optimizeImages(escaped, ledger, 'auto', dir, []);
+    assert.equal(escaped.at(-1).data.toString(), '[hash](evidence/hash%23.webp) [percent](evidence/hash%2523.webp)');
+    assert.equal(escapedResult.rewrittenLinks['escaped.md'], 2);
     const payload = path.join(dir, 'report-payload');
     await writeFile(payload, JSON.stringify({ contractVersion: 1, scenarios: [{ evidence: [common.name] }] }));
     const report = await fileEntry('a.md', payload);

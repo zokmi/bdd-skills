@@ -61,21 +61,40 @@ test('archive location resolves live worktrees directly and rejects dangling lin
   await mkdir(tree);
   const target = path.join(root, 'outside.zip');
   const stat = fs.promises.lstat;
-  let liveProbes = 0;
+  let liveProbes = 0, ancestorProbes = 0;
   const hook = t.mock.method(fs.promises, 'lstat', (file, ...options) => {
     if (file === tree) liveProbes++;
+    if (file === root) ancestorProbes++;
     return stat(file, ...options);
   });
   syncBuiltinESMExports();
   try {
-    await outsideWorktrees(target, [tree, missing]);
+    await outsideWorktrees(target, [tree, missing], []);
     assert.equal(liveProbes, 0);
+    assert.equal(ancestorProbes, 1, 'the Git warning probe reuses the observed ancestor type');
     await assert.rejects(outsideWorktrees(path.join(tree, 'inside.zip'), [tree]), /worktree/);
     await mkdir(missing);
     await fs.promises.symlink(missing, path.join(root, 'dangling'), process.platform === 'win32' ? 'junction' : 'dir');
     await fs.promises.rmdir(missing);
     await assert.rejects(outsideWorktrees(target, [path.join(root, 'dangling')]), { code: 'ENOENT' });
   } finally { hook.mock.restore(); syncBuiltinESMExports(); }
+});
+
+test('archive inventory checks mandatory root files using their existing directory entries', async t => {
+  const folder = await mkdtemp(path.join(os.tmpdir(), 'bdd-inventory-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const required = ['REPORT.md', 'verification.json'];
+  await Promise.all(required.map(name => writeFile(path.join(folder, name), '{}')));
+  const stats = t.mock.method(fs.promises, 'lstat');
+  syncBuiltinESMExports();
+  try {
+    assert.deepEqual((await sourceFiles(folder, required)).map(entry => entry.name).sort(), required);
+    assert.equal(stats.mock.callCount(), 0);
+    await rm(path.join(folder, 'REPORT.md'));
+    await assert.rejects(sourceFiles(folder, required), /缺少 REPORT\.md/);
+    await mkdir(path.join(folder, 'REPORT.md'));
+    await assert.rejects(sourceFiles(folder, required), /缺少 REPORT\.md/);
+  } finally { stats.mock.restore(); syncBuiltinESMExports(); }
 });
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
 const git = (repo, ...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', windowsHide: true }).trim();

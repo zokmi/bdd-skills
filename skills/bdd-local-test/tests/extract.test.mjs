@@ -485,7 +485,8 @@ test('flattens a historical evidence ZIP into evidence/ and rejects a conflictin
   assert.deepEqual(fs.readdirSync(evidence), ['old.txt']);
   assert.equal(fs.readFileSync(path.join(evidence, 'old.txt'), 'utf8'), 'keep');
   fs.writeFileSync(path.join(evidence, 'old.txt'), data);
-  const result = await expandArchive({ ...opts, evidenceZip: true });
+  const result = await expandArchive({ ...opts, evidenceZip: true, includeHashes: false });
+  assert.equal(Object.hasOwn(result, 'hashes'), false);
   assert.deepEqual(result.writtenPaths, [path.join(evidence, 'new.txt')]);
   assert.equal(result.skippedIdentical, 1);
 });

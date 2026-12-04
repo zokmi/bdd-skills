@@ -256,7 +256,7 @@ function publishFile(item) {
 }
 
 export async function expandArchive({
-  archive, to, evidenceZip = false, maxEntries = entryLimit, maxOutputBytes = byteLimit, summaryOnly = false,
+  archive, to, evidenceZip = false, maxEntries = entryLimit, maxOutputBytes = byteLimit, summaryOnly = false, includeHashes = true,
 }) {
   if (!archive || !to) throw new Error('請指定 --archive 與 --to');
   if (!Number.isSafeInteger(maxEntries) || maxEntries < 1 || maxEntries > entryLimit ||
@@ -351,10 +351,13 @@ export async function expandArchive({
       written, restoredAliases, skippedIdentical, verifiedFiles,
     };
     if (summaryOnly) return summary;
-    const hashes = {};
-    for (const item of files.values()) hashes[item.file] = item.hash;
+    let hashes;
+    if (includeHashes) {
+      hashes = {};
+      for (const item of files.values()) hashes[item.file] = item.hash;
+    }
     return {
-      ...summary, manifest, hashes,
+      ...summary, manifest, ...(includeHashes && { hashes }),
       writtenPaths: published.map(p => p.file),
     };
   } finally {

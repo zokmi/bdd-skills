@@ -108,6 +108,12 @@ function completeImagePath(text, start, end) {
   }
   const before = text[start - 1], after = text[end];
   if (before && !/[\s([<"'\x60=:：|]/u.test(before)) return false;
+  if (before === '=' || before === ':') {
+    // A path in a URI parameter or named fragment is part of that reference's suffix.
+    let key = start - 1;
+    while (key && !/[\s()[\]<>"'\x60|=:#?&]/u.test(text[key - 1])) key--;
+    if (key && /[?#&]/.test(text[key - 1])) return false;
+  }
   if (!after || after === '?' || after === '#') return true;
   if (before === '<') return after === '>';
   if (before === '"' || before === "'" || before === '`') return after === before;
@@ -162,8 +168,12 @@ async function rewriteReferences(entries, ledger, converted, rewrittenLinks, pri
   for (const image of converted) {
     const { originalName, originalSha256 } = image.extra;
     convertedPaths.set(evidencePathKey(originalName), image.name);
-    pairs.set(originalName, image.name);
-    if (converted.length <= 8 || !simpleImage.test(originalName)) literals.add(originalName);
+    // Raw URI delimiters belong to the link's query or fragment. A literal
+    // filename with those characters (or with a percent escape) uses its encoded URL.
+    if (!/[?#]|%[\da-f]{2}/i.test(originalName)) {
+      pairs.set(originalName, image.name);
+      if (converted.length <= 8 || !simpleImage.test(originalName)) literals.add(originalName);
+    }
     // URL encoding only changes names containing characters outside this path alphabet.
     if (/[^A-Za-z0-9_./~-]/.test(originalName)) {
       const encoded = urlPath(originalName);

@@ -6,8 +6,6 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { appendIndexEvents, countArchiveStatuses, findArchiveIndexRoot, readArchiveStates, withIndexLock } from './archive-index.mjs';
 import { safePathComponent, sequentialReadOptions } from './archive-limits.mjs';
-import { hashStream } from './archive-pack.mjs';
-import { checkArchiveLocations, checkReservedArchiveTarget, repository, resolveArchiveRoot } from './archive-store.mjs';
 
 async function indexRoot(opts, repoInfo) {
   if (opts['archive-root']) return opts['archive-root'];
@@ -16,6 +14,7 @@ async function indexRoot(opts, repoInfo) {
     catch (error) { if (!opts.repo || error.code !== 'ENOENT') throw error; }
   }
   if (!opts.repo) throw new Error('找不到封存索引，請指定 --archive-root、--archive 或 --repo');
+  const { repository, resolveArchiveRoot } = await import('./archive-store.mjs');
   const { repo, worktrees } = repoInfo ?? repository(opts.repo);
   return resolveArchiveRoot({ outputDir: path.join(repo, '.bdd', '_'), worktrees }).root;
 }
@@ -71,6 +70,7 @@ function assertArchiveVersion(file, before, after) {
 }
 
 async function checkedHash(file, beforeRead) {
+  const { hashStream } = await import('./archive-pack.mjs');
   const before = await archiveStat(file);
   if (!before.isFile()) throw new Error(`不是一般封存檔：${file}`);
   const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
@@ -120,6 +120,7 @@ async function markArchive(index, opts) {
     // Equal timestamps can hide an in-place edit while the ZIP was being hashed.
     let state;
     if (sameVersion(initial.version, version)) {
+      const { hashStream } = await import('./archive-pack.mjs');
       const digest = await hashStream(createReadStream(index, sequentialReadOptions(version.size)));
       if (digest === initial.sha256) state = initial.state;
     }
@@ -201,6 +202,7 @@ async function importArchive(root, index, opts, repoInfo) {
   const name = safePathComponent(path.basename(source));
   const warnings = [];
   const target = path.join(root, issue, 'legacy', name);
+  const { checkArchiveLocations, checkReservedArchiveTarget } = await import('./archive-store.mjs');
   if (repoInfo) await checkArchiveLocations(root, target, repoInfo.worktrees, warnings);
   else checkReservedArchiveTarget(root, target);
   if (within(root, source)) throw new Error('來源已在封存庫內，不需要匯入：' + source);
@@ -286,7 +288,7 @@ export async function archiveIndexCommand(args) {
   for (const key of ['repo', 'archive', 'archive-root']) {
     if (opts[key]) opts[key] = path.resolve(opts[key].replace(/^~(?=[\\/]|$)/, () => os.homedir()));
   }
-  const repoInfo = opts.import && opts.repo ? repository(opts.repo) : undefined;
+  const repoInfo = opts.import && opts.repo ? (await import('./archive-store.mjs')).repository(opts.repo) : undefined;
   const root = await indexRoot(opts, repoInfo);
   const index = path.join(root, 'index.jsonl');
   let result;
