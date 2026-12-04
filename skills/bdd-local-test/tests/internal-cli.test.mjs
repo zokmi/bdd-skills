@@ -230,14 +230,15 @@ test('full-page PNG capture preserves a competing file when publication falls ba
   assert.deepEqual(fs.readdirSync(path.join(root, '.bdd')).sort(), ['config.json', 'run']);
 });
 
-test('gitignore checks without writing, preserves bytes, and is idempotent', t => {
-  const { repo, run } = fixture(t, process.env, 'bdd cli 測試-');
+test('gitignore checks without writing, preserves bytes, and is idempotent', async t => {
+  const { repo, run: cli } = fixture(t, process.env, 'bdd cli 測試-');
+  const run = inProcessGitignore(t, repo);
   const ignore = path.join(repo, '.gitignore');
-  const [invalid, error] = run('--compact');
+  const [invalid, error] = await run('--compact');
   assert.equal(invalid, 2);
   assert.match(error.error, /--check/);
   assert.equal(fs.existsSync(ignore), false);
-  const [initialStatus, initial] = run('--check', '--compact');
+  const [initialStatus, initial] = cli('--check', '--compact');
   assert.equal(initialStatus, 1, JSON.stringify(initial));
   assert.ok(initial.failureGroups.some(group => group.rulePrefix === null && group.paths.length > 1));
   assert.equal(fs.existsSync(ignore), false);
@@ -245,18 +246,18 @@ test('gitignore checks without writing, preserves bytes, and is idempotent', t =
   fs.writeFileSync(ignore, original);
   assert.ok(ensureGitignore(repo, true).failures.length);
   assert.deepEqual(fs.readFileSync(ignore), original);
-  const [status, applied] = run();
+  const [status, applied] = cli();
   assert.equal(status, 0);
   assert.equal(applied.updated, true);
   assert.deepEqual(fs.readFileSync(ignore).subarray(0, original.length), original);
   const installed = fs.readFileSync(ignore);
   assert.equal(ensureGitignore(repo, false).updated, false);
   assert.deepEqual(fs.readFileSync(ignore), installed);
-  const [ok, clean] = run('--check', '--compact');
+  const [ok, clean] = await run('--check', '--compact');
   assert.equal(ok, 0);
   assert.equal(clean.failureCount, 0);
   assert.deepEqual(clean.failureGroups, []);
-  assert.deepEqual(run('--check', '--brief'), [0, { repo: clean.repo, updated: false, failureCount: 0,
+  assert.deepEqual(await run('--check', '--brief'), [0, { repo: clean.repo, updated: false, failureCount: 0,
     firstFailure: null, trackedOutputCount: 0, firstTrackedOutput: null }]);
 });
 
@@ -296,6 +297,40 @@ test('gitignore counts one tracked output for all index stages and refreshes sta
     spy.mock.restore();
     syncBuiltinESMExports();
   }
+});
+
+test('gitignore preserves a same-size edit between reading and opening the file', t => {
+  const { repo } = fixture(t);
+  const file = path.join(repo, '.gitignore');
+  fs.writeFileSync(file, '# one\n');
+  const open = fs.openSync;
+  t.mock.method(fs, 'openSync', (target, flags, ...args) => {
+    if (target === file && flags === 'r+') fs.writeFileSync(file, '# two\n');
+    return open(target, flags, ...args);
+  });
+  assert.throws(() => ensureGitignore(repo, false), /changed during preflight/);
+  assert.equal(fs.readFileSync(file, 'utf8'), '# two\n');
+});
+
+test('gitignore preserves a concurrent addition when verification fails after appending rules', t => {
+  const { repo } = fixture(t);
+  const file = path.join(repo, '.gitignore');
+  fs.writeFileSync(file, '# original\n');
+  const modules = path.join(repo, '.bdd', 'modules');
+  fs.mkdirSync(modules, { recursive: true });
+  fs.writeFileSync(path.join(modules, '.gitignore'), '*.feature\n');
+  const write = fs.writeFileSync;
+  let expected;
+  t.mock.method(fs, 'writeFileSync', (target, bytes, ...args) => {
+    write(target, bytes, ...args);
+    if (typeof target === 'number') {
+      fs.appendFileSync(file, '# concurrent\n');
+      expected = fs.readFileSync(file);
+    }
+  });
+  assert.throws(() => ensureGitignore(repo, false), /further edits have been preserved/);
+  assert.ok(expected);
+  assert.deepEqual(fs.readFileSync(file), expected);
 });
 
 test('gitignore rejects a successful check missing an entire result row', t => {
@@ -452,10 +487,9 @@ test('output preflight queries an aliased checkout once', t => {
   }
 });
 
-test('gitignore --check --compact preserves ordered diagnostics and Git display text', async t => {
-  const { repo, git } = fixture(t);
+function inProcessGitignore(t, repo) {
   const output = t.mock.method(console, 'log', () => {});
-  async function run(...options) {
+  return async (...options) => {
     const previous = process.exitCode;
     try {
       await runCli(['gitignore', '--repo', repo, ...options]);
@@ -465,7 +499,12 @@ test('gitignore --check --compact preserves ordered diagnostics and Git display 
       process.exitCode = previous;
       output.mock.resetCalls();
     }
-  }
+  };
+}
+
+test('gitignore --check --compact preserves ordered diagnostics and Git display text', async t => {
+  const { repo, git } = fixture(t);
+  const run = inProcessGitignore(t, repo);
   ensureGitignore(repo, false);
   const prefix = '.bdd/modules/orders/';
   const files = ['a.feature', 'b.feature', 'c.feature', 'd.feature', 'e.feature', 'keep.txt'];

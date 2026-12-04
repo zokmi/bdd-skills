@@ -82,11 +82,12 @@ test('direct buffer writes bound queued bytes and deflate jobs and preserve ZIP 
   const entries = Array.from({ length: 18 }, (_, i) => ({
     name: i + '.bin', data: Buffer.alloc(64 * 1024, i), compress: false,
   }));
+  entries.unshift({ name: 'oversize.bin', data: Buffer.alloc(64 * 1024 + 1, 19), compress: false });
   const direct = t.mock.method(ZipWriter.prototype, 'addBuffer');
   const lazy = t.mock.method(ZipWriter.prototype, 'addReadStreamLazy');
   await writeZip(zip, entries);
   assert.equal(direct.mock.callCount(), 16);
-  assert.deepEqual(lazy.mock.calls.map(call => call.arguments[0]), ['16.bin', '17.bin']);
+  assert.deepEqual(lazy.mock.calls.map(call => call.arguments[0]), ['oversize.bin', '16.bin', '17.bin']);
   const reader = await openZip(zip);
   try {
     assert.deepEqual(reader.entries.map(entry => entry.name), entries.map(entry => entry.name));
@@ -115,6 +116,7 @@ test('ZIP verification drains four ordered reads before removing a failed archiv
   const reader = Object.getPrototypeOf(raw);
   for await (const _ of raw.eachEntry()) { /* close the empty input */ }
   let reads = 0, finished = 0, release;
+  const failed = [];
   const gate = new Promise(resolve => { release = resolve; });
   const timeout = setTimeout(release, 5000);
   t.after(() => clearTimeout(timeout));
@@ -123,7 +125,11 @@ test('ZIP verification drains four ordered reads before removing a failed archiv
     if (++reads === 4) release();
     await gate;
     try {
-      if (entry.fileName.endsWith('0') || entry.fileName.endsWith('1')) throw new Error(entry.fileName + ' failed');
+      if (entry.fileName.endsWith('0')) await new Promise(resolve => setImmediate(resolve));
+      if (entry.fileName.endsWith('0') || entry.fileName.endsWith('1')) {
+        failed.push(entry.fileName);
+        throw new Error(entry.fileName + ' failed');
+      }
       return await open.call(this, entry);
     } finally { finished++; }
   });
@@ -133,6 +139,7 @@ test('ZIP verification drains four ordered reads before removing a failed archiv
   });
   const plan = deduplicate(entries);
   await assert.rejects(writeVerifiedArchive(zip, plan, { topic: 'topic' }), /topic\/0 failed/);
+  assert.deepEqual(failed, ['topic/1', 'topic/0']);
   assert.deepEqual({ reads, finished }, { reads: 4, finished: 4 });
   await assert.rejects(fs.stat(zip), { code: 'ENOENT' });
 });
