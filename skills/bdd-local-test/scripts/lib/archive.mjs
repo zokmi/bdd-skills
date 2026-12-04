@@ -12,19 +12,12 @@ import { optimizeImages } from './archive-images.mjs';
 import { decodeArchiveText } from './archive-text.mjs';
 
 async function readSource(source) {
-  for (const required of ['REPORT.md', 'verification.json']) {
-    const stat = await lstat(path.join(source, required)).catch(error => {
-      if (error.code !== 'ENOENT') throw error;
-      return null;
-    });
-    if (!stat?.isFile()) throw new Error(`缺少 ${required}，不能封存`);
-  }
-  let files = await sourceFiles(source);
+  let files = await sourceFiles(source, ['REPORT.md', 'verification.json']);
   const flattened = [];
   const legacy = files.find(file => file.name.toLowerCase() === 'evidence.zip');
   if (legacy) {
     const { expandArchive } = await import('./extract.mjs');
-    const result = await expandArchive({ archive: legacy.path, to: source, evidenceZip: true });
+    const result = await expandArchive({ archive: legacy.path, to: source, evidenceZip: true, includeHashes: false });
     flattened.push(...result.writtenPaths.map(file => path.relative(source, file).split(path.sep).join('/')));
     files = (await sourceFiles(source)).filter(file => file.path !== legacy.path);
   }

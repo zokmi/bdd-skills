@@ -43,5 +43,7 @@ const approvedPlan = readSchema('approved-plan');
 const contracts = new Ajv({ schemas: [assignment, result, approvedPlan], strictTypes: false, code });
 emit('parallel-validators.mjs', standalone(contracts, {
   assignment: assignment.$id, result: result.$id, approvedPlan: approvedPlan.$id,
+}) + "\nexport { engineeringChecks } from './engineering-validator.mjs';\n");
+emit('engineering-validator.mjs', standalone(contracts, {
   engineeringChecks: assignment.$id + '#/properties/engineeringChecks',
 }));

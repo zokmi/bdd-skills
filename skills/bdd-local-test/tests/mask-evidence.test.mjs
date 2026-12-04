@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import { sha256File } from '../scripts/lib/mask-ledger.mjs';
 import { maskCommand } from '../scripts/lib/mask-evidence.mjs';
 import { artifact, evidenceChecker } from '../scripts/lib/summary-evidence.mjs';
+import { archiveCommandJson as commandJson } from './archive-command-fixture.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
 const execute = promisify(execFile);
@@ -19,14 +20,15 @@ function fixture(t) {
   const images = path.join(dir, 'evidence');
   fs.mkdirSync(images, { recursive: true });
   const ledger = path.join(dir, 'masking.json');
-  function run(...args) {
+  function runCli(...args) {
     return execute(process.execPath, [cli, 'mask-evidence', '--dir', dir, ...args]).then(r => JSON.parse(r.stdout));
   }
-  return { dir, images, ledger, run };
+  const run = (...args) => commandJson(t, maskCommand, ['--dir', dir, ...args]);
+  return { dir, images, ledger, run, runCli };
 }
 
 test('status and concurrent marks retain existing ledger fields and detect later edits', async t => {
-  const { dir, images, ledger, run } = fixture(t);
+  const { dir, images, ledger, run, runCli } = fixture(t);
   const a = path.join(images, '舊.png');
   const b = path.join(images, 'new#1.webp');
   const c = path.join(images, 'other.gif');
@@ -41,8 +43,8 @@ test('status and concurrent marks retain existing ledger fields and detect later
   assert.equal(status.masked, 1);
   await assert.rejects(maskCommand(['--dir', dir, '--mark', '--method', 'exempt']), /--note/);
   await Promise.all([
-    run('--mark', '--method', 'css', '--pattern', 'NEW#?.WEBP'),
-    run('--mark', '--method', 'exempt', '--note', 'synthetic', '--pattern', 'evidence/othe[r].gif'),
+    runCli('--mark', '--method', 'css', '--pattern', 'NEW#?.WEBP'),
+    runCli('--mark', '--method', 'exempt', '--note', 'synthetic', '--pattern', 'evidence/othe[r].gif'),
   ]);
   await maskCommand(['--dir', dir, '--status']);
   assert.equal(status.masked, 3);

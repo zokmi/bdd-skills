@@ -59,7 +59,12 @@ function productStatus(repo, head, records, status = readStatus(repo)) {
       // Teach the private index about staged additions, including explicitly tracked ignored names.
       additions.push(tracked[3] + ' ' + tracked[5] + '\t' + name);
     }
-    const nestedHead = submodule ? git(file, ['rev-parse', 'HEAD']).trim() : '';
+    let nestedHead = '';
+    if (submodule) {
+      // S... binds an initialized submodule's checkout to the index object in this status sample.
+      nestedHead = tracked[1] === 'S...' && fs.existsSync(path.join(file, '.git'))
+        ? tracked[5] : git(file, ['rev-parse', 'HEAD']).trim();
+    }
     files.set(name, [row, stat.dev, stat.ino, stat.mode, stat.size, stat.mtimeNs, stat.ctimeNs, nestedHead].join('\0'));
   }
   return { files, removed, additions, trackedOutputs, addedOutputs };
@@ -141,9 +146,15 @@ function outputLocation(root, directory) {
   return { outputDir, issue };
 }
 
-function namedOutputIssue(root, directory) {
+function namedOutputIssue(root, directory, sourceDir, physical) {
   const location = outputLocation(root, directory);
   if (location.outputDir !== null || !location.issue) return location.issue;
+  if (physical.outputDir !== null && !physical.issue) {
+    // Ordinary output can live many levels below an aliased checkout. An observed
+    // checkout ancestor with no issue in its suffix also rules out a nearer issue.
+    const candidate = path.resolve(directory, path.relative(sourceDir, root));
+    if (!outputLocation(candidate, directory).issue && !path.relative(root, fs.realpathSync.native(candidate))) return null;
+  }
   // Git supplies a physical root even when an ancestor of the named checkout is a link.
   // Keep links below that root in the relative path so conflicting issue names are checked.
   let ancestor = directory;
@@ -159,7 +170,7 @@ function snapshotLocation(root, file, sourceDir) {
   const physical = outputLocation(root, sourceDir);
   const namedDir = path.dirname(path.resolve(file));
   if (!path.relative(sourceDir, namedDir)) return physical;
-  const named = namedOutputIssue(root, namedDir);
+  const named = namedOutputIssue(root, namedDir, sourceDir, physical);
   if (physical.issue && named && physical.issue !== named) throw new Error('驗證紀錄路徑與實際目錄的單號不同');
   return { outputDir: physical.outputDir, issue: physical.issue ?? named };
 }

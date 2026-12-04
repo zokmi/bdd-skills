@@ -1,46 +1,65 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { StringDecoder } from 'node:string_decoder';
 
 const relative = (root, file) => path.relative(root, file).split(path.sep).join('/') || '.';
 const compare = (a, b) => a.localeCompare(b);
 const compareEntries = (a, b) => compare(a.name, b.name);
 export const modulePrefixPattern = /^[A-Z]{2,3}$/;
-const featureDecoder = new TextDecoder('utf-8', { fatal: true });
+// Preserve the leading BOM in full-text comparisons. The line parser trims it.
+const featureDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
-function featureText(bytes, name) {
+export function featureText(bytes, name) {
   if (typeof bytes === 'string') return bytes;
   try { return featureDecoder.decode(bytes); }
   catch { throw new Error('Invalid UTF-8 in Feature' + (name ? ': ' + name : '')); }
 }
 
-function* metadataLines(file, buffer) {
+// Each block ends at a line boundary. Only a line spanning reads needs a private copy.
+function* lineBlocks(file, buffer) {
   const fd = fs.openSync(file, 'r');
   try {
-    const decoder = new StringDecoder('utf8');
     const fragments = [];
-    let afterCR = false;
     for (;;) {
       const length = fs.readSync(fd, buffer, 0, buffer.length, null);
       if (!length) break;
-      let chunk = decoder.write(buffer.subarray(0, length));
-      if (!chunk) continue;
-      if (afterCR && chunk.startsWith('\n')) chunk = chunk.slice(1);
-      afterCR = chunk.endsWith('\r');
-      const newline = /\r\n?|\n/g;
-      let start = 0, match;
-      while ((match = newline.exec(chunk))) {
-        const line = chunk.slice(start, match.index);
-        yield fragments.length ? fragments.join('') + line : line;
-        fragments.length = 0;
-        start = newline.lastIndex;
-      }
-      if (start < chunk.length) fragments.push(chunk.slice(start));
+      const bytes = buffer.subarray(0, length);
+      const end = Math.max(bytes.lastIndexOf(10), bytes.lastIndexOf(13)) + 1;
+      if (end) {
+        let block = bytes.subarray(0, end);
+        if (fragments.length) {
+          fragments.push(block);
+          block = Buffer.concat(fragments);
+          fragments.length = 0;
+        }
+        if (end < length) fragments.push(Buffer.from(bytes.subarray(end)));
+        yield block;
+      } else fragments.push(Buffer.from(bytes));
     }
-    yield fragments.join('') + decoder.end();
+    if (fragments.length) yield fragments.length === 1 ? fragments[0] : Buffer.concat(fragments);
   } finally {
     fs.closeSync(fd);
+  }
+}
+
+function* metadataLines(file, buffer) {
+  let afterCR = false;
+  for (const bytes of lineBlocks(file, buffer)) {
+    const boundaries = bytes.toString('latin1');
+    const newline = /\r\n?|\n/g;
+    let start = afterCR && bytes[0] === 10 ? 1 : 0;
+    newline.lastIndex = start;
+    afterCR = bytes.at(-1) === 13;
+    do {
+      const next = newline.exec(boundaries);
+      if (!next && start === bytes.length) break;
+      let line;
+      try { line = featureDecoder.decode(bytes.subarray(start, next?.index ?? bytes.length)); }
+      catch { throw new Error('Invalid UTF-8 in MODULE.md: ' + file); }
+      yield line;
+      if (!next) break;
+      start = newline.lastIndex;
+    } while (start < bytes.length);
   }
 }
 
@@ -69,6 +88,7 @@ function metadata(file, buffer, pathsOnly) {
     if (!pathsOnly || key === 'paths') data[key] = field[2] ? [field[2]] : [];
     else data[key] = undefined; // Track the key without collecting values for path-only queries.
   }
+  if (!lineNumber) throw new Error('MODULE.md 缺少開頭的 --- front matter：' + file);
   throw new Error('front matter 沒有結尾的 ---：' + file);
 }
 
@@ -80,6 +100,11 @@ function readFeature(file, root, hashFeatures, retainedSources) {
 }
 
 const scenarioIdTag = /^@[A-Z]{2,3}-\d{2,}$/;
+function* idsOnTagLine(line) {
+  const comment = line.search(/\s#/);
+  const tags = comment < 0 ? line : line.slice(0, comment);
+  for (const match of tags.matchAll(/(?:^|\s)@([A-Z]{2,3}-\d{2,})(?=\s|$)/g)) yield match[1];
+}
 function tagTokens(line) {
   const end = line.search(/\s#/);
   return (end < 0 ? line : line.slice(0, end)).split(/\s+/);
@@ -137,7 +162,9 @@ function scanFeature(bytes, feature, hashFeatures, declared) {
     }
     if (!line || line.startsWith('#')) continue;
     if (line.startsWith('@')) {
-      if (/\s/.test(line)) {
+      if (declared) {
+        for (const id of idsOnTagLine(line)) tags.push(id);
+      } else if (/\s/.test(line)) {
         for (const tag of tagTokens(line)) if (tag.startsWith('@')) tags.push(tag);
       } else tags.push(line);
       lastTagLine = lineNumber;
@@ -147,7 +174,7 @@ function scanFeature(bytes, feature, hashFeatures, declared) {
     const indexedTitle = line.match(/^(?:場景大綱|場景|劇本大綱|劇本|Scenario Outline|Scenario Template|Scenario|Example)\s*[:：]\s*(.*)$/i);
     const title = indexedTitle ?? line.match(/^(?:Démonstration|Scénario|Plan du scénario|Exemple|情境(?:大綱)?|场景(?:大纲)?|剧本(?:大纲)?)\s*[:：]\s*(\S.*)$/iu);
     if (declared) {
-      if (title) for (const tag of tags) if (scenarioIdTag.test(tag)) declared.add(tag.slice(1));
+      if (title) for (const id of tags) declared.add(id);
     } else if (title) {
       const ids = [], methods = [];
       for (const tag of tags) {
@@ -199,9 +226,14 @@ function moduleIndex(root, { hashFeatures = false, moduleName, retainedSources, 
   const base = path.join(root, '.bdd', 'modules');
   const modules = [];
   const orphans = [];
-  let manifestBuffer;
+  let manifestBuffer, idsBuffer;
   function visit(dir, remaining) {
-    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); }
+    catch (error) {
+      if (dir === base && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) return;
+      throw error;
+    }
     if (remaining?.length) {
       const [name, ...rest] = remaining;
       const matches = entries.filter(entry => entry.isDirectory() && entry.name.toLowerCase() === name);
@@ -246,15 +278,14 @@ function moduleIndex(root, { hashFeatures = false, moduleName, retainedSources, 
           }
           // All ID tags outside doc strings reserve numbers, even those without a heading.
           for (const feature of features) {
-            const source = featureText(fs.readFileSync(feature), feature);
             const markers = /(?:^|[\r\n])[^\S\r\n]*(@[^\r\n]*|"""|```)/g;
             let delimiter;
-            for (const [, marker] of source.matchAll(markers)) {
-              if (marker[0] !== '@') {
-                if (!delimiter) delimiter = marker;
+            for (const block of lineBlocks(feature, idsBuffer ??= Buffer.allocUnsafe(64 * 1024))) {
+              for (const [, marker] of featureText(block, feature).matchAll(markers)) {
+                if (marker[0] === '@') {
+                  if (!delimiter) yield* idsOnTagLine(marker);
+                } else if (!delimiter) delimiter = marker;
                 else if (delimiter === marker) delimiter = undefined;
-              } else if (!delimiter) {
-                for (const tag of tagTokens(marker)) if (scenarioIdTag.test(tag)) yield tag.slice(1);
               }
             }
           }
@@ -266,7 +297,7 @@ function moduleIndex(root, { hashFeatures = false, moduleName, retainedSources, 
     for (const child of children) visit(child);
   }
   const parts = moduleName === '.' ? [] : moduleName?.replaceAll('\\', '/').toLowerCase().split('/');
-  if (fs.statSync(base, { throwIfNoEntry: false })?.isDirectory()) visit(base, parts);
+  visit(base, parts);
   return { modules: modules.sort((a, b) => compare(a.file, b.file)), orphans };
 }
 
@@ -339,13 +370,16 @@ function impactMatcher(modules, fileCount, firstOnly = false) {
         }
         continue;
       }
-      const literal = glob.replaceAll('\\', '/').split(/[?*]/, 1)[0];
+      const normalized = glob.replaceAll('\\', '/');
+      const literal = normalized.split(/[?*]/, 1)[0];
       const directory = literal.slice(0, literal.lastIndexOf('/') + 1);
       const rule = { index, glob, regex: null };
       byGlob.set(glob, rule);
       // Unicode RegExp /i folding can differ from toLowerCase (e.g. Greek sigma).
       if (directory && /^[\x00-\x7f]+$/.test(directory)) {
         const key = directory.toLowerCase();
+        const suffix = normalized.slice(directory.length);
+        rule.subtree = suffix === '**' || suffix === '**/*';
         if (!byDirectory.has(key)) byDirectory.set(key, []);
         byDirectory.get(key).push(rule);
       } else {
@@ -353,15 +387,14 @@ function impactMatcher(modules, fileCount, firstOnly = false) {
       }
     }
   }
-  let previousDirectory, directoryRules;
+  let previousDirectory, directoryRules, asciiDirectory;
   return file => {
     const found = firstOnly ? null : new Set();
-    function check(rules) {
+    function check(rules, matchedAsciiDirectory = false) {
       for (const rule of rules) {
         if (!rule.also && found?.has(rule.index)) continue;
         // Most directory buckets never match a changed path.
-        rule.regex ??= globRegex(rule.glob);
-        if (rule.regex.test(file)) {
+        if ((matchedAsciiDirectory && rule.subtree) || (rule.regex ??= globRegex(rule.glob)).test(file)) {
           if (firstOnly) return true;
           found.add(rule.index);
           if (rule.also) for (const index of rule.also) found.add(index);
@@ -373,6 +406,7 @@ function impactMatcher(modules, fileCount, firstOnly = false) {
     const directory = file.slice(0, file.lastIndexOf('/') + 1);
     if (directory !== previousDirectory) {
       directoryRules = [];
+      asciiDirectory = /^[\x00-\x7f]*$/.test(directory);
       const key = directory.toLowerCase();
       for (let slash = key.indexOf('/'); slash >= 0; slash = key.indexOf('/', slash + 1)) {
         const rules = byDirectory.get(key.slice(0, slash + 1));
@@ -380,7 +414,7 @@ function impactMatcher(modules, fileCount, firstOnly = false) {
       }
       previousDirectory = directory;
     }
-    for (const rules of directoryRules) if (check(rules)) return true;
+    for (const rules of directoryRules) if (check(rules, asciiDirectory)) return true;
     if (firstOnly) return false;
     return [...found].sort((a, b) => a - b).map(i => modules[i]);
   };

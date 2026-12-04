@@ -66,9 +66,9 @@ function checkoutFamilies() {
 
 function validateScope(groups, commonDir) {
   const groupIds = new Set();
-  const owners = new Map();
+  const features = new Map(), checks = new Map();
   const resolved = new Map(), sharedPaths = new Set();
-  function addOwner(key, repo) {
+  function addOwner(owners, key, repo) {
     const previous = owners.get(key);
     if (previous === undefined) {
       owners.set(key, repo);
@@ -94,7 +94,7 @@ function validateScope(groups, commonDir) {
       if (!repo) throw new Error('Expected absolute approved repo for group: ' + group.groupId);
       resolved.set(group.repo, repo);
     }
-    let previousFeature;
+    let previousFeature, owners;
     for (const scenario of group.scenarios) {
       if (previousFeature !== scenario.feature) {
         if (path.win32.isAbsolute(scenario.feature) || /(^|[\\/])\.\.?([\\/]|$)|[\\:]/.test(scenario.feature) ||
@@ -102,13 +102,16 @@ function validateScope(groups, commonDir) {
           throw new Error('Expected a repo-relative feature path using forward slashes: ' + scenario.feature);
         }
         previousFeature = scenario.feature;
+        const feature = pathKey(scenario.feature);
+        owners = features.get(feature);
+        if (!owners) features.set(feature, owners = new Map());
       }
-      if (!addOwner(approvedScenarioKey(scenario), repo)) {
+      if (!addOwner(owners, scenario.id.toLowerCase(), repo)) {
         throw new Error('Duplicate approved scenario: ' + group.groupId + '/' + label(scenario));
       }
     }
     for (const check of group.engineeringChecks ?? []) {
-      if (!addOwner('engineering:' + check.id, repo)) {
+      if (!addOwner(checks, check.id, repo)) {
         throw new Error('Duplicate approved engineering check: ' + group.groupId + '/' + check.id);
       }
     }
@@ -174,14 +177,23 @@ export function compareApprovedPlan(plan, assignments, issues = []) {
     return resolvedPaths.get(value);
   }
   const resolveKey = assignments.length > 1 ? cachedPath : approvedRepoKey;
-  const remaining = new Map(plan.groups.map(group => [group.groupId, group]));
-  for (const actual of assignments) {
-    const group = remaining.get(actual.groupId);
-    if (group) compareGroup(plan, group, actual, issues, resolveKey);
-    else issues.push('Unexpected or duplicate assignment group: ' + actual.groupId);
-    remaining.delete(actual.groupId);
+  let index = 0;
+  while (index < assignments.length && index < plan.groups.length && assignments[index].groupId === plan.groups[index].groupId) {
+    compareGroup(plan, plan.groups[index], assignments[index], issues, resolveKey);
+    index++;
   }
-  for (const groupId of remaining.keys()) issues.push('Missing approved group: ' + groupId);
+  if (index < plan.groups.length || index < assignments.length) {
+    const remaining = new Map();
+    for (let i = index; i < plan.groups.length; i++) remaining.set(plan.groups[i].groupId, plan.groups[i]);
+    for (; index < assignments.length; index++) {
+      const actual = assignments[index];
+      const group = remaining.get(actual.groupId);
+      if (group) compareGroup(plan, group, actual, issues, resolveKey);
+      else issues.push('Unexpected or duplicate assignment group: ' + actual.groupId);
+      remaining.delete(actual.groupId);
+    }
+    for (const groupId of remaining.keys()) issues.push('Missing approved group: ' + groupId);
+  }
   // A junction can move while other groups are checked. Revisit each original spelling.
   for (const [value, key] of resolvedPaths) {
     if (approvedRepoKey(value) !== key) issues.push('Approved path changed during comparison: ' + value);
@@ -213,12 +225,17 @@ function liveRevisionIssues(groups, assignments = [], checkFeatures = true, issu
           const file = path.join(repo, scenario.feature);
           available = featureIds.get(file);
           if (!available) {
-            available = readDeclaredScenarioIds(fs.readFileSync(file));
+            const physical = fs.realpathSync.native(file);
+            const relative = path.relative(repo, physical);
+            if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
+              throw new Error('Approved Feature resolves outside its checkout: ' + scenario.feature);
+            }
+            available = readDeclaredScenarioIds(fs.readFileSync(physical));
             featureIds.set(file, available);
           }
           previousFeature = scenario.feature;
         }
-        checkScenarioIds(available, [scenario.id], scenario.feature);
+        if (!available.has(scenario.id.toUpperCase())) checkScenarioIds(available, [scenario.id], scenario.feature);
       }
     } catch (error) {
       issues.push('Cannot confirm candidate revision for ' + group.groupId + ': ' + error.message);
@@ -391,9 +408,14 @@ function report(plan, output) {
   ];
   for (const group of plan.groups) {
     const groupCell = markdownCell(group.groupId);
+    let previousFeature, featureCell;
     scenarioCount += group.scenarios.length;
     for (const s of group.scenarios) {
-      const scenarioCell = markdownCell(s.id + ' ' + s.feature);
+      if (s.feature !== previousFeature) {
+        previousFeature = s.feature;
+        featureCell = markdownCell(s.feature);
+      }
+      const scenarioCell = markdownCell(s.id) + ' ' + featureCell;
       assertionCount += s.assertions.length;
       for (const a of s.assertions) {
         const details = [a.action, a.expected, a.method, a.evidence].map(markdownCell).join(' | ');

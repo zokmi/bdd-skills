@@ -60,8 +60,10 @@ function captureCheckout(root, checkouts, files, buffers) {
   }
   const { head, entries } = readStatus(root);
   if (coordinates[1] !== head) throw changedWhileReading();
-  checkouts.set(root, { head, entries });
+  const parents = new Set();
+  checkouts.set(root, { head, entries, parents });
   if (!entries.length) return { head, dirtySha256: null };
+  const hardlinks = new Map();
   const hash = createHash('sha256').update('bdd-approved-revision-v1\0');
   for (const row of entries) {
     hash.update(row).update('\0');
@@ -69,7 +71,10 @@ function captureCheckout(root, checkouts, files, buffers) {
     if (!entry) continue;
     const file = path.join(root, entry.name);
     const parent = path.dirname(file);
-    if (path.relative(parent, fs.realpathSync.native(parent))) throw changedWhileReading();
+    if (!parents.has(parent)) {
+      if (path.relative(parent, fs.realpathSync.native(parent))) throw changedWhileReading();
+      parents.add(parent);
+    }
     const stat = fs.lstatSync(file, { bigint: true });
     if (entry.submodule) {
       if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('Expected a submodule checkout at ' + file);
@@ -77,8 +82,16 @@ function captureCheckout(root, checkouts, files, buffers) {
       hash.update(JSON.stringify(nested)).update('\0');
     } else {
       const { dev, ino, mode, size, mtimeNs, ctimeNs } = stat;
-      files.set(file, { dev, ino, mode, size, mtimeNs, ctimeNs });
-      hash.update(fileDigest(file, stat, buffers)).update('\0');
+      const version = { dev, ino, mode, size, mtimeNs, ctimeNs };
+      files.set(file, version);
+      const key = stat.isFile() && stat.nlink > 1n && dev !== 0n && ino !== 0n ? dev + ':' + ino : null;
+      const prior = key && hardlinks.get(key);
+      let digest = prior && sameFile(prior.version, stat) ? prior.digest : null;
+      if (!digest) {
+        digest = fileDigest(file, stat, buffers);
+        if (key) hardlinks.set(key, { version, digest });
+      }
+      hash.update(digest).update('\0');
     }
   }
   return { head, dirtySha256: hash.digest('hex') };
@@ -91,10 +104,11 @@ export function captureApprovedRevision(repo) {
   const files = new Map();
   const snapshot = captureCheckout(fs.realpathSync.native(repo), checkouts, files, new Map());
   if (snapshot.dirtySha256 === null) return snapshot;
-  for (const [root, { head, entries }] of checkouts) {
+  for (const [root, { head, entries, parents }] of checkouts) {
     const after = readStatus(root);
     if (head !== after.head || entries.length !== after.entries.length ||
         entries.some((row, index) => row !== after.entries[index])) throw changedWhileReading();
+    for (const parent of parents) if (path.relative(parent, fs.realpathSync.native(parent))) throw changedWhileReading();
   }
   for (const [file, stat] of files) {
     if (!sameFile(stat, fs.lstatSync(file, { bigint: true }))) throw changedWhileReading();

@@ -39,7 +39,8 @@ export function repository(source) {
 
 export async function outsideWorktrees(target, worktrees, warnings, probes) {
   let ancestor = target;
-  while (!(await statIfPresent(ancestor))) {
+  let ancestorStat;
+  while (!(ancestorStat = await statIfPresent(ancestor))) {
     const parent = path.dirname(ancestor);
     if (parent === ancestor) throw new Error(`找不到存在的上層目錄：${target}`);
     ancestor = parent;
@@ -60,7 +61,7 @@ export async function outsideWorktrees(target, worktrees, warnings, probes) {
     }
   }
   if (!warnings) return physical;
-  const probe = (await lstat(ancestor)).isDirectory() ? ancestor : path.dirname(ancestor);
+  const probe = ancestorStat.isDirectory() ? ancestor : path.dirname(ancestor);
   // A junction can give the same Git working directory spelling a different physical location.
   const physicalProbe = probe === ancestor ? resolved : await realpath(probe);
   const previous = probes?.get(probe);
@@ -154,7 +155,7 @@ export async function writeVerifiedArchive(temporary, plan, manifest) {
     const name = prefix + entry.name;
     if (name === metadata.name || expected.has(name)) throw new Error(`封存內容不符：${name}`);
     expected.set(name, { ...entry, name,
-      compress: !/\.(png|jpe?g|webp|gif|zip|gz|7z|br|bz2|xz|zst|woff2|mp4|webm|pdf)$/i.test(entry.name) });
+      compress: !/\.(png|jpe?g|webp|gif|avif|zip|gz|7z|br|bz2|xz|zst|woff2|mp4|webm|mp3|aac|flac|opus|pdf)$/i.test(entry.name) });
   }
   expected.set(metadata.name, metadata);
   await writeZip(temporary, expected.values());

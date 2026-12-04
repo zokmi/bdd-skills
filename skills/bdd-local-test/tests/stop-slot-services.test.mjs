@@ -4,14 +4,13 @@ import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import { stopSlotServices } from '../scripts/lib/stop-slot-services.mjs';
 import { listProcessIdentities, listProcesses } from '../scripts/lib/windows-host.mjs';
 import { worktreeFixture } from './worktree-fixture.mjs';
 
-function fixture(t) {
+function checkoutPaths() {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-stop-')));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const root = path.join(dir, 'test repo');
   const other = root + '-other';
   const profile = path.join(root, 'login profile');
@@ -21,6 +20,16 @@ function fixture(t) {
   fs.writeFileSync(file, 'fixture');
   const slot = path.join(dir, 'bdd-loopback-slot');
   fs.writeFileSync(slot, '5');
+  return { dir, root, other, profile, file, slot };
+}
+
+let shared;
+const clean = dir => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+after(() => { if (shared) clean(shared.dir); });
+
+function fixture(t, { mutableSlot = false } = {}) {
+  const { dir, root, other, profile, file, slot } = mutableSlot ? checkoutPaths() : (shared ??= checkoutPaths());
+  if (mutableSlot) t.after(() => clean(dir));
   const checkout = { root, gitDir: dir, isWorktree: true };
   const proc = (pid, parentPid, name, commandLine) => ({
     pid, parentPid, name, executablePath: '', commandLine, created: String(100000 + pid),
@@ -113,7 +122,7 @@ test('requires exact listener ownership and selects the worktree browser profile
 });
 
 test('main checkout needs isolation and an invalid slot fails before process enumeration', async t => {
-  const { stop, checkout, host, slot } = fixture(t);
+  const { stop, checkout, host, slot } = fixture(t, { mutableSlot: true });
   checkout.isWorktree = false;
   host.listProcesses = async () => { throw new Error('unexpected process access'); };
   const report = await stop();

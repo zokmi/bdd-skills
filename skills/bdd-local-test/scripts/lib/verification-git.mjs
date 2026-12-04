@@ -286,8 +286,9 @@ export function dirtyPaths(root, paths, hiddenPaths) {
   for (const batch of pathspecBatches(paths)) {
     if (hiddenPaths) {
       const tags = git(root, ['ls-files', '-v', '-z', '--', ...batch]);
-      for (const row of tags.split('\0')) {
-        if (/^[a-zS] /.test(row)) hiddenPaths.add(row.slice(2));
+      for (let start = 0, end; start < tags.length; start = end + 1) {
+        end = tags.indexOf('\0', start);
+        if (tags[start + 1] === ' ' && /[a-zS]/.test(tags[start])) hiddenPaths.add(tags.slice(start + 2, end));
       }
     }
     const output = git(root, ['-c', 'core.fsmonitor=false', 'status', '--porcelain=v1', '-z',

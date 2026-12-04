@@ -61,15 +61,17 @@ test('archive location resolves live worktrees directly and rejects dangling lin
   await mkdir(tree);
   const target = path.join(root, 'outside.zip');
   const stat = fs.promises.lstat;
-  let liveProbes = 0;
+  let liveProbes = 0, ancestorProbes = 0;
   const hook = t.mock.method(fs.promises, 'lstat', (file, ...options) => {
     if (file === tree) liveProbes++;
+    if (file === root) ancestorProbes++;
     return stat(file, ...options);
   });
   syncBuiltinESMExports();
   try {
-    await outsideWorktrees(target, [tree, missing]);
+    await outsideWorktrees(target, [tree, missing], []);
     assert.equal(liveProbes, 0);
+    assert.equal(ancestorProbes, 1, 'the Git warning probe reuses the observed ancestor type');
     await assert.rejects(outsideWorktrees(path.join(tree, 'inside.zip'), [tree]), /worktree/);
     await mkdir(missing);
     await fs.promises.symlink(missing, path.join(root, 'dangling'), process.platform === 'win32' ? 'junction' : 'dir');
@@ -77,8 +79,27 @@ test('archive location resolves live worktrees directly and rejects dangling lin
     await assert.rejects(outsideWorktrees(target, [path.join(root, 'dangling')]), { code: 'ENOENT' });
   } finally { hook.mock.restore(); syncBuiltinESMExports(); }
 });
+
+test('archive inventory checks mandatory root files using their existing directory entries', async t => {
+  const folder = await mkdtemp(path.join(os.tmpdir(), 'bdd-inventory-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const required = ['REPORT.md', 'verification.json'];
+  await Promise.all(required.map(name => writeFile(path.join(folder, name), '{}')));
+  const stats = t.mock.method(fs.promises, 'lstat');
+  syncBuiltinESMExports();
+  try {
+    assert.deepEqual((await sourceFiles(folder, required)).map(entry => entry.name).sort(), required);
+    assert.equal(stats.mock.callCount(), 0);
+    await rm(path.join(folder, 'REPORT.md'));
+    await assert.rejects(sourceFiles(folder, required), /缺少 REPORT\.md/);
+    await mkdir(path.join(folder, 'REPORT.md'));
+    await assert.rejects(sourceFiles(folder, required), /缺少 REPORT\.md/);
+  } finally { stats.mock.restore(); syncBuiltinESMExports(); }
+});
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
 const git = (repo, ...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', windowsHide: true }).trim();
+const commitFixture = (repo, ...args) => git(repo, '-c', 'user.name=bdd-test', '-c', 'user.email=test@example.test',
+  '-c', 'commit.gpgsign=false', 'commit', ...args);
 const bluePng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAN0lEQVR4nO3RMQ0AMAzEQLf8OacQ3CWbD8BHcg4Mm+7qOh340A9UiVSJVIlUiVSJVIlUiVSJVIlUiVSJMA+hxgE/8m7SpQAAAABJRU5ErkJggg==', 'base64');
 
 const topic = '123-中文';
@@ -95,8 +116,8 @@ async function prepareSeed(repo) {
   await mkdir(path.dirname(path.join(repo, scenario)), { recursive: true });
   const feature = Buffer.from('Feature: 訂單匯出\n');
   await writeFile(path.join(repo, scenario), feature);
-  git(repo, 'add', '--', scenario);
-  git(repo, '-c', 'user.name=bdd-test', '-c', 'user.email=test@example.test', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'fixture');
+  git(repo, 'add', '-f', '--', scenario);
+  commitFixture(repo, '-qm', 'fixture');
   const [head, blob] = git(repo, 'rev-parse', 'HEAD', 'HEAD:' + scenario).split(/\r?\n/);
   await writeFile(path.join(repo, scenario), 'working tree has diverged');
   await writeFile(path.join(dir, 'verification.json'), JSON.stringify({ rounds: [{ head, scenarios: [{ path: scenario, blob, role: 'changed' }] }] }));
@@ -353,9 +374,16 @@ test('text evidence respects explicit screenshot retention and conditional or ex
   const normalize = t.mock.method(path.posix, 'normalize');
   await check('核對金額與訂單編號');
   assert.equal(normalize.mock.calls.filter(({ arguments: [name] }) => name === 'REPORT.md').length, 0);
-  scenario.evidence = ['./REPORT.md#ss-13'];
+  scenario.evidence = ['./REPORT.md#ss-13', './REPORT.md#ss-13'];
   await check('核對金額與訂單編號');
-  assert.ok(normalize.mock.calls.some(({ arguments: [name] }) => name === './REPORT.md'));
+  assert.equal(normalize.mock.calls.filter(({ arguments: [name] }) => name === './REPORT.md').length, 1);
+  await assert.rejects(check(String.raw`[receipt][log\]2026]
+[log\]2026]: evidence/missing.csv`), /evidence\/missing\.csv/);
+  for (const separator of ['\u2028', '\u2029']) {
+    const label = 'log\\' + separator + '2026';
+    await assert.rejects(check('![' + label + ']\n[' + label + ']: evidence/missing.png'), /evidence\/missing\.png/);
+  }
+  await check(String.raw`\[label](evidence/ignored.csv) and ` + 'a long observation '.repeat(1000) + '[report](REPORT.md)');
 });
 
 test('archive and recompress validate matching image bytes by extension before writing ZIP aliases', async t => {
@@ -451,7 +479,7 @@ test('restored parallel results retain usable masked evidence after WebP convers
   const feature = '.bdd/modules/reports/01.feature';
   for (const s of [assignment.scenarios[0], result.scenarios[0]]) s.feature = feature;
   await writeFile(path.join(f.repo, feature), 'Feature: Report\n@' + assignment.scenarios[0].id + '\nScenario: View report\n');
-  git(f.repo, '-c', 'user.name=bdd-test', '-c', 'user.email=test@example.test', 'commit', '-qm', 'report scenario', '--', feature);
+  commitFixture(f.repo, '-qm', 'report scenario', '--', feature);
   const head = git(f.repo, 'rev-parse', 'HEAD');
   Object.assign(assignment.target, { repo: f.repo, workDir: f.repo, head });
   assignment.outputDir = f.dir;
@@ -682,8 +710,8 @@ test('archive batches Git lookups and restores exact bytes and roles for paths s
     scenarios.push({ path: feature, role: i % 2 ? 'regression' : 'changed' });
     contents.set(feature, bytes);
   }
-  git(f.repo, 'add', '--', ...scenarios.map(s => s.path));
-  git(f.repo, '-c', 'user.name=bdd-test', '-c', 'user.email=test@example.test', 'commit', '-qm', 'shared blobs');
+  git(f.repo, 'add', '-f', '--', ...scenarios.map(s => s.path));
+  commitFixture(f.repo, '-qm', 'shared blobs');
   const [head, ...blobs] = git(f.repo, 'rev-parse', 'HEAD', ...scenarios.map(s => 'HEAD:' + s.path)).split(/\r?\n/);
   scenarios.forEach((scenario, i) => { scenario.blob = blobs[i]; });
   const verification = path.join(f.dir, 'verification.json');
@@ -813,8 +841,8 @@ test('archive writes small Git blobs directly to ZIP within a shared budget and 
     await writeFile(path.join(f.repo, feature), bytes);
     scenarios.push({ path: feature, role: 'changed' });
   }
-  git(f.repo, 'add', '--', ...scenarios.map(s => s.path));
-  git(f.repo, '-c', 'user.name=bdd-test', '-c', 'user.email=test@example.test', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'mixed size features');
+  git(f.repo, 'add', '-f', '--', ...scenarios.map(s => s.path));
+  commitFixture(f.repo, '-qm', 'mixed size features');
   const [head, ...blobs] = git(f.repo, 'rev-parse', 'HEAD', ...scenarios.map(s => 'HEAD:' + s.path)).split(/\r?\n/);
   scenarios.forEach((scenario, i) => { scenario.blob = blobs[i]; });
   await writeFile(path.join(f.dir, 'verification.json'), JSON.stringify({ rounds: [{ head, scenarios }] }));

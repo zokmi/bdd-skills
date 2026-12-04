@@ -1,12 +1,13 @@
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { EOL } from 'node:os';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { hasEngineeringCoverage } from './engineering-checks.mjs';
 import { commit, fullCommitId, repoRoot } from './git-changes.mjs';
-import { readGitBlobs } from './git-blobs.mjs';
+import { readGitBlob, readGitBlobs } from './git-blobs.mjs';
 import { checkScenarioIds, readDeclaredScenarioIds } from './module-index.mjs';
-import { git, repoIdentity, treeEntriesAt } from './verification-git.mjs';
+import { git, repoIdentity, sameRemoteUrl, treeEntriesAt } from './verification-git.mjs';
 import { parseContractJson, readContract } from './parallel-contracts.mjs';
 import {
   approvedRepoKey, approvedScenarioKey as scenarioKey, checkPlanBeforePublication, compareApprovedPlan,
@@ -115,18 +116,22 @@ function verificationRound(root, a, r, repo, approvedRevision, queries) {
   if (!repo) throw new Error('Cannot verify assignment repo identity');
   let workDir;
   try { workDir = queries.workDir(a.target.workDir, repo, round.head); } catch { throw new Error('Assignment workDir differs from repo'); }
-  if (approvedRepoKey(repo) !== approvedRepoKey(workDir)) throw new Error('Assignment workDir differs from repo');
+  if (repo !== workDir && approvedRepoKey(repo) !== approvedRepoKey(workDir)) throw new Error('Assignment workDir differs from repo');
   let head;
   try { head = queries.head(repo, round.head, a.target.workDir); } catch { throw new Error('Recorded HEAD is not an existing full commit SHA'); }
   if (head !== round.head) throw new Error('Recorded HEAD is not an existing full commit SHA');
   const identity = queries.identity(repo);
-  if (identity.name !== round.repo.name || identity.url !== round.repo.url) throw new Error('Verification repo differs from assignment');
+  if (identity.name !== round.repo.name || typeof round.repo.url !== 'string' ||
+      Boolean(identity.url) !== Boolean(round.repo.url) || !sameRemoteUrl(identity.url, round.repo.url)) {
+    throw new Error('Verification repo differs from assignment');
+  }
   return round;
 }
 
 function engineeringResults(assigned, submitted, round, checkEvidence, total) {
   const recorded = round.engineeringChecks ?? [];
   if (!round.engineeringCoverage) throw new Error('Incomplete engineering source coverage. Record with --engineering-assignment.');
+  if (!assigned.length && !submitted.length && !recorded.length) return null;
   const planned = new Map(assigned.map(check => [check.id, check]));
   if (recorded.length !== planned.size ||
       recorded.some(id => !planned.has(id))) throw new Error('Engineering checks differ from verification round');
@@ -150,13 +155,22 @@ function engineeringResults(assigned, submitted, round, checkEvidence, total) {
   return results;
 }
 
+function indexedFeature(oid, bytes) {
+  try {
+    return { oid, ids: readDeclaredScenarioIds(bytes) };
+  } catch (error) {
+    // This immutable blob stays invalid for every path that refers to it.
+    return { oid, error };
+  }
+}
+
 function historicalFeatureReader(submissions) {
   const revisions = new Map();
   function revision(repo, head) {
     let heads = revisions.get(repo);
     if (!heads) revisions.set(repo, heads = new Map());
     let state = heads.get(head);
-    if (!state) heads.set(head, state = { paths: new Set(), ids: new Map() });
+    if (!state) heads.set(head, state = { paths: new Set(), features: new Map() });
     return state;
   }
   for (const { prepared, approved, bound } of submissions) {
@@ -171,8 +185,8 @@ function historicalFeatureReader(submissions) {
       if (approved.rows.has(id)) paths.add(s.feature);
     }
   }
-  return (repo, head, feature) => {
-    const { paths, ids } = revision(repo, head);
+  return (repo, head, feature, expectedBlob) => {
+    const { paths, features } = revision(repo, head);
     if (paths.size > 1) {
       // An absent path in this commit cannot be recovered by a second Git query.
       // Retry individually when Git could not read the tree or an existing blob.
@@ -180,29 +194,35 @@ function historicalFeatureReader(submissions) {
         const { blobs, sizes } = treeEntriesAt(repo, head, [...paths], { includeSizes: true });
         const entries = new Map();
         for (const file of paths) {
-          if (blobs[file] === null && !file.endsWith('/') && path.posix.normalize(file) === file) ids.set(file, null);
+          if (blobs[file] === null && !file.endsWith('/') && path.posix.normalize(file) === file) features.set(file, null);
           else if (sizes[file] !== null) entries.set(blobs[file], { oid: blobs[file], size: sizes[file], file });
         }
         const byBlob = new Map();
         for (const { oid, bytes } of readGitBlobs(repo, entries.values())) {
-          byBlob.set(oid, readDeclaredScenarioIds(bytes));
+          byBlob.set(oid, indexedFeature(oid, bytes));
         }
-        for (const file of paths) if (byBlob.has(blobs[file])) ids.set(file, byBlob.get(blobs[file]));
+        for (const file of paths) if (byBlob.has(blobs[file])) features.set(file, byBlob.get(blobs[file]));
       } catch { /* Retry each requested path below if the shared Git read failed. */ }
       paths.clear();
     }
-    if (!ids.has(feature)) {
-      const source = git(repo, ['cat-file', 'blob', head + ':' + feature]);
-      ids.set(feature, readDeclaredScenarioIds(source));
+    if (!features.has(feature)) {
+      const source = readGitBlob(repo, head + ':' + feature);
+      const oid = createHash(head.length === 64 ? 'sha256' : 'sha1')
+        .update('blob ' + source.length + '\0').update(source).digest('hex');
+      features.set(feature, indexedFeature(oid, source));
     }
-    const available = ids.get(feature);
+    const available = features.get(feature);
     if (available === null) throw new Error('Feature is absent from recorded commit ' + head + ': ' + feature);
-    return available;
+    if (expectedBlob !== undefined && expectedBlob !== available.oid) {
+      throw new Error('Recorded Feature blob differs from commit ' + head + ': ' + feature);
+    }
+    if (available.error) throw available.error;
+    return available.ids;
   };
 }
 
 function recordedScenarios(round, submitted) {
-  const recorded = new Set();
+  const recorded = new Map();
   if (!submitted.length) return recorded;
   const wanted = new Map();
   for (const s of submitted) {
@@ -221,12 +241,13 @@ function recordedScenarios(round, submitted) {
     const roles = wanted.get(feature);
     const ids = roles?.get(s.role);
     if (!ids) continue;
+    const blob = typeof s.blob === 'string' ? s.blob.toLowerCase() : s.blob;
     for (const value of s.ids) {
       if (typeof value !== 'string') continue;
       const id = value.toLowerCase();
       const row = ids.get(id);
       if (!row) continue;
-      recorded.add(row);
+      recorded.set(row, blob);
       ids.delete(id);
       if (!ids.size) {
         roles.delete(s.role);
@@ -250,7 +271,7 @@ function checkResults(a, { root, result: r, repo, round, recorded }, historicalF
     results.set(key, s);
     if (!recorded.has(s)) throw new Error('Scenario absent from verification round: ' + label(s));
     if (historicalFeatures) {
-      checkScenarioIds(historicalFeatures(repo, round.head, s.feature), [s.id], s.feature);
+      checkScenarioIds(historicalFeatures(repo, round.head, s.feature, recorded.get(s)), [s.id], s.feature);
     }
     for (const reference of s.evidence) checkEvidence(reference, s.status === 'passed');
     total[s.status]++;

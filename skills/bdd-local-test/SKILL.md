@@ -25,7 +25,7 @@ description: 用於撰寫或審核 BDD／Gherkin／feature 驗收情境、維護
 1. 依[工作流程](references/execution-workflow.md)及[送審前準備](references/scenario-planning.md)列出逐項手段與證據。小型 TARGETED 由一名唯讀規劃者一次準備，其餘分兩次依序派工。由未參與規劃或執行的獨立子代理審核，PASS 才實測。文件合規可併審，結論分記。
 2. **先確認實際資料庫。** 展示主機／執行個體、庫名、環境、設定來源與讀寫範圍，取得使用者明確確認後才可派工、做 UI／API／DB 實測、啟動可能連庫寫入的服務或執行存取資料庫的工程檢查。本機與唯讀亦適用。同任務可沿用相同目標及範圍的確認，變更須重新確認。缺確認或帳密列阻塞。[環境與資料庫](references/environment-confirmation.md)
 3. 每輪先派核心異動及必要前置，再派其餘核准項。一組也派子代理，無法派工就停止並記阻塞。主代理持續監督彙整。服務與測資皆需準備且有兩個名額時[並行準備](references/service-data-preparation.md)。[分組與交接](references/parallel-bdd.md)
-4. 按斷言讀[UI 轉送](references/test-kit-ui.md)、[API](references/test-kit-api.md)或[SQL](references/test-kit-sql.md)，記實際操作與觀察。API 核對角色。瀏覽器依[登入指引](references/authentication.md)，每組使用具名 Microsoft Playwright CLI session。隔離工作區先做[路由探測](references/playwright-session.md#啟動專用-cli-工作階段)。[多 worktree 埠對應](references/worktree-loopback.md)
+4. Web UI 實測用具名 Microsoft Playwright CLI session 開啟受測頁、依[登入指引](references/authentication.md)實際操作並核對結果。一般 checkout 依[工作階段準備](references/worktree-playwright.md)，隔離工作區先做[路由探測](references/playwright-session.md#啟動專用-cli-工作階段)，按需設定[UI 轉送](references/test-kit-ui.md)及[埠對應](references/worktree-loopback.md)。CLI 無法操作的 UI 項目記阻塞與原因。純 [API](references/test-kit-api.md)／[SQL](references/test-kit-sql.md) 依各自斷言執行，API 核對角色。
 5. 文字與狀態用 locator／快照。同情境相容操作可合用 `run-code`，保留各斷言及失敗位置。只保留核准的目視或交付截圖，同畫面共用，遮罩登記後連入報告，可零截圖。修正後重啟受影響服務並複測。失敗、阻塞、未執行皆零且證據齊備才記全通過。[實測與證據](references/local-execution.md)
 
 ## 報告、接續與交付

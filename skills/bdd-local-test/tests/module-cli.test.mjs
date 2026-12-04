@@ -210,6 +210,14 @@ test('feedback selection reads old Feature blobs in one process and preserves ma
   assert.ok(modeOnly.paths.includes(dir + '/mode.feature'));
   assert.ok(!modeOnly.blockers[0].includes(dir + '/mode.feature'));
   assert.ok(modeOnly.blockers[0].includes(dir + '/shared.feature'));
+
+  // A damaged historical step and a real replacement character must not compare equal.
+  const damaged = Buffer.concat([Buffer.from(content('11', '')), Buffer.from([0xff])]);
+  write('old-encoding.feature', damaged);
+  git('add', '--', dir + '/old-encoding.feature');
+  git('-c', 'commit.gpgsign=false', 'commit', '-qm', 'malformed historical step', '--only', '--', dir + '/old-encoding.feature');
+  write('old-encoding.feature', damaged.toString('utf8'));
+  assert.throws(() => buildQualityPlan(options), /Invalid UTF-8.*old-encoding\.feature/);
 });
 
 test('record reuses stable working Feature IDs across roles and re-reads a replaced file', async t => {
@@ -660,13 +668,16 @@ test('Feature steps bypass heading matching and pending tags keep their original
   assert.equal(stepHeadingMatches, 0);
 });
 
-test('long tag lines retain their order without exceeding the engine argument limit', () => {
+test('long tag lines retain their order without tokenizing irrelevant tags for declared IDs', t => {
   const tags = Array(150000).fill('@context').join(' ');
   const text = '@OR-01 ' + tags + ' @API\nScenario: batch\nGiven a row';
   const [row] = parseFeature(text, 'many-tags.feature').scenarios;
   assert.equal(row.tags.length, 150002);
   assert.deepEqual(row.ids, ['OR-01']);
   assert.deepEqual(row.methods, ['API']);
+  const split = t.mock.method(String.prototype, 'split');
+  assert.deepEqual([...readDeclaredScenarioIds(text)], ['OR-01']);
+  assert.ok(!split.mock.calls.some(call => String(call.this).length > 100000));
 });
 
 test('tag comments and doc strings do not attach unrelated tags or allocate commented IDs', t => {
@@ -1357,7 +1368,7 @@ test('large impact queries retain glob semantics and skip unrelated directories'
   const wide = Array.from({ length: 300 }, (_, i) => ({ name: String(i), paths: ['src/' + i + '/**'] }));
   tests = 0;
   assert.deepEqual(findImpact(wide, ['src/42/a.js']), { modules: [{ name: '42', files: ['src/42/a.js'] }], unmatched: [] });
-  assert.equal(tests, 1);
+  assert.equal(tests, 0, 'a matching ASCII directory already establishes a whole-subtree glob');
   assert.deepEqual(findUnmatched([...modules, ...unrelated], files), expected.unmatched);
   const repeated = Array.from({ length: 100 }, (_, i) => ({ name: String(i), paths: ['src/**'] }));
   tests = 0;
@@ -1373,7 +1384,7 @@ test('large impact queries retain glob semantics and skip unrelated directories'
     const overlap = Array.from({ length: count }, (_, i) => ({ name: String(i), paths: ['src/**', 'src/file' + i + '*'] }));
     tests = 0;
     assert.deepEqual(findUnmatched(overlap, ['src/file0', '.bdd/artifact']), []);
-    assert.equal(tests, 1);
+    assert.equal(tests, count < 256 ? 1 : 0);
   }
 });
 
@@ -1597,6 +1608,11 @@ test('module metadata reads a bounded prefix and preserves long UTF-8 headers', 
   for (const pathsOnly of [true, false]) {
     assert.match(moduleIndex(repo, { pathsOnly }).modules.find(m => m.name === 'shop').error, /第 3 行.*removed/);
   }
+  const invalid = Buffer.from([0xff]);
+  fs.writeFileSync(manifest, Buffer.concat([Buffer.from('---\npaths: src/'), invalid, Buffer.from('\n---\n')]));
+  assert.match(moduleIndex(repo).modules.find(m => m.name === 'shop').error, /UTF-8.*MODULE\.md/);
+  fs.writeFileSync(manifest, Buffer.concat([Buffer.from('---\npaths: src/\uFFFD\n---\n'), invalid]));
+  assert.deepEqual(moduleIndex(repo).modules.find(m => m.name === 'shop').paths, ['src/\uFFFD']);
 });
 
 test('next-id reads only the requested module and preserves removed and reserved IDs', t => {
@@ -1615,25 +1631,30 @@ test('next-id reads only the requested module and preserves removed and reserved
       : '@OR-02');
   }
   const reads = [], visits = [], output = [];
-  const read = fs.readFileSync, open = fs.openSync, list = fs.readdirSync;
+  const open = fs.openSync, list = fs.readdirSync;
   t.mock.method(fs, 'openSync', (file, ...args) => {
-    if (typeof file === 'string' && path.basename(file).toLowerCase() === 'module.md') reads.push(file);
+    if (typeof file === 'string' && /module\.md$|\.feature$/i.test(file)) reads.push(file);
     return open(file, ...args);
   });
-  t.mock.method(fs, 'readFileSync', (file, ...args) => {
-    if (typeof file === 'string') reads.push(file);
-    return read(file, ...args);
-  });
+  const stats = t.mock.method(fs, 'statSync');
+  const read = t.mock.method(fs, 'readSync');
   t.mock.method(fs, 'readdirSync', (dir, ...args) => { visits.push(dir); return list(dir, ...args); });
   t.mock.method(console, 'log', value => output.push(JSON.parse(value)));
   const run = name => modulesCommand(['--repo', repo, '--next-id', '--module', name]);
   assert.equal(run('api\\ORDERS'), 0);
   assert.deepEqual(output[0], { module: 'API/Orders', prefix: 'OR', next: 'OR-16' });
   assert.deepEqual(reads.map(file => path.relative(selected, file)), ['module.MD', 'orders.feature']);
+  assert.ok(!stats.mock.calls.some(call => call.arguments[0] === root));
   assert.deepEqual(visits.map(dir => path.relative(root, dir)), ['', 'API', path.join('API', 'Orders')]);
   assert.equal(run('.'), 0);
   assert.deepEqual(output[1], { module: '.', prefix: 'OR', next: 'OR-13' });
   assert.throws(() => run('../Other/Orders'), /找不到模組/);
+  fs.writeFileSync(path.join(selected, 'orders.feature'), 'Given step\r\n'.repeat(17000) +
+    '  """\n@OR-999\n"""\n@OR-017 @noise\nScenario: tagged');
+  read.mock.resetCalls();
+  assert.equal(run('api/orders'), 0);
+  assert.equal(output.at(-1).next, 'OR-18');
+  assert.ok(read.mock.calls.filter(call => call.arguments[3] === 64 * 1024).length >= 4);
   for (const prefix of ['', 'or', 'ABCD']) {
     fs.writeFileSync(path.join(selected, 'module.MD'), manifest.replace('prefix: OR', 'prefix: ' + prefix));
     reads.length = 0;

@@ -119,8 +119,14 @@ test('archive batches conversions, reuses validated images by content and format
     ] });
     many.push(textEntry('result.json', resultText), textEntry('checks.markdown', linkCases('view-0', '.png')),
       textEntry('fixtures/result.json', resultText));
+    const mixed = 'Mixed: evidence/view-1.png <evidence/訂 單.png> evidence/%E8%A8%82%20%E5%96%AE.png';
+    many.push({ ...common, name: 'evidence/訂 單.png' }, textEntry('mixed.md', mixed));
+    const literalScans = t.mock.method(String.prototype, 'replaceAll');
     const { rewrittenLinks } = await optimizeImages(many, ledger, 'auto', dir, []);
+    assert.equal(literalScans.mock.calls.filter(call => String(call.this).startsWith('Mixed:')).length, 2);
+    literalScans.mock.restore();
     const contents = new Map(many.filter(e => e.data).map(e => [e.name, e.data.toString()]));
+    assert.equal(contents.get('mixed.md'), mixed.replaceAll('.png', '.webp'));
     assert.deepEqual(contents.get('REPORT.md'), markdown.replace(/evidence\/view-\d+\.png/g, s => s.replace('.png', '.webp')));
     assert.deepEqual(JSON.parse(contents.get('coordination/attempt-1/result.json')).scenarios[0].evidence,
       ['evidence/view-0.webp#sample', 'evidence/view-2.webp', 'evidence/view-3.webp', 'evidence/view-4.webp', 'report.md']);
@@ -142,6 +148,37 @@ test('archive batches conversions, reuses validated images by content and format
     const revised = await optimizeImages(complex, ledger, 'auto', dir, []);
     assert.equal(complex[1].data.toString(), complexLinks('.webp'));
     assert.equal(revised.rewrittenLinks['links.md'], 2);
+    for (const [marker, count, reverse] of [['#', 2, false], ['#', 9, true], ['?', 9, false]]) {
+      const stem = 'evidence/a.png', special = stem + marker + 'detail.png';
+      const names = [stem, special, ...Array.from({ length: count - 2 }, (_, i) => 'evidence/p' + i + '.png')];
+      if (reverse) names.reverse();
+      const images = names.map(name => ({ ...common, name }));
+      const encoded = stem + encodeURIComponent(marker) + 'detail.png';
+      const document = (plain, full) => '[anchor](' + plain + marker + 'detail.png) [file](<' + full + '?next=evidence/a.png>)';
+      images.push(textEntry('links.md', document(stem, encoded)));
+      const result = await optimizeImages(images, ledger, 'auto', dir, []);
+      const saved = images.find(image => image.extra?.originalName === special).name;
+      assert.equal(images.at(-1).data.toString(), document('evidence/a.webp', saved.replace(marker, encodeURIComponent(marker))));
+      assert.equal(result.rewrittenLinks['links.md'], 2);
+    }
+    const escaped = ['evidence/hash#.png', 'evidence/hash%23.png'].map(name => ({ ...common, name }));
+    escaped.push(textEntry('escaped.md', '[hash](evidence/hash%23.png) [percent](evidence/hash%2523.png)'));
+    const escapedResult = await optimizeImages(escaped, ledger, 'auto', dir, []);
+    assert.equal(escaped.at(-1).data.toString(), '[hash](evidence/hash%23.webp) [percent](evidence/hash%2523.webp)');
+    assert.equal(escapedResult.rewrittenLinks['escaped.md'], 2);
+    const payload = path.join(dir, 'report-payload');
+    await writeFile(payload, JSON.stringify({ contractVersion: 1, scenarios: [{ evidence: [common.name] }] }));
+    const report = await fileEntry('a.md', payload);
+    const aliases = [common, report, { ...report, name: 'b.md' }, { ...report, name: 'result.json' }];
+    const reads = t.mock.method(fsPromises, 'readFile');
+    syncBuiltinESMExports();
+    try {
+      const result = await optimizeImages(aliases, ledger, 'auto', dir, [], { privateInputs: true });
+      assert.equal(reads.mock.calls.filter(call => call.arguments[0] === payload).length, 2);
+      assert.equal(aliases[1].data, aliases[2].data);
+      assert.deepEqual({ ...result.rewrittenLinks }, { 'a.md': 1, 'b.md': 1, 'result.json': 1 });
+      assert.deepEqual(JSON.parse(aliases[3].data).scenarios[0].evidence, ['evidence/view-0.webp']);
+    } finally { reads.mock.restore(); syncBuiltinESMExports(); }
     const stalePath = path.join(dir, 'stale-alias.png');
     await writeFile(stalePath, 'valid');
     const stale = await fileEntry('evidence/stale-alias.png', stalePath);
@@ -221,18 +258,14 @@ test('unavailable interpreters keep the original in auto mode and required mode 
 });
 
 test('Pillow keeps transparent RGB exact and rejects unsupported depths, oversized and multi-frame inputs', async t => {
-  const python = [['python'], ['python3'], ['py', '-3']].find(([cmd, ...args]) => {
-    const probe = childProcess.spawnSync(cmd, [...args, helper, 'check'], { encoding: 'utf8', windowsHide: true });
-    return probe.status === 0 && JSON.parse(probe.stdout).ok;
-  });
-  if (!python) return t.skip('Requires Python with Pillow WebP support');
   const dir = await temp(t);
-  const check = childProcess.spawnSync(python[0], [...python.slice(1), '-c', [
+  const script = [
     'import pathlib, runpy, sys',
     'from unittest.mock import patch',
-    'from PIL import Image',
     'helper, folder = sys.argv[1], pathlib.Path(sys.argv[2])',
     'codec = runpy.run_path(helper)',
+    'if not codec["check"]()["ok"]: sys.exit(77)',
+    'from PIL import Image',
     'with Image.new("RGBA", (1024,513)) as a, a.copy() as b:',
     '    assert codec["_same_rgba"](a,b)',
     '    b.putpixel((1023,512), (1,2,3,0))',
@@ -266,6 +299,11 @@ test('Pillow keeps transparent RGB exact and rejects unsupported depths, oversiz
     '        image.save(test_file, **opts)',
     '    with Image.open(test_file) as stored, codec["_rgba"](test_file,"PNG") as checked:',
     '        assert checked.mode == "RGBA" and checked.tobytes() == stored.convert("RGBA").tobytes()',
+    '    with codec["_rgba"](test_file,"PNG",allow_rgb=True) as checked: assert checked.mode == "RGBA"',
+    'opaque = folder / "opaque.png"',
+    'with Image.new("RGB",(40,30),"green") as image: image.save(opaque)',
+    'with patch.object(Image.Image,"convert",side_effect=AssertionError("unnecessary opaque RGB expansion")):',
+    '    assert codec["convert"](opaque,dst)["identical"]',
     'for channel in range(4):',
     '    with Image.new("RGBA",(9,7)) as a, a.copy() as b:',
     '        values=[0,0,0,0]; values[channel]=1; b.putpixel((8,6),tuple(values))',
@@ -299,6 +337,13 @@ test('Pillow keeps transparent RGB exact and rejects unsupported depths, oversiz
     '    result = codec["convert"](jpg,dst,only_smaller=True)',
     '    assert result["notSmaller"] and result["webpBytes"] >= result["sourceBytes"]',
     '    assert rgba.call_count == 1, "unneeded WebP decode"',
-  ].join('\n'), helper, dir], { encoding: 'utf8', windowsHide: true });
-  assert.equal(check.status, 0, check.stderr);
+  ].join('\n');
+  for (const [command, ...args] of [['python'], ['python3'], ['py', '-3']]) {
+    const check = childProcess.spawnSync(command, [...args, '-c', script, helper, dir], { encoding: 'utf8', windowsHide: true });
+    if (check.error?.code === 'ENOENT' || check.status === 77 || check.status === 9009) continue;
+    assert.ifError(check.error);
+    assert.equal(check.status, 0, check.stderr);
+    return;
+  }
+  t.skip('Requires Python with Pillow WebP support');
 });

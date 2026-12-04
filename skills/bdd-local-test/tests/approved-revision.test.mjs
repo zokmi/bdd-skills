@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
 import { captureApprovedRevision } from '../scripts/lib/approved-revision.mjs';
-import { checkoutMetadata } from '../scripts/lib/verification-git.mjs';
+import { checkoutMetadata, dirtyPaths } from '../scripts/lib/verification-git.mjs';
 import { captureWorktreeSnapshot, pinWorktreeSnapshot, previousWorktreeChanges } from '../scripts/lib/worktree-snapshot.mjs';
 import { fixture as verificationFixture, localVerification } from './verification-fixture.mjs';
 
@@ -74,12 +74,15 @@ test('snapshots infer the issue from the output inside the checkout', t => {
   fs.symlinkSync(path.dirname(root), parentAlias, linkType);
   const namedRoot = path.join(parentAlias, 'nested-repo');
   const checkout = fs.realpathSync.native(root), head = git('rev-parse', 'HEAD');
-  for (const [dir, expected] of [['results', null], ['.bdd/42-orders', '42']]) {
+  const resolve = t.mock.method(fs.realpathSync, 'native');
+  for (const [dir, expected] of [['results/deep/batch/output', null], ['.bdd/42-orders', '42']]) {
     const output = path.join(namedRoot, dir);
     fs.mkdirSync(output, { recursive: true });
     const snapshot = captureWorktreeSnapshot(checkout, head, path.join(output, 'verification.json'));
     assert.equal(snapshot.issue, expected);
     assert.equal(snapshot.outputDir, dir);
+    if (!expected) assert.deepEqual(resolve.mock.calls.map(call => call.arguments[0]).filter(file => file.startsWith(namedRoot)),
+      [output, namedRoot]);
   }
   const target = path.join(root, '.bdd', '42-orders'), alias = path.join(namedRoot, '.bdd', '77-alias');
   fs.symlinkSync(target, alias, linkType);
@@ -256,6 +259,75 @@ test('dirty snapshots read each small file once and detect truncation during cap
   assert.equal(truncated, true);
 });
 
+test('approval hashes hard-linked siblings once and rechecks their shared directory', t => {
+  const { repo, capture } = fixture(t);
+  const folder = path.join(repo, 'siblings');
+  fs.mkdirSync(folder);
+  const first = path.join(folder, '0');
+  fs.writeFileSync(first, 'shared');
+  for (let i = 1; i < 8; i++) fs.linkSync(first, path.join(folder, String(i)));
+  const physical = fs.realpathSync.native(folder);
+  const resolve = t.mock.method(fs.realpathSync, 'native');
+  const read = t.mock.method(fs, 'readSync');
+  const before = capture();
+  assert.equal(read.mock.callCount(), 1);
+  assert.equal(resolve.mock.calls.filter(call => call.arguments[0] === physical).length, 2);
+  const ino = fs.lstatSync(first, { bigint: true }).ino;
+  const nominal = ['lstatSync', 'fstatSync'].map(method => {
+    const inspect = fs[method];
+    return t.mock.method(fs, method, function (...args) {
+      const stat = inspect.apply(this, args);
+      if (stat.ino === ino) stat.ino = 0n;
+      return stat;
+    });
+  });
+  read.mock.resetCalls();
+  assert.deepEqual(capture(), before);
+  assert.equal(read.mock.callCount(), 8);
+  nominal.forEach(mock => mock.mock.restore());
+  const last = path.join(folder, '7');
+  fs.unlinkSync(last);
+  fs.copyFileSync(first, last);
+  assert.deepEqual(capture(), before);
+  fs.writeFileSync(last, 'independent');
+  assert.notEqual(capture().dirtySha256, before.dirtySha256);
+  const alias = path.join(physical, '1'), inspect = fs.lstatSync;
+  let samples = 0;
+  t.mock.method(fs, 'lstatSync', function (file, options) {
+    if (file === alias && ++samples === 2) {
+      fs.unlinkSync(file);
+      fs.copyFileSync(first, file);
+    }
+    return inspect(file, options);
+  });
+  assert.throws(capture, /changed while capturing/);
+});
+
+test('scoped index flag scans keep hidden descendants when a directory becomes an untracked file', t => {
+  const { repo, git, write } = fixture(t);
+  fs.mkdirSync(path.join(repo, '.bdd/output'), { recursive: true });
+  write('.bdd/output/ignored', 'output');
+  write('untracked', 'new');
+  const folder = path.join(repo, 'replaced');
+  fs.mkdirSync(folder);
+  write('replaced/selected', 'tracked');
+  git('add', 'replaced/selected');
+  git('commit', '-qm', 'selected descendant');
+  git('update-index', '--skip-worktree', 'replaced/selected');
+  git('update-index', '--assume-unchanged', 'source');
+  fs.unlinkSync(path.join(folder, 'selected'));
+  fs.rmdirSync(folder);
+  write('replaced', 'new file');
+  const hidden = new Set(), unindexed = ['.bdd/output/ignored', 'untracked'];
+  assert.deepEqual(dirtyPaths(repo, unindexed, hidden).sort(), unindexed);
+  const splits = t.mock.method(String.prototype, 'split');
+  assert.deepEqual(dirtyPaths(repo, ['.gitignore', 'source', 'untracked'], hidden), ['untracked']);
+  assert.ok(!splits.mock.calls.some(call => call.arguments[0] === '\0' && String(call.this).includes('h source\0')));
+  assert.deepEqual([...hidden], ['source']);
+  dirtyPaths(repo, ['replaced'], hidden);
+  assert.ok(hidden.has('replaced/selected'));
+});
+
 test('dirty snapshots hash actual contents when the filesystem reports a nominal size', t => {
   const { repo, write, capture } = fixture(t);
   const file = path.join(repo, 'virtual');
@@ -309,6 +381,20 @@ test('binds the checked-out submodule revision and its actual dirty content', t 
   const file = path.join(repo, '.bdd', 'output', 'verification.json');
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const worktreeSnapshot = captureWorktreeSnapshot(repo, head, file);
+  git('add', 'nested');
+  assert.match(git('status', '--porcelain=v2', '--ignore-submodules=none'), /1 M\. S\.\.\. /);
+  const trace = path.join(repo, '.git', 'staged-submodule.ndjson'), saved = process.env.GIT_TRACE2_EVENT;
+  process.env.GIT_TRACE2_EVENT = trace;
+  try {
+    assert.equal(captureWorktreeSnapshot(repo, head, file).tree, worktreeSnapshot.tree);
+  } finally {
+    if (saved === undefined) delete process.env.GIT_TRACE2_EVENT; else process.env.GIT_TRACE2_EVENT = saved;
+  }
+  const nested = fs.realpathSync.native(path.join(repo, 'nested'));
+  const starts = fs.readFileSync(trace, 'utf8').trim().split(/\r?\n/).map(JSON.parse)
+    .filter(event => event.event === 'start').map(event => event.argv);
+  assert.ok(!starts.some(args => args.includes('-C') && path.resolve(args[args.indexOf('-C') + 1]) === nested &&
+    args.includes('rev-parse') && args.at(-1) === 'HEAD'));
   pinWorktreeSnapshot(repo, worktreeSnapshot);
   fs.writeFileSync(file, JSON.stringify({ rounds: [{ head, repo: { url: '' }, worktreeSnapshot }] }));
   advance();

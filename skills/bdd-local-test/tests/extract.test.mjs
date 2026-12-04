@@ -45,10 +45,10 @@ test('large staged ZIP payloads group small decompressor chunks into bounded dis
     write(...args) { counter.writes++; return fs.write(...args); },
     writev(...args) { counter.writes++; return fs.writev(...args); },
   } }));
-  const expected = createHash('sha256');
-  for (const part of chunks) expected.update(part);
+  // Known digest of the 8 MiB fixture with the two boundary markers above.
+  const expected = 'C26483F98E78F5E57E9F10AB8C94E1A1F6CFF997D1FAB9161BE02D58DDD593A0';
   const digest = await stageEntry({ size, open: () => Readable.from(chunks) }, to);
-  assert.equal(digest, expected.digest('hex').toUpperCase());
+  assert.equal(digest, expected);
   assert.equal(fs.statSync(to).size, size);
   const staged = await fs.promises.open(to);
   try {
@@ -78,7 +78,7 @@ test('small staged payloads use one exclusive file write after consuming all ver
 });
 
 test('inventory checks shared parent chains once and detects ancestor file conflicts', async t => {
-  const { to } = fixture(t);
+  const to = process.cwd();
   const shared = path.join(to, 'topic', 'reports', 'daily');
   const entries = Array.from({ length: 20 }, (_, i) => ({ name: 'topic/reports/daily/part-' + i, size: 1 }));
   const join = t.mock.method(path, 'join');
@@ -432,7 +432,7 @@ test('inventory verifies declared file and alias sizes while accepting historica
 });
 
 test('manifest file records look up validated names without rebuilding their directory paths', async t => {
-  const { to } = fixture(t);
+  const to = process.cwd();
   const folder = path.join(to, 'topic');
   const entries = Array.from({ length: 40 }, (_, i) => ({ name: 'topic/deep/group/' + i, size: 1 }));
   const files = Object.fromEntries(entries.map(({ name }, i) => [
@@ -485,7 +485,8 @@ test('flattens a historical evidence ZIP into evidence/ and rejects a conflictin
   assert.deepEqual(fs.readdirSync(evidence), ['old.txt']);
   assert.equal(fs.readFileSync(path.join(evidence, 'old.txt'), 'utf8'), 'keep');
   fs.writeFileSync(path.join(evidence, 'old.txt'), data);
-  const result = await expandArchive({ ...opts, evidenceZip: true });
+  const result = await expandArchive({ ...opts, evidenceZip: true, includeHashes: false });
+  assert.equal(Object.hasOwn(result, 'hashes'), false);
   assert.deepEqual(result.writtenPaths, [path.join(evidence, 'new.txt')]);
   assert.equal(result.skippedIdentical, 1);
 });

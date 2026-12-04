@@ -61,12 +61,15 @@ export async function writeZip(target, entries) {
   const finished = pipeline(writer.outputStream, out);
   try {
     let bufferBudget = 1024 * 1024;
+    let directDeflates = 4;
     for (const entry of entries) {
-      // Bound direct writes across the archive since addBuffer does not wait for output backpressure.
-      if (entry.compress === false && Buffer.isBuffer(entry.data) &&
+      // addBuffer avoids the streaming transforms but starts deflate immediately.
+      // Bound both queued bytes and simultaneous compressors for in-memory entries.
+      if ((entry.compress === false || directDeflates > 0) && Buffer.isBuffer(entry.data) &&
           entry.data.length <= 64 * 1024 && entry.data.length <= bufferBudget) {
-        writer.addBuffer(entry.data, entry.name, { compress: false, mtime: entry.mtime });
+        writer.addBuffer(entry.data, entry.name, { compress: entry.compress ?? true, mtime: entry.mtime });
         bufferBudget -= entry.data.length;
+        if (entry.compress !== false) directDeflates--;
         continue;
       }
       const stat = entry.data === undefined ? fs.statSync(entry.path) : undefined;

@@ -16,14 +16,18 @@ import { worktreeFixture } from './worktree-fixture.mjs';
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
 const run = promisify(execFile);
 
-function fixture(t) {
+function fixture(t, { gitCheckout = true } = {}) {
   const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-slot-migration-')));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const registry = path.join(tmp, 'registry');
   const repo = path.join(tmp, 'repo');
   const git = (...args) => execFileSync('git', args, { cwd: tmp, encoding: 'utf8' }).trim();
-  fs.mkdirSync(repo);
-  copyEmptyGitDir(repo);
+  if (gitCheckout) {
+    fs.mkdirSync(repo);
+    copyEmptyGitDir(repo);
+  } else {
+    fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+  }
   const env = { ...process.env, BDD_LOOPBACK_REGISTRY_DIR: registry };
   const allocate = async (...args) => {
     const { stdout } = await run(process.execPath, [cli, 'loopback-slot', ...args], { cwd: repo, env });
@@ -56,7 +60,7 @@ test('ordinary checkout keeps default localhost and port validation happens befo
 });
 
 test('a writer that lost its native lock cannot publish a stale reservation', { skip: process.platform !== 'win32' }, async t => {
-  const { repo, registry } = fixture(t);
+  const { repo, registry } = fixture(t, { gitCheckout: false });
   const gitDir = path.join(repo, '.git');
   const ledger = path.join(registry, 'reservations.json');
   const marker = path.join(gitDir, 'bdd-loopback-slot');
@@ -248,10 +252,15 @@ test('worktree preparation isolates sessions and uses a bindable port on collisi
 
   const main = await prepare(repo, '4200');
   assert.deepEqual(JSON.parse(fs.readFileSync(main.configPath, 'utf8')).browser.launchOptions.args, []);
-  const marker = checkout => path.join(fixture.git('-C', checkout, 'rev-parse', '--absolute-git-dir'), 'bdd-loopback-slot');
-  fs.writeFileSync(marker(b), String(configured.preflight.slot));
+  function marker(checkout) {
+    const pointer = fs.readFileSync(path.join(checkout, '.git'), 'utf8').trimEnd();
+    assert.ok(pointer.startsWith('gitdir: '), 'expected a linked worktree');
+    return path.resolve(checkout, pointer.slice('gitdir: '.length), 'bdd-loopback-slot');
+  }
+  const markerB = marker(b);
+  fs.writeFileSync(markerB, String(configured.preflight.slot));
   await assert.rejects(fixture.bdd(a, 'loopback-slot'), /重複/);
-  fs.writeFileSync(marker(b), '254');
+  fs.writeFileSync(markerB, '254');
   fs.writeFileSync(marker(a), '1');
   await assert.rejects(fixture.bdd(a, 'loopback-slot'), /無效/);
 });

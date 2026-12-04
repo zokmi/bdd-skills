@@ -645,21 +645,23 @@ test('approved assignments account for the entire plan even when the caller omit
   assert.match(stale.issues.join('\n'), /Result approved plan digest/);
 });
 
-test('summary batches historical Features across groups and isolates a missing path or ID', t => {
+test('summary batches historical Features and isolates missing paths, IDs, invalid encodings and mismatched blobs', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-summary-history-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const repo = path.join(root, 'checkout');
   fs.mkdirSync(repo);
   const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
   copyEmptyGitDir(repo);
-  const features = ['one.feature', '中文 two.feature', 'three.feature', 'absent.feature'];
-  const ids = ['AA-01', 'AA-02', 'AA-03', 'AA-04'];
+  const features = ['one.feature', '中文 two.feature', 'three.feature', 'absent.feature', 'bad-encoding.feature'];
+  const ids = ['AA-01', 'AA-02', 'AA-03', 'AA-04', 'AA-05'];
   for (const [i, feature] of features.slice(0, 3).entries()) {
     fs.writeFileSync(path.join(repo, feature), '@' + ids[i] + '\nScenario: At the tested revision\n');
   }
+  fs.writeFileSync(path.join(repo, 'bad-encoding.feature'), Buffer.concat([Buffer.from('@AA-01\nScenario: '), Buffer.from([0xff])]));
   git('add', '.');
   git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'features');
   const head = git('rev-parse', 'HEAD');
+  const firstBlob = git('rev-parse', head + ':' + features[0]);
   // The working tree has the missing ID/path. Only committed contents may satisfy this plan.
   fs.writeFileSync(path.join(repo, features[2]), '@AA-99\nScenario: New ID');
   fs.writeFileSync(path.join(repo, features[3]), '@AA-04\nScenario: New file');
@@ -684,7 +686,8 @@ test('summary batches historical Features across groups and isolates a missing p
     write(path.join(dir, 'result.json'), { ...result, groupId, approvedPlanSha256: sha256,
       scenarios: [{ ...result.scenarios[0], feature, id, kind, evidence: ['REPORT.md'] }], artifacts: { report: 'REPORT.md', masking: null } });
     write(path.join(dir, 'verification.json'), { rounds: [{ revision, head, repo: { name: 'checkout', url: '' }, dirtyPaths: [],
-      scenarios: [{ path: feature, ids: [id], role: kind }], result: { passed: 1, failed: 0, blocked: 0, notRun: 0 } }] });
+      scenarios: [{ path: feature, ids: [id], role: kind, blob: feature === features[0] ? firstBlob : undefined }],
+      result: { passed: 1, failed: 0, blocked: 0, notRun: 0 } }] });
     fs.writeFileSync(path.join(dir, 'REPORT.md'), 'Checked list');
     return file;
   });
@@ -693,13 +696,14 @@ test('summary batches historical Features across groups and isolates a missing p
     ...files.flatMap(f => ['--assignment', f])], { encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: trace } });
   assert.equal(run.status, 1, run.stderr || run.stdout);
   const summary = JSON.parse(run.stdout);
-  assert.deepEqual(summary.scenarios.map(s => s.status), ['passed', 'passed', 'not-run', 'not-run']);
+  assert.deepEqual(summary.scenarios.map(s => s.status), ['passed', 'passed', 'not-run', 'not-run', 'not-run']);
   assert.ok(summary.issues.some(issue => issue.includes('AA-99')));
   assert.ok(summary.issues.some(issue => issue.includes('absent.feature')));
+  assert.ok(summary.issues.some(issue => issue.startsWith('team-4: Invalid UTF-8 in Feature')));
   const calls = fs.readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
     .filter(event => event.event === 'start' && event.argv.includes('cat-file'));
   assert.equal(calls.filter(event => event.argv.includes('--batch')).length, 1);
-  assert.equal(calls.length, 1, 'a path absent from ls-tree requires no individual content query');
+  assert.equal(calls.length, 1, 'a malformed blob or an absent path must not trigger individual content queries');
 
   // An older result can spell a valid revision:path with ./ even though it
   // differs from the approved assignment. Git still resolves the original name.
@@ -707,6 +711,24 @@ test('summary batches historical Features across groups and isolates a missing p
   const resultFile = path.join(firstDir, 'result.json');
   const verificationFile = path.join(firstDir, 'verification.json');
   const savedResult = JSON.parse(fs.readFileSync(resultFile)), savedRound = JSON.parse(fs.readFileSync(verificationFile));
+  const changedRound = structuredClone(savedRound);
+  changedRound.rounds[0].scenarios[0].blob = git('rev-parse', head + ':' + features[1]);
+  write(verificationFile, changedRound);
+  const wrongBlob = summarize(files.slice(0, 2), path.join(root, 'wrong-blob'));
+  assert.deepEqual(wrongBlob.scenarios.slice(0, 2).map(s => s.status), ['not-run', 'passed']);
+  assert.ok(wrongBlob.issues.some(issue => issue.startsWith('team-0: Recorded Feature blob differs')));
+  changedRound.rounds[0].scenarios[0].blob = firstBlob.toUpperCase();
+  changedRound.rounds[0].repo.url = '.git';
+  write(verificationFile, changedRound);
+  assert.ok(summarize([files[0]], path.join(root, 'absent-remote')).issues.includes('team-0: Verification repo differs from assignment'));
+  git('remote', 'add', 'origin', 'https://EXAMPLE.invalid/Team/repo.git');
+  changedRound.rounds[0].repo.url = 'https://example.invalid/Team/repo';
+  write(verificationFile, changedRound);
+  assert.equal(summarize([files[0]], path.join(root, 'equivalent-remote')).scenarios[0].status, 'passed');
+  changedRound.rounds[0].repo.url = 'https://example.invalid/team/repo';
+  write(verificationFile, changedRound);
+  assert.ok(summarize([files[0]], path.join(root, 'different-remote')).issues.includes('team-0: Verification repo differs from assignment'));
+  git('remote', 'remove', 'origin');
   const legacyName = './' + features[0];
   const legacyResult = structuredClone(savedResult), legacyRound = structuredClone(savedRound);
   legacyResult.scenarios[0].feature = legacyRound.rounds[0].scenarios[0].path = legacyName;
@@ -715,6 +737,12 @@ test('summary batches historical Features across groups and isolates a missing p
   const legacy = summarize(files, path.join(root, 'legacy-spelling'));
   assert.ok(legacy.issues.includes('Unexpected result scenario: ' + legacyName + '|' + ids[0]));
   assert.ok(!legacy.issues.some(issue => issue.startsWith('team-0:')), legacy.issues.join('\n'));
+  legacyResult.scenarios[0].feature = legacyRound.rounds[0].scenarios[0].path = 'bad-encoding.feature';
+  delete legacyRound.rounds[0].scenarios[0].blob;
+  write(resultFile, legacyResult);
+  write(verificationFile, legacyRound);
+  const damaged = summarize(files, path.join(root, 'invalid-historical-encoding'));
+  assert.ok(damaged.issues.some(issue => issue.startsWith('team-0: Invalid UTF-8 in Feature')));
   write(resultFile, savedResult);
   write(verificationFile, savedRound);
 
@@ -732,11 +760,11 @@ test('summary batches historical Features across groups and isolates a missing p
   write(blockedFile, blocked);
   const partialTrace = path.join(root, 'partial-trace');
   const partial = spawnSync(process.execPath, [cli, 'parallel-summary', '--output-dir', path.join(root, 'partial'),
-    ...files.flatMap(f => ['--assignment', f])], { encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: partialTrace } });
+    ...files.slice(0, 4).flatMap(f => ['--assignment', f])], { encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: partialTrace } });
   assert.equal(partial.status, 1, partial.stderr);
   const detail = JSON.parse(partial.stdout);
-  assert.deepEqual(detail.scenarios.map(s => s.status), ['passed', 'not-run', 'not-run', 'blocked']);
-  assert.deepEqual(detail.issues.map(s => s.split(':')[0]), ['team-1', 'Missing or unacceptable scenario result',
+  assert.deepEqual(detail.scenarios.map(s => s.status), ['passed', 'not-run', 'not-run', 'blocked', 'not-run']);
+  assert.deepEqual(detail.issues.map(s => s.split(':')[0]), ['Missing approved group', 'team-1', 'Missing or unacceptable scenario result',
     'team-2', 'Missing or unacceptable scenario result', 'team-3', 'team-3']);
   const reads = fs.readFileSync(partialTrace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
     .filter(event => event.event === 'start' && event.argv.includes('cat-file')).map(event => event.argv);

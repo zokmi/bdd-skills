@@ -5,10 +5,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { captureApprovedRevision } from './approved-revision.mjs';
 import { hasEngineeringCoverage, validateEngineeringChecks } from './engineering-checks.mjs';
-import { readGitBlobs } from './git-blobs.mjs';
+import { readGitBlob, readGitBlobs } from './git-blobs.mjs';
 import { commit, repoRoot } from './git-changes.mjs';
 import { checkScenarioIds, readDeclaredScenarioIds } from './module-index.mjs';
-import { readContract } from './parallel-contracts.mjs';
 import { checkoutMetadata, git, repoIdentity, sameRemoteUrl, treeEntriesAt, dirtyPaths, selectedCommitPaths, testedChanges, commitInfo, mapCommits, reachableCommits } from './verification-git.mjs';
 import { captureWorktreeSnapshot, pinWorktreeSnapshot } from './worktree-snapshot.mjs';
 import { readVerificationDocument } from './verification-round.mjs';
@@ -123,7 +122,7 @@ function scenarioRecords(root, selections, tree, historicalHead) {
       // Non-blobs, missing files and legacy path spellings retain Git's revision:path semantics.
       available = historical.get(blob) ?? legacyPaths.get(rel);
       if (!available) {
-        available = readDeclaredScenarioIds(git(root, ['cat-file', 'blob', historicalHead + ':' + rel]));
+        available = readDeclaredScenarioIds(readGitBlob(root, historicalHead + ':' + rel));
         legacyPaths.set(rel, available);
       }
     } else {
@@ -139,7 +138,8 @@ function intOption(value, name) {
   return Number(value);
 }
 
-function assignedSources(file, ids, root, currentHead, head) {
+async function assignedSources(file, ids, root, currentHead, head) {
+  const { readContract } = await import('./parallel-contracts.mjs');
   const { target, engineeringChecks = [] } = readContract(file, 'assignment');
   const checkout = fs.realpathSync.native(root);
   const exactWorkDir = target.workDir === target.repo || (target.workDir === root && root === checkout);
@@ -174,7 +174,7 @@ async function record(file, opts) {
   };
   const head = checkout.testedHead ?? resolveCommit(opts.head || 'HEAD');
   const sources = opts['engineering-assignment']
-    ? assignedSources(opts['engineering-assignment'], opts['engineering-check'], root, currentHead, head) : [];
+    ? await assignedSources(opts['engineering-assignment'], opts['engineering-check'], root, currentHead, head) : [];
   let revision;
   if (opts['capture-revision']) {
     // A clean status pinned to this HEAD already describes the initial revision.

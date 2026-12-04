@@ -4,15 +4,23 @@ const batchBytes = 8 * 1024 * 1024;
 // The existing single-blob Git reader accepts up to 64 MiB per Feature.
 const maxBlobBytes = 64 * 1024 * 1024;
 
-function* readBatch(repo, entries, requests, outputBytes, shareDuplicateBytes) {
-  const result = spawnSync('git', ['-C', repo, '--no-optional-locks', 'cat-file', '--batch'], {
-    input: [...requests.keys()].join('\n') + '\n', windowsHide: true,
-    maxBuffer: Math.max(outputBytes, 64 * 1024),
+function catFile(repo, args, options) {
+  const result = spawnSync('git', ['-C', repo, '--no-optional-locks', '-c', 'core.quotepath=false', 'cat-file', ...args], {
+    windowsHide: true, ...options,
   });
   if (result.error) throw result.error;
-  if (result.status !== 0) throw new Error(result.stderr.toString('utf8').trim() || 'git cat-file --batch failed');
+  if (result.status !== 0) throw new Error(result.stderr.toString('utf8').trim() || 'git cat-file ' + args[0] + ' failed');
+  return result.stdout;
+}
 
-  const output = result.stdout;
+export function readGitBlob(repo, revisionPath) {
+  return catFile(repo, ['blob', revisionPath], { maxBuffer: maxBlobBytes });
+}
+
+function* readBatch(repo, entries, requests, outputBytes, shareDuplicateBytes) {
+  const output = catFile(repo, ['--batch'], {
+    input: [...requests.keys()].join('\n') + '\n', maxBuffer: Math.max(outputBytes, 64 * 1024),
+  });
   if (output.length !== outputBytes) throw new Error('Unexpected git cat-file batch length');
   let offset = 0;
   for (const request of requests.values()) {

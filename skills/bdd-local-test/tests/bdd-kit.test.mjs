@@ -185,8 +185,17 @@ test('CLI reads BOM config and isolated preflight port mappings', async (t) => {
   }));
   const run = (...args) => spawnSync(process.execPath, [path.join(scripts, 'route-snippet.mjs'), ...args],
     { cwd, encoding: 'utf8' });
-  const result = run('127.0.0.3');
-  assert.equal(result.status, 0, result.stderr);
+  const originalDir = process.cwd();
+  const output = t.mock.method(console, 'log', () => {});
+  try {
+    process.chdir(cwd);
+    routeSnippet(['127.0.0.3']);
+    assert.match(output.mock.calls[0].arguments[0], /127\.0\.0\.3/);
+    assert.throws(() => routeSnippet(['127.0.0.1']), /Slot IP/);
+  } finally {
+    process.chdir(originalDir);
+    output.mock.restore();
+  }
   const file = path.join(cwd, 'prepare.json');
   fs.writeFileSync(file, JSON.stringify({
     preflight: { isolated: true, ip: routeSettings.ip }, portMappings: routeSettings.portMappings,
@@ -197,7 +206,6 @@ test('CLI reads BOM config and isolated preflight port mappings', async (t) => {
   await vm.runInNewContext(prepared.stdout, { URL })({ context: () => fixture.context });
   await fixture.visit('https://localhost:82/');
   assert.equal(fixture.events[0][1], 'https://127.0.0.3:83/');
-  assert.equal(run('127.0.0.1').status, 2);
   assert.throws(() => routeSnippet(['--prepared']), /Usage:/);
   fs.writeFileSync(file, '{}');
   assert.throws(() => routeSnippet(['--prepared', file]), /isolated preflight/);
@@ -328,8 +336,12 @@ test('login uses mapped explicit/env inputs, stores only in temp, and API never 
     response.emit('data', Buffer.from(JSON.stringify(result)));
     response.emit('end');
   });
+  const previousPassword = process.env[env];
   process.env[env] = 'fixture-placeholder';
-  t.after(() => { delete process.env[env]; });
+  t.after(() => {
+    if (previousPassword === undefined) delete process.env[env];
+    else process.env[env] = previousPassword;
+  });
   const dir = temp(t);
   const api = createApi({
     ip: '127.0.0.2', tokenDir: dir, ports: { test: { port: 8080, protocol: 'http' } },
@@ -356,13 +368,22 @@ test('login uses mapped explicit/env inputs, stores only in temp, and API never 
 });
 
 test('timeout is a total deadline even if HTTP response keeps producing data', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let stream, closed = false;
   mockHttp(t, (_url, _options, _body, response) => {
-    const timer = setInterval(() => response.emit('data', Buffer.from('partial')), 10);
-    response.once('close', () => clearInterval(timer));
-    t.after(() => clearInterval(timer));
+    stream = response;
+    stream.once('close', () => { closed = true; });
   });
   const api = createApi({ ip: '127.0.0.2', timeoutMs: 120 });
-  await assert.rejects(api.call('none', 'GET', 'http://127.0.0.2:8080/'), /timed out after 120ms/);
+  const deadline = assert.rejects(api.call('none', 'GET', 'http://127.0.0.2:8080/'), /timed out after 120ms/);
+  for (const ms of [60, 59]) {
+    t.mock.timers.tick(ms);
+    stream.emit('data', Buffer.from('partial'));
+    assert.equal(closed, false);
+  }
+  t.mock.timers.tick(1);
+  assert.equal(closed, true);
+  await deadline;
 });
 
 test('API reuses the slot connection per client and can release it before a service restart', async t => {

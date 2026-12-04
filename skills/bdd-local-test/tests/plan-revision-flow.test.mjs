@@ -11,6 +11,7 @@ import { captureApprovedRevision } from '../scripts/lib/approved-revision.mjs';
 import { buildQualityPlan, qualityPlan } from '../scripts/lib/quality-plan.mjs';
 import { parallelPlan } from '../scripts/lib/parallel-plan.mjs';
 import { parallelSummary, summarize } from '../scripts/lib/parallel-summary.mjs';
+import { localVerification } from './verification-fixture.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
 const examples = ['assignment', 'result'].map(contractExample);
@@ -190,7 +191,7 @@ function repositorySeed() {
   }
 }
 
-function fixture(t, { cliDispatch = false } = {}) {
+function fixture(t) {
   const baseline = repositorySeed();
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-plan-revision-'));
   t.after(() => removeFixture(temp));
@@ -220,8 +221,7 @@ function fixture(t, { cliDispatch = false } = {}) {
   delete template.approvedPlan;
   save(templateFile, template);
   save(planFile, plan);
-  function call(name, command, code, options) {
-    if (cliDispatch) return invoke(code, name, ...options);
+  function call(command, code, options) {
     const output = t.mock.method(console, code === 2 ? 'error' : 'log', () => {});
     try {
       assert.equal(command(options), code, options.join(' '));
@@ -231,43 +231,44 @@ function fixture(t, { cliDispatch = false } = {}) {
       output.mock.restore();
     }
   }
-  const usePlan = (code, ...args) => call('parallel-plan', parallelPlan, code, ['--plan', planFile, ...args]);
-  const summarize = (code, dir) => JSON.parse(call('parallel-summary', parallelSummary, code,
+  const usePlan = (code, ...args) => call(parallelPlan, code, ['--plan', planFile, ...args]);
+  const summarize = (code, dir) => JSON.parse(call(parallelSummary, code,
     ['--assignment', assignedFile, '--output-dir', path.join(temp, dir)]));
-  function record(assignment, capture = true) {
+  const verify = localVerification(t, repo, outputDir);
+  async function record(assignment, capture = true) {
     save(assignedFile, assignment);
-    const round = JSON.parse(invokeFrom(repo, 0, 'verification', '--record', '--dir', outputDir,
+    const receipt = await verify(0, '--record', '--brief',
       '--head', assignment.target.head, '--commits', assignment.target.head, '--changed-scenarios', feature,
-      '--passed', '1', ...(capture ? ['--capture-revision'] : [])));
-    const { rounds } = JSON.parse(fs.readFileSync(path.join(outputDir, 'verification.json'), 'utf8'));
+      '--passed', '1', ...(capture ? ['--capture-revision'] : []));
     fs.writeFileSync(path.join(outputDir, 'REPORT.md'), 'Result observed\n');
     save(path.join(coord, 'result.json'), { ...r, approvedPlanSha256: assignment.approvedPlan.sha256,
-      verification: { path: 'verification.json', roundIndex: rounds.length - 1 },
+      verification: { path: 'verification.json', roundIndex: receipt.roundIndex },
       artifacts: { report: 'REPORT.md', masking: null }, resourceStates: [],
       scenarios: r.scenarios.map(s => ({ ...s, evidence: ['REPORT.md'] })),
     });
-    return round;
+    return receipt;
   }
   return { temp, repo, source, git, commit, revision, group, plan, planFile, template, templateFile, assignedFile, record, usePlan, summarize };
 }
 
-test('live dispatch binds the reviewed checkout, historical summary uses the recorded candidate', t => {
-  const f = fixture(t, { cliDispatch: true });
+test('live dispatch binds the reviewed checkout, historical summary uses the recorded candidate', async t => {
+  const f = fixture(t);
   assert.ok(f.usePlan(0, '--report').includes(f.group.revision.head));
-  const assigned = JSON.parse(f.usePlan(0, '--template', f.templateFile));
-  f.record(assigned, false);
+  const assigned = JSON.parse(invoke(0, 'parallel-plan', '--plan', f.planFile, '--template', f.templateFile));
+  await f.record(assigned, false);
   const missingSnapshot = f.summarize(1, 'missing-recorded-snapshot');
   assert.equal(missingSnapshot.counts['not-run'], 1);
   assert.match(missingSnapshot.issues.join('\n'), /revision/i);
   assert.deepEqual(JSON.parse(f.usePlan(0, '--assignment', f.assignedFile)).issues, []);
   const untracked = path.join(f.repo, 'untracked-service.js');
   fs.writeFileSync(untracked, 'changed after dispatch\n');
-  const dirtyRound = f.record(assigned);
+  const receipt = await f.record(assigned);
+  const dirtyRound = JSON.parse(fs.readFileSync(receipt.verificationPath, 'utf8')).rounds[receipt.roundIndex];
   assert.deepEqual(dirtyRound.dirtyPaths, []);
   assert.notEqual(dirtyRound.revision.dirtySha256, f.group.revision.dirtySha256);
   assert.equal(f.summarize(1, 'unreviewed-working-changes').counts['not-run'], 1);
   fs.unlinkSync(untracked);
-  f.record(assigned);
+  await f.record(assigned);
   const other = path.join(f.temp, 'other-worktree');
   f.git('worktree', 'add', '--detach', '-q', other, f.group.revision.head);
   save(f.templateFile, { ...f.template, target: { ...f.template.target, workDir: other } });
@@ -278,20 +279,22 @@ test('live dispatch binds the reviewed checkout, historical summary uses the rec
   fs.writeFileSync(f.source, 'committed change\n');
   f.commit();
   const head = f.git('rev-parse', 'HEAD');
-  assert.match(f.usePlan(2, '--report'), /revision/i);
+  assert.match(invoke(2, 'parallel-plan', '--plan', f.planFile, '--report'), /revision/i);
   assert.match(f.usePlan(2, '--template', f.templateFile), /revision/i);
   assert.match(f.usePlan(1, '--assignment', f.assignedFile), /revision/i);
-  assert.equal(f.summarize(0, 'historical').eligibleForReview, true);
-  f.record({ ...assigned, target: { ...assigned.target, head } });
+  const historical = JSON.parse(invoke(0, 'parallel-summary', '--assignment', f.assignedFile,
+    '--output-dir', path.join(f.temp, 'historical')));
+  assert.equal(historical.eligibleForReview, true);
+  await f.record({ ...assigned, target: { ...assigned.target, head } });
   const changedSubmission = f.summarize(1, 'unreviewed-head');
   assert.equal(changedSubmission.eligibleForReview, false);
   assert.equal(changedSubmission.counts['not-run'], 1);
 });
 
-test('old v2 records cannot turn an ID absent at the recorded commit into passing evidence', t => {
+test('old v2 records cannot turn an ID absent at the recorded commit into passing evidence', async t => {
   const f = fixture(t);
   const a = JSON.parse(f.usePlan(0, '--template', f.templateFile));
-  f.record(a);
+  await f.record(a);
   // Older recorders trusted the explicit ID in <feature>::<ID>.
   f.plan.contractVersion = 2;
   delete f.plan.scope;
@@ -334,7 +337,7 @@ test('dirty candidate dispatch rejects changes of content even with the same HEA
   assert.match(f.usePlan(1, '--assignment', f.assignedFile), /revision/i);
 });
 
-test('plan and recording reject scenario IDs absent from the tested feature', t => {
+test('plan and recording reject scenario IDs absent from the tested feature', async t => {
   const f = fixture(t);
   const scenario = f.group.scenarios[0];
   const { head } = f.group.revision;
@@ -345,36 +348,40 @@ test('plan and recording reject scenario IDs absent from the tested feature', t 
   assert.match(f.usePlan(2, '--template', f.templateFile), /SS-99/);
   save(f.assignedFile, assigned);
   assert.match(f.usePlan(1, '--assignment', f.assignedFile), /SS-99/);
-  const record = (code, selection, scope = ['--base', 'HEAD']) => invokeFrom(f.repo, code,
-    'verification', '--record', '--dir', f.template.outputDir, '--regression-scenarios', selection, ...scope);
-  assert.match(record(2, scenario.feature + '::SS-99'), /SS-99/);
+  const verify = localVerification(t, f.repo, f.template.outputDir);
+  const record = (selection, scope = ['--base', 'HEAD']) =>
+    verify(0, '--record', '--regression-scenarios', selection, ...scope);
+  assert.match(invokeFrom(f.repo, 2, 'verification', '--record', '--dir', f.template.outputDir,
+    '--regression-scenarios', scenario.feature + '::SS-99', '--base', 'HEAD'), /SS-99/);
   assert.equal(fs.existsSync(path.join(f.template.outputDir, 'verification.json')), false);
   const file = path.join(f.repo, scenario.feature);
   fs.writeFileSync(file, '@SS-99\nDémonstration: legacy title\n@SS-77\nNotes: instructions\n@SS-78\nGiven data: one item\n@SS-79\n');
   f.commit();
-  assert.match(record(2, scenario.feature + '::SS-99', ['--head', head, '--base', head]), /SS-99/);
-  const historical = JSON.parse(record(0, scenario.feature + '::SS-13', ['--head', head, '--commits', head]));
+  await assert.rejects(record(scenario.feature + '::SS-99', ['--head', head, '--base', head]), /SS-99/);
+  const historical = await record(scenario.feature + '::SS-13', ['--head', head, '--commits', head]);
   assert.deepEqual(historical.commits.map(commit => commit.sha), [head]);
   assert.deepEqual(historical.scenarios[0].ids, ['SS-13']);
   f.group.revision = f.revision();
   save(f.planFile, f.plan);
   assert.match(f.usePlan(0, '--report'), /SS-99/);
-  assert.deepEqual(JSON.parse(record(0, scenario.feature + '::SS-99')).scenarios[0].ids, ['SS-99']);
-  assert.deepEqual(JSON.parse(record(0, scenario.feature)).scenarios[0].ids, ['SS-99']);
+  assert.deepEqual((await record(scenario.feature + '::SS-99')).scenarios[0].ids, ['SS-99']);
+  assert.deepEqual((await record(scenario.feature)).scenarios[0].ids, ['SS-99']);
   const missingIds = ['SS-77', 'SS-78', 'SS-79'];
-  const recordError = record(2, scenario.feature + '::' + missingIds.join(','));
+  await assert.rejects(record(scenario.feature + '::' + missingIds.join(',')), error => {
+    for (const id of missingIds) assert.match(error.message, new RegExp(id));
+    return true;
+  });
   f.plan.groups = missingIds.map((id, index) => ({
     ...f.group, groupId: 'group-' + (index + 1), scenarios: [{ ...scenario, id }],
   }));
   save(f.planFile, f.plan);
   const reportError = f.usePlan(2, '--report');
   for (const id of missingIds) {
-    assert.match(recordError, new RegExp(id));
     assert.match(reportError, new RegExp(id));
   }
 });
 
-test('dispatch and summary use the physical checkout when directory names differ only in case', t => {
+test('dispatch and summary use the physical checkout when directory names differ only in case', async t => {
   const f = fixture(t);
   const other = path.join(f.temp, 'Product');
   const assigned = JSON.parse(f.usePlan(0, '--template', f.templateFile));
@@ -382,13 +389,13 @@ test('dispatch and summary use the physical checkout when directory names differ
   save(f.templateFile, { ...f.template, target });
   if (fs.existsSync(other)) {
     // Both spellings resolve to the same existing directory on this filesystem.
-    f.record(JSON.parse(f.usePlan(0, '--template', f.templateFile)));
+    await f.record(JSON.parse(f.usePlan(0, '--template', f.templateFile)));
     assert.equal(f.summarize(0, 'case-alias').eligibleForReview, true);
     return;
   }
   fs.cpSync(f.repo, other, { recursive: true });
   assert.match(f.usePlan(2, '--template', f.templateFile), /workDir/);
-  f.record({ ...assigned, target });
+  await f.record({ ...assigned, target });
   assert.match(f.summarize(1, 'other-checkout').issues.join('\n'), /workDir/);
 
   f.plan.groups.push({ ...f.group, groupId: 'other', repo: other });
@@ -397,14 +404,14 @@ test('dispatch and summary use the physical checkout when directory names differ
   assert.match(f.usePlan(2, '--report'), /Candidate revision changed for group other/);
 });
 
-test('v1 plan records remain readable and fresh dispatch requires a candidate-bound plan', t => {
+test('v1 plan records remain readable and fresh dispatch requires a candidate-bound plan', async t => {
   const f = fixture(t);
   f.plan.contractVersion = 1;
   delete f.plan.scope;
   delete f.group.revision;
   save(f.planFile, f.plan);
   const sha256 = createHash('sha256').update(fs.readFileSync(f.planFile)).digest('hex');
-  f.record({ ...f.template, scenarios: f.group.scenarios, approvedPlan: { path: f.planFile, sha256 } }, false);
+  await f.record({ ...f.template, scenarios: f.group.scenarios, approvedPlan: { path: f.planFile, sha256 } }, false);
   for (const args of [['--template', f.templateFile], ['--report'], ['--assignment', f.assignedFile]]) {
     assert.match(f.usePlan(2, ...args), /v1.*revision/i);
   }
@@ -414,13 +421,13 @@ test('v1 plan records remain readable and fresh dispatch requires a candidate-bo
   assert.match(fs.readFileSync(path.join(f.temp, 'legacy', 'SUMMARY.md'), 'utf8'), /v1.*candidate/i);
 });
 
-test('v2 results remain reviewable but cannot be dispatched without declaring the selection scope', t => {
+test('v2 results remain reviewable but cannot be dispatched without declaring the selection scope', async t => {
   const f = fixture(t);
   f.plan.contractVersion = 2;
   delete f.plan.scope;
   save(f.planFile, f.plan);
   const sha256 = createHash('sha256').update(fs.readFileSync(f.planFile)).digest('hex');
-  f.record({ ...f.template, scenarios: f.group.scenarios, approvedPlan: { path: f.planFile, sha256 } });
+  await f.record({ ...f.template, scenarios: f.group.scenarios, approvedPlan: { path: f.planFile, sha256 } });
   for (const args of [['--template', f.templateFile], ['--report'], ['--assignment', f.assignedFile]]) {
     assert.match(f.usePlan(2, ...args), /v2.*batch selection/);
   }
