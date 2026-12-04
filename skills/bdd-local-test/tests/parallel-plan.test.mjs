@@ -682,11 +682,10 @@ test('report file publication rechecks the plan bytes after rendering', t => {
   const scenario = plan.groups[0].scenarios[0];
   scenario.assertions = Array(24).fill(scenario.assertions[0]);
   writeJson(file, plan);
-  const scenarioLabel = scenario.id + ' ' + scenario.feature;
   const replace = String.prototype.replace;
-  let escapedLabels = 0;
+  let escapedIds = 0;
   t.mock.method(String.prototype, 'replace', function(pattern, ...args) {
-    if (String(this) === scenarioLabel && pattern instanceof RegExp && pattern.source.startsWith('[&')) escapedLabels++;
+    if (String(this) === scenario.id && pattern instanceof RegExp && pattern.source.startsWith('[&')) escapedIds++;
     return replace.call(this, pattern, ...args);
   });
   fs.appendFileSync(file, ' '.repeat(2 * 1024 * 1024));
@@ -715,7 +714,7 @@ test('report file publication rechecks the plan bytes after rendering', t => {
   assert.equal(parallelPlan(['--plan', file, '--report', '--output', output]), 2);
   assert.match(message, /changed before publication/);
   assert.equal(completeReads, 1, 'only the initial JSON parse reads the entire plan');
-  assert.equal(escapedLabels, 1, 'all assertions use the same escaped scenario label');
+  assert.equal(escapedIds, 1, 'all assertions use the same escaped scenario ID');
   assert.ok(lengths.length >= 3 && lengths.every(n => n <= 1024 * 1024));
   assert.equal(receipt.mock.callCount(), 0);
   assert.equal(fs.existsSync(output), false);
@@ -843,7 +842,9 @@ test('batch comparison shares repeated paths and rechecks a retargeted directory
     return realpath(value);
   });
   const exists = t.mock.method(fs, 'existsSync');
-  assert.deepEqual(compareApprovedPlan(plan, records), []);
+  groups.map = () => { throw new Error('ordered group comparison rebuilt a lookup'); };
+  try { assert.deepEqual(compareApprovedPlan(plan, records), []); }
+  finally { delete groups.map; }
   assert.equal(lookups, 4, 'sample the checkout and plan once, then recheck both');
   assert.equal(exists.mock.callCount(), 0);
   exists.mock.restore();
@@ -997,6 +998,45 @@ test('invalid or ambiguous approved plans stop before assignments are created', 
     writeJson(file, bad);
     assert.throws(() => loadApprovedPlan(file), reason);
   }
+});
+
+test('review checks Feature paths inside the checkout and shares work for IDs from the same Feature', t => {
+  const { dir, repo, file, plan, run } = fixture(t);
+  const [first, second] = plan.groups;
+  first.scenarios.push(second.scenarios[0]);
+  plan.groups = [first];
+  const link = path.join(repo, 'linked-spec');
+  const logical = 'linked-spec/list.feature';
+  for (const scenario of first.scenarios) scenario.feature = logical;
+  fs.appendFileSync(path.join(repo, '.git/info/exclude'), '\n/linked-spec\n');
+  const type = process.platform === 'win32' ? 'junction' : 'dir';
+  fs.symlinkSync(path.dirname(path.join(repo, featurePath)), link, type);
+  writeJson(file, plan);
+  const keys = t.mock.method(JSON, 'stringify');
+  const escapes = t.mock.method(String.prototype, 'replace');
+  const filter = Array.prototype.filter;
+  let smallFilters = 0, report;
+  Array.prototype.filter = function (...args) {
+    if (this.length === 1 && /^OR-0[12]$/.test(this[0])) smallFilters++;
+    return filter.apply(this, args);
+  };
+  try { report = run('--report'); }
+  finally { Array.prototype.filter = filter; }
+  assert.equal(report.status, 0, report.stderr);
+  assert.ok(!keys.mock.calls.some(({ arguments: [value] }) => Array.isArray(value) && value[0] === logical));
+  assert.equal(smallFilters, 0);
+  assert.equal(escapes.mock.calls.filter(call => String(call.this) === logical).length, 1);
+  keys.mock.restore(); escapes.mock.restore();
+  const external = path.join(dir, 'external');
+  fs.mkdirSync(external);
+  fs.copyFileSync(path.join(repo, featurePath), path.join(external, 'list.feature'));
+  fs.unlinkSync(link);
+  fs.symlinkSync(external, link, type);
+  const reads = t.mock.method(fs, 'readFileSync');
+  const rejected = run('--report');
+  assert.equal(rejected.status, 2, rejected.stdout);
+  assert.match(rejected.stderr, /Feature resolves outside/);
+  assert.ok(!reads.mock.calls.some(call => String(call.arguments[0]).startsWith(external)));
 });
 
 test('same scenario cannot be dispatched twice through linked worktrees', t => {
