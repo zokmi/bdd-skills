@@ -6,7 +6,6 @@ import { createServer } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
-import { runPlaywrightCli } from './worktree-cli.mjs';
 
 const execute = promisify(execFile);
 const vaultScript = fileURLToPath(new URL('./test-account-vault.ps1', import.meta.url));
@@ -44,8 +43,9 @@ export async function withCredential(read, use) {
     await once(server, 'listening');
     return await use('http://127.0.0.1:' + server.address().port + ticket);
   } finally {
-    server.close();
+    const closed = new Promise(resolve => server.close(resolve));
     server.closeAllConnections();
+    await closed;
   }
 }
 
@@ -59,9 +59,12 @@ async function submitLogin(page, options, endpoint) {
   let submitted = false;
   try {
     // Element handles keep all operations on the confirmed document across navigations.
-    username = await page.locator(options.usernameSelector).elementHandle({ timeout });
-    password = await page.locator(options.passwordSelector).elementHandle({ timeout });
-    submit = await page.locator(options.submitSelector).elementHandle({ timeout });
+    const selectors = [options.usernameSelector, options.passwordSelector, options.submitSelector];
+    [username, password, submit] = await Promise.all(selectors.map(async selector => {
+      try { return await page.locator(selector).elementHandle({ timeout }); }
+      catch { return null; }
+    }));
+    if (!username || !password || !submit) return { status: 'login-error' };
     const valid = await submit.evaluate((button, args) => {
       const { user, pass, url } = args;
       if (location.href !== url || ![user, pass, button].every(element => element.isConnected)) return false;
@@ -95,9 +98,7 @@ async function submitLogin(page, options, endpoint) {
         await field.fill('', { timeout }).catch(() => {});
       }
     }
-    for (const handle of [username, password, submit].filter(Boolean)) {
-      await handle.dispose().catch(() => {});
-    }
+    await Promise.all([username, password, submit].filter(Boolean).map(handle => handle.dispose().catch(() => {})));
   }
 }
 
@@ -132,6 +133,7 @@ function parseAccountArgs([action, ...args]) {
 export async function testAccountCommand(args) {
   const { action, url, values } = parseAccountArgs(args);
   if (process.platform !== 'win32') throw new Error('Test-account storage requires Windows Credential Manager.');
+  if (action === 'save' && !process.stdin.isTTY) throw new Error('Run test-account save in an interactive terminal.');
   const common = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], {
     encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true,
   }).trim();
@@ -140,13 +142,13 @@ export async function testAccountCommand(args) {
   const vaultArgs = operation => ['-NoProfile', '-File', vaultScript, operation, target];
 
   if (action !== 'login') {
-    if (action === 'save' && !process.stdin.isTTY) throw new Error('Run test-account save in an interactive terminal.');
     const result = spawnSync(powershell, vaultArgs(action), { stdio: 'inherit' });
     if (result.status !== 0) throw new Error('Windows Credential Manager operation failed.');
     console.log(JSON.stringify({ status: action === 'save' ? 'saved' : 'forgotten' }));
     return 0;
   }
 
+  const { runPlaywrightCli } = await import('./worktree-cli.mjs');
   const read = async () => {
     const { stdout } = await execute(powershell, ['-NonInteractive', ...vaultArgs('read')], {
       windowsHide: true, encoding: 'utf8', timeout: 25000,
