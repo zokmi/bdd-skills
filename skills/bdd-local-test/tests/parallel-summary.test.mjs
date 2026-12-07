@@ -81,11 +81,9 @@ test('parallel summary checks masking hashes and verification rounds, deduplicat
   function run(name, code, extra = [], { trace, briefFields, cliDispatch = false } = {}) {
     const output = path.join(temp, name);
     const args = ['--output-dir', output, '--assignment', assignment, ...extra];
-    const result = trace || cliDispatch
-      ? spawnSync(process.execPath, [cli, 'parallel-summary', ...args], {
-        encoding: 'utf8', env: trace ? { ...process.env, GIT_TRACE2_EVENT: trace } : process.env,
-      })
-      : runParallelCommand(t, parallelSummary, args);
+    const result = cliDispatch
+      ? spawnSync(process.execPath, [cli, 'parallel-summary', ...args], { encoding: 'utf8' })
+      : runParallelCommand(t, parallelSummary, args, trace);
     assert.equal(result.status, code, result.stderr || result.stdout);
     if (code < 2) {
       const summaryPath = path.join(output, 'summary.json');
@@ -544,7 +542,9 @@ test('approved assignments account for the entire plan even when the caller omit
       ? spawnSync(process.execPath, [cli, 'parallel-summary', ...args], { encoding: 'utf8' })
       : runParallelCommand(t, parallelSummary, args);
     assert.equal(run.status, code, run.stderr || run.stdout);
-    return JSON.parse(run.stdout);
+    const output = JSON.parse(run.stdout);
+    if (name === 'implicit') assert.deepEqual(output, JSON.parse(fs.readFileSync(path.join(temp, name, 'summary.json'))));
+    return output;
   }
   const complete = summary('both', 0, files);
   assert.equal(complete.eligibleForReview, true);
@@ -580,18 +580,9 @@ test('approved assignments account for the entire plan even when the caller omit
   assert.equal(missing.nonPassing, undefined);
 
   function rejectedSummary(name, inputs) {
-    const output = path.join(temp, name);
-    const log = t.mock.method(console, 'log', () => {});
-    try {
-      const code = parallelSummary(['--output-dir', output, ...inputs.flatMap(file => ['--assignment', file])]);
-      assert.equal(code, 1, name);
-      assert.equal(log.mock.callCount(), 1, name);
-      const published = JSON.parse(fs.readFileSync(path.join(output, 'summary.json'), 'utf8'));
-      assert.deepEqual(JSON.parse(log.mock.calls[0].arguments[0]), published, name);
-      return published;
-    } finally {
-      log.mock.restore();
-    }
+    const rejected = summarize(inputs, path.join(temp, name));
+    assert.ok(rejected.issues.length, name);
+    return rejected;
   }
 
   const original = JSON.parse(fs.readFileSync(files[0], 'utf8'));
@@ -692,8 +683,8 @@ test('summary batches historical Features and isolates missing paths, IDs, inval
     return file;
   });
   const trace = path.join(root, 'trace');
-  const run = spawnSync(process.execPath, [cli, 'parallel-summary', '--output-dir', path.join(root, 'out'),
-    ...files.flatMap(f => ['--assignment', f])], { encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: trace } });
+  const run = runParallelCommand(t, parallelSummary, ['--output-dir', path.join(root, 'out'),
+    ...files.flatMap(f => ['--assignment', f])], trace);
   assert.equal(run.status, 1, run.stderr || run.stdout);
   const summary = JSON.parse(run.stdout);
   assert.deepEqual(summary.scenarios.map(s => s.status), ['passed', 'passed', 'not-run', 'not-run', 'not-run']);
@@ -759,8 +750,8 @@ test('summary batches historical Features and isolates missing paths, IDs, inval
   Object.assign(blocked.scenarios[0], { status: 'blocked', reason: 'no account', evidence: [] });
   write(blockedFile, blocked);
   const partialTrace = path.join(root, 'partial-trace');
-  const partial = spawnSync(process.execPath, [cli, 'parallel-summary', '--output-dir', path.join(root, 'partial'),
-    ...files.slice(0, 4).flatMap(f => ['--assignment', f])], { encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: partialTrace } });
+  const partial = runParallelCommand(t, parallelSummary, ['--output-dir', path.join(root, 'partial'),
+    ...files.slice(0, 4).flatMap(f => ['--assignment', f])], partialTrace);
   assert.equal(partial.status, 1, partial.stderr);
   const detail = JSON.parse(partial.stdout);
   assert.deepEqual(detail.scenarios.map(s => s.status), ['passed', 'not-run', 'not-run', 'blocked', 'not-run']);
