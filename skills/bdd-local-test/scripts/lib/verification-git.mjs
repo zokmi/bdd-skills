@@ -274,7 +274,7 @@ function changedPaths(root, shas, rangeDiff, { subjects, roots, emptyCommits }) 
 // Keep native Git command lines below the Windows argument length limit.
 export function* pathspecBatches(paths, { distinct = false } = {}) {
   let batch = [], size = 0;
-  for (const p of distinct ? paths : new Set(paths)) {
+  for (const p of distinct || paths instanceof Set ? paths : new Set(paths)) {
     if (size + p.length > 12000 && batch.length) { yield batch; batch = []; size = 0; }
     batch.push(p);
     size += p.length + 3;
@@ -283,10 +283,14 @@ export function* pathspecBatches(paths, { distinct = false } = {}) {
 }
 
 export function treeEntriesAt(root, head, paths, { includeSizes = false } = {}) {
-  const blobs = Object.fromEntries(paths.map(p => [p, null]));
+  const uniquePaths = paths instanceof Set ? paths : new Set(paths);
+  function* missingEntries() {
+    for (const name of uniquePaths) yield [name, null];
+  }
+  const blobs = Object.fromEntries(missingEntries());
   const modes = { ...blobs };
   const sizes = includeSizes ? { ...blobs } : null;
-  for (const batch of pathspecBatches(paths)) {
+  for (const batch of pathspecBatches(uniquePaths)) {
     const sizedBatch = includeSizes === true || (includeSizes && batch.some(name => includeSizes.has(name)));
     const args = ['ls-tree', sizedBatch ? '-lz' : '-z', head, '--', ...batch];
     const output = git(root, args);
