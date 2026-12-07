@@ -272,9 +272,9 @@ function changedPaths(root, shas, rangeDiff, { subjects, roots, emptyCommits }) 
 }
 
 // Keep native Git command lines below the Windows argument length limit.
-export function* pathspecBatches(paths) {
+export function* pathspecBatches(paths, { distinct = false } = {}) {
   let batch = [], size = 0;
-  for (const p of new Set(paths)) {
+  for (const p of distinct ? paths : new Set(paths)) {
     if (size + p.length > 12000 && batch.length) { yield batch; batch = []; size = 0; }
     batch.push(p);
     size += p.length + 3;
@@ -343,7 +343,10 @@ export function isAncestor(root, source, head) {
 
 export function reachableCommits(root, head, commits, recordedHead = head, baseRange = false) {
   const reachable = new Set([head]);
-  const requested = [...new Set([...commits.map(entry => entry.sha), recordedHead])].filter(sha => sha !== head);
+  const unique = new Set();
+  for (const entry of commits) if (entry.sha !== head) unique.add(entry.sha);
+  if (recordedHead !== head) unique.add(recordedHead);
+  const requested = [...unique];
   if (!requested.length) return reachable;
   if (!requested.every(sha => typeof sha === 'string' && fullCommitId.test(sha))) throw new Error('紀錄的 commit SHA 無效');
   if (requested.length === 1) {

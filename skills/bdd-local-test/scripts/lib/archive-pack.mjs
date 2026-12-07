@@ -84,10 +84,10 @@ export async function addSnapshots(entries, repo, commit, scenarios, staging, op
   const { stageSnapshots } = await import('./archive-snapshots.mjs');
   const staged = await stageSnapshots(repo, commit, snapshots, staging, options);
   for (const { name, key, blob, extra } of snapshots) {
-    const snapshot = { ...staged.get(blob), name, extra };
+    const content = staged.get(blob);
     const prior = existing.get(key);
     if (prior) {
-      if (prior.sha256 !== snapshot.sha256 || prior.name !== name) {
+      if (prior.sha256 !== content.sha256 || prior.name !== name) {
         throw new Error(`輸出資料夾已有 ${name}，但內容與受測 commit 的情境不同`);
       }
       const previousRole = prior.extra?.role;
@@ -96,6 +96,7 @@ export async function addSnapshots(entries, repo, commit, scenarios, staging, op
       // Keep the historical last role while retaining every distinct recorded role.
       prior.extra = roles.length > 1 || (roles.length && extra.role == null) ? { ...extra, roles } : extra;
     } else {
+      const snapshot = { ...content, name, extra };
       entries.push(snapshot);
       existing.set(key, snapshot);
     }
