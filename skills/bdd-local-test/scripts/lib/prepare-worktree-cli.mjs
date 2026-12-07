@@ -34,14 +34,14 @@ function reuseEndpoints(file, cwd) {
       !isDeepStrictEqual(source.preflight?.portMappings, source.portMappings) ||
       !isDeepStrictEqual(source.preflight.effectivePorts, effectivePorts)) throw new Error('Inconsistent source port mappings.');
 
-  const details = existingSlot(cwd, source.preflight);
   const portMappings = [];
   for (const [originalPort, effectivePort] of mapping) {
-    if (originalPort !== effectivePort && (!details.isolated || mapping.has(effectivePort))) {
+    if (originalPort !== effectivePort && (!source.preflight.isolated || mapping.has(effectivePort))) {
       throw new Error('Invalid fallback port in source manifest.');
     }
     portMappings.push({ originalPort, effectivePort });
   }
+  const details = existingSlot(cwd, source.preflight);
   return { ports: source.ports, preflight: { ...details, occupied: null, portMappings, effectivePorts } };
 }
 

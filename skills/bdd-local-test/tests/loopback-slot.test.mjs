@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import { prepareWorktreeCli } from '../scripts/lib/prepare-worktree-cli.mjs';
-import { allocateSlot, parsePorts, worktreeInfo } from '../scripts/lib/loopback-slot.mjs';
+import { allocateSlot, existingSlot, parsePorts, worktreeInfo } from '../scripts/lib/loopback-slot.mjs';
 import { listProcesses, withAllocationLocks } from '../scripts/lib/windows-host.mjs';
 import { copyEmptyGitDir } from './empty-git-fixture.mjs';
 import { worktreeFixture } from './worktree-fixture.mjs';
@@ -59,6 +59,19 @@ test('ordinary checkout keeps default localhost and port validation happens befo
   await assert.rejects(allocateSlot({ cwd: repo, isolate: true, ports: [5000], keepPorts: [5001] }), /--keep-port.*--ports/);
   await assert.rejects(allocateSlot({ cwd: repo, isolate: true, ports: [5000], keepPorts: [''] }), /--keep-port/);
   assert.equal(fs.existsSync(registry), false);
+});
+
+test('worktree paths retain Git path characters and invalid endpoint roots fail before Git', t => {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-slot-path-'));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  assert.throws(() => existingSlot(parent, { root: 'relative' }), /different worktree/);
+  const repo = path.join(parent, process.platform === 'win32' ? 'space in name' : 'multi\nline ');
+  fs.mkdirSync(repo);
+  copyEmptyGitDir(repo);
+  const info = worktreeInfo(repo);
+  assert.equal(path.relative(fs.realpathSync.native(repo), info.root), '');
+  assert.equal(info.gitDir, fs.realpathSync.native(path.join(repo, '.git')));
+  assert.equal(info.commonDir, info.gitDir);
 });
 
 test('a writer that lost its native lock cannot publish a stale reservation', { skip: process.platform !== 'win32' }, async t => {
