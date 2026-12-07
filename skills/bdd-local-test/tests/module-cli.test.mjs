@@ -8,7 +8,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import crypto, { createHash } from 'node:crypto';
 import { syncBuiltinESMExports } from 'node:module';
 import { runCli } from '../scripts/bdd.mjs';
-import { findImpact, findUnmatched, moduleIndex, nextId, parseFeature, readDeclaredScenarioIds } from '../scripts/lib/module-index.mjs';
+import { findImpact, findUnmatched, moduleIndex, nextId, parseFeature, readDeclaredScenarioIds, sourcePath } from '../scripts/lib/module-index.mjs';
 import { modulesCommand } from '../scripts/lib/module-query.mjs';
 import { lint } from '../scripts/lib/module-lint.mjs';
 import { buildQualityPlan, qualityPlan } from '../scripts/lib/quality-plan.mjs';
@@ -39,6 +39,25 @@ async function invokeCli(t, args, trace) {
 }
 
 let moduleSeed;
+test('dot-prefixed Git path spelling keeps literal backslashes and falls back for Windows input', () => {
+  const names = new Set(['src/item', 'src\\item', 'dir/a\\b']);
+  assert.equal(sourcePath('././src\\item', names), 'src\\item');
+  assert.equal(sourcePath('dir/./a\\b', names), 'dir/a\\b');
+  assert.equal(sourcePath('.\\src\\item', names), 'src/item');
+  assert.equal(sourcePath('./missing\\item', names), 'missing/item');
+});
+
+test('indexed subtree results stay inside the directory and preserve filename-dependent rules', () => {
+  const padding = Array.from({ length: 256 }, (_, i) => ({ name: 'other' + i, paths: ['other/' + i + '/**'] }));
+  const rules = [{ name: 'a', paths: ['src/**'] }, { name: 'b', paths: ['src/special/*.js'] }, ...padding];
+  const files = ['src/base/a', 'src/base/b', 'src/special/a.js', 'src/special/b.ts', 'void/a', 'void/b'];
+  assert.deepEqual(findImpact(rules, files), {
+    modules: [{ name: 'a', files: files.slice(0, 4) }, { name: 'b', files: [files[2]] }],
+    unmatched: files.slice(4),
+  });
+  assert.deepEqual(findUnmatched(rules, files), files.slice(4));
+});
+
 after(() => {
   if (moduleSeed) fs.rmSync(moduleSeed, { recursive: true, force: true, maxRetries: 3 });
 });

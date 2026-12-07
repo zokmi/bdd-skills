@@ -258,10 +258,14 @@ async function buildVerifiedArchive(temporary, plan, manifest) {
     if (sourceBytes > byteLimit) throw new Error('封存超出還原位元組上限：' + byteLimit);
   }
   const prefix = manifest.topic + '/';
+  // Each UTF-16 code unit occupies one to three UTF-8 bytes. Only measure ambiguous sizes.
+  function tooLarge(text) {
+    return text.length > manifestLimit || (text.length * 3 > manifestLimit && Buffer.byteLength(text) > manifestLimit);
+  }
   let text = JSON.stringify(manifest, null, 2);
-  if (Buffer.byteLength(text) > manifestLimit) {
+  if (tooLarge(text)) {
     text = JSON.stringify(manifest);
-    if (Buffer.byteLength(text) > manifestLimit) throw new Error('封存 manifest 超出 8 MiB 上限');
+    if (tooLarge(text)) throw new Error('封存 manifest 超出 8 MiB 上限');
   }
   const data = Buffer.from(text);
   const { openZip, writeZip } = await import('./zip-io.mjs');

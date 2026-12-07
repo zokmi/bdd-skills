@@ -50,8 +50,8 @@ async function readSource(source) {
   const last = verification.rounds?.at(-1);
   const scenarios = last?.scenarios ?? [];
   if (!Array.isArray(scenarios)) throw new Error('verification.json 的 scenarios 必須為陣列');
-  const evidence = entries.filter(e => /^evidence\//i.test(e.name));
   const ledger = parseMaskLedger(json.get('masking.json') ?? '{}');
+  const unmasked = [];
   if (reportValidation) {
     await reportValidation.verifyReportEvidence(entries, ledger, verification.rounds, smallReport);
   } else if (!scenarios.length && !entries.some(e => /\.feature$/i.test(e.name))) {
@@ -60,9 +60,11 @@ async function readSource(source) {
       throw new Error('缺少情境或工程檢查：沒有 .feature、受測 scenarios 或工程檢查編號');
     }
   }
-  const unmasked = evidence.filter(e => isEvidenceImage(e.name) &&
-    String(maskRecord(ledger, e.name)?.sha256).toUpperCase() !== e.sha256).map(e => e.name);
-  return { entries, ledger, last, scenarios, flattened, legacy, unmasked };
+  if (!reportValidation) for (const entry of entries) {
+    if (/^evidence\//i.test(entry.name) && isEvidenceImage(entry.name) &&
+        String(maskRecord(ledger, entry.name)?.sha256).toUpperCase() !== entry.sha256) unmasked.push(entry.name);
+  }
+  return { entries, ledger, last, scenarios, flattened, legacy, unmasked, hasEvidence: !reportValidation };
 }
 
 export async function archiveCommand(args) {
@@ -80,7 +82,7 @@ export async function archiveCommand(args) {
   if (!['auto', 'off'].includes(setting)) throw new Error(`.bdd/config.json 的 webp 只能是 auto 或 off：${setting}`);
   const reason = options['allow-unmasked-reason'];
   if (reason !== undefined && !reason.trim()) throw new Error('--allow-unmasked-reason 必須寫明理由');
-  const { entries, ledger, last, scenarios, flattened, legacy, unmasked } = await readSource(source);
+  const { entries, ledger, last, scenarios, flattened, legacy, unmasked, hasEvidence } = await readSource(source);
   const fileCount = entries.length;
   const maskRequired = Boolean(config.mask?.required ?? true);
   if (unmasked.length && maskRequired && !reason) {
@@ -94,7 +96,7 @@ export async function archiveCommand(args) {
   const stagingDir = () => staging ??= mkdtemp(path.join(os.tmpdir(), 'bdd-archive-'));
   try {
     await addSnapshots(entries, repo, commit, scenarios, stagingDir, { privateStaging: true });
-    const { webp, rewrittenLinks } = await optimizeImages(entries, ledger, setting, stagingDir, warnings);
+    const { webp, rewrittenLinks } = await optimizeImages(entries, ledger, hasEvidence ? setting : 'off', stagingDir, warnings);
     const plan = deduplicate(entries);
     const masked = unmasked.length === 0;
     const createdAt = new Date().toISOString();
