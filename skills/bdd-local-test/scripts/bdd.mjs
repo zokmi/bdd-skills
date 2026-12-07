@@ -2,6 +2,10 @@ import { isCliEntry } from './lib/cli-entry.mjs';
 
 async function dispatch(command, args) {
   switch (command) {
+    case 'test-account': {
+      const { testAccountCommand } = await import('./lib/test-account.mjs');
+      return testAccountCommand(args);
+    }
     case 'archive-index': {
       const { archiveIndexCommand } = await import('./lib/archive-manager.mjs');
       return archiveIndexCommand(args);
@@ -97,7 +101,7 @@ async function dispatch(command, args) {
       return 0;
     }
     default:
-      throw new Error('Expected an internal BDD command: modules, quality-plan, verification, verification-round, parallel-plan, parallel-summary, gitignore, loopback-slot, prepare-worktree-cli, stop-slot-services, cli-session, cli-probe, cli-screenshot, archive, archive-index, recompress, prune, extract, or mask-evidence.');
+      throw new Error('Expected an internal BDD command: modules, quality-plan, verification, verification-round, parallel-plan, parallel-summary, gitignore, loopback-slot, prepare-worktree-cli, stop-slot-services, cli-session, cli-probe, cli-screenshot, test-account, archive, archive-index, recompress, prune, extract, or mask-evidence.');
   }
 }
 
