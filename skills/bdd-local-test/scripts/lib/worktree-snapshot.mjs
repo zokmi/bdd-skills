@@ -26,7 +26,7 @@ function isOutput(name, records) {
     !(name.startsWith('.bdd/modules/') && /\/(?:[^/]+\.feature|module\.md)$/i.test(name));
 }
 
-function productStatus(repo, head, records, status = readStatus(repo)) {
+function productStatus(repo, head, records, status = readStatus(repo), expectedFiles) {
   if (status.head !== head) throw changed();
   const files = new Map(), removed = new Set(), indexEntries = [], trackedOutputs = [], addedOutputs = [];
   let previousParent;
@@ -57,7 +57,7 @@ function productStatus(repo, head, records, status = readStatus(repo)) {
     if (!stat.isFile() && !stat.isSymbolicLink() && !(stat.isDirectory() && submodule)) {
       throw new Error('無法保存工作樹中的特殊檔案：' + name);
     }
-    if (tracked && tracked[2] !== tracked[3] && tracked[3] !== '000000') {
+    if (!expectedFiles && tracked && tracked[2] !== tracked[3] && tracked[3] !== '000000') {
       // With core.fileMode/core.symlinks disabled, only the real index knows a
       // staged type or executable bit. Seed it before Git reads the working bytes.
       indexEntries.push(tracked[3] + ' ' + tracked[5] + '\t' + name);
@@ -68,8 +68,14 @@ function productStatus(repo, head, records, status = readStatus(repo)) {
       nestedHead = tracked[1] === 'S...' && fs.existsSync(path.join(file, '.git'))
         ? tracked[5] : git(file, ['rev-parse', 'HEAD']).trim();
     }
-    files.set(name, [row, stat.dev, stat.ino, stat.mode, stat.size, stat.mtimeNs, stat.ctimeNs, nestedHead].join('\0'));
+    const version = [row, stat.dev, stat.ino, stat.mode, stat.size, stat.mtimeNs, stat.ctimeNs, nestedHead];
+    if (expectedFiles) {
+      const before = expectedFiles.get(name);
+      if (!before || version.some((value, i) => value !== before[i])) throw changed();
+      expectedFiles.delete(name);
+    } else files.set(name, version);
   }
+  if (expectedFiles?.size) throw changed();
   return { files, removed, indexEntries, trackedOutputs, addedOutputs };
 }
 
@@ -91,9 +97,13 @@ function worktreeTree(repo, head, dir, checkout, willConfirmCleanRevision) {
   for (let start = 0, end; start < inventory.length; start = end + 1) {
     end = inventory.indexOf('\0', start);
     if (end < 0) end = inventory.length;
+    const hidden = /[a-zS]/.test(inventory[start]) && inventory[start + 1] === ' ';
+    // Outputs are under .bdd or end in verification.json[.lock]. Skip common
+    // product paths before allocating a substring for each index entry.
+    if (!hidden && inventory[start + 2] !== '.' && (!records.length || inventory[end - 5] !== '.')) continue;
     const name = inventory.slice(start + 2, end);
     if (isOutput(name, records)) exclusions.add(name);
-    else if (/[a-zS]/.test(inventory[start]) && inventory[start + 1] === ' ') throw new Error('工作樹含有 assume-unchanged 或 skip-worktree 路徑，無法完整保存受測內容：' + name);
+    else if (hidden) throw new Error('工作樹含有 assume-unchanged 或 skip-worktree 路徑，無法完整保存受測內容：' + name);
   }
   // Untracked report artifacts do not contribute to the tree. For product edits,
   // sample status and filesystem metadata together immediately before staging.
@@ -133,10 +143,9 @@ function worktreeTree(repo, head, dir, checkout, willConfirmCleanRevision) {
   // The final approval check verifies the checkout root, HEAD and every raw status
   // entry after the snapshot ref is built. Empty entries also prove the product is clean.
   if (!(willConfirmCleanRevision && cleanStatus?.entries.length === 0)) {
-    const after = productStatus(repo, head, records);
-    if (files.size !== after.files.size || removed.size !== after.removed.size ||
+    const after = productStatus(repo, head, records, undefined, files);
+    if (removed.size !== after.removed.size ||
         after.trackedOutputs.some(name => !exclusions.has(name))) throw changed();
-    for (const [name, value] of files) if (after.files.get(name) !== value) throw changed();
     for (const name of removed) if (!after.removed.has(name)) throw changed();
   }
   // Porcelain hides index flags. If another Git writer replaced the real index,

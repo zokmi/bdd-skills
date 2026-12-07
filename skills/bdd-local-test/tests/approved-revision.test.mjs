@@ -82,6 +82,14 @@ test('a verification snapshot uses staged modes and the current worktree bytes w
   assert.match(git('ls-tree', link, '--', 'source'), /^120000 blob /);
   assert.equal(git('show', link + ':source'), 'destination.txt');
   assert.equal(git('rev-parse', ':source'), oid);
+  const inspect = fs.lstatSync, source = path.join(fs.realpathSync.native(repo), 'source');
+  let samples = 0;
+  t.mock.method(fs, 'lstatSync', function (file, ...args) {
+    if (file === source && ++samples === 2) write('source', 'changed target after staging');
+    return inspect(file, ...args);
+  });
+  assert.throws(capture, /工作樹在快照擷取期間變更/);
+  assert.equal(samples, 2);
 });
 
 test('index flags introduced during worktree capture cannot hide an untested product file', t => {
@@ -91,7 +99,13 @@ test('index flags introduced during worktree capture cannot hide an untested pro
   git('commit', '-qm', 'additional tracked file');
   const head = git('rev-parse', 'HEAD'), file = path.join(repo, '.git', 'verification.json');
   const getStat = fs.statSync, realIndex = path.join(fs.realpathSync.native(repo), '.git', 'index');
-  let reads = 0, folded = 0;
+  let reads = 0, folded = 0, visibleNamesCopied = 0;
+  const slice = String.prototype.slice;
+  t.mock.method(String.prototype, 'slice', function (...args) {
+    const result = slice.apply(this, args);
+    if (result === 'hidden-source' && String(this).includes('H hidden-source\0')) visibleNamesCopied++;
+    return result;
+  });
   const lower = String.prototype.toLowerCase;
   t.mock.method(String.prototype, 'toLowerCase', function() {
     if (String(this) === 'hidden-source') folded++;
@@ -107,6 +121,7 @@ test('index flags introduced during worktree capture cannot hide an untested pro
   assert.throws(() => captureWorktreeSnapshot(repo, head, file), /工作樹在快照擷取期間變更/);
   assert.equal(reads, 2);
   assert.equal(folded, 0, 'ordinary product paths in the Git index need no lowercase copy');
+  assert.equal(visibleNamesCopied, 0, 'ordinary visible product paths need no separate index pathname');
 });
 
 test('snapshots infer the issue from the output inside the checkout', t => {
@@ -177,31 +192,27 @@ test('previous batch snapshots bind the exact remote path and preserve invalid i
   assert.throws(() => previousWorktreeChanges(repo, base, file), /utf-8/i);
 });
 
-test('a newly staged report reuses the HEAD tree without a private index', t => {
-  const { repo, git, args, output } = verificationFixture(t);
+test('a newly staged report reuses the HEAD tree without a private index', async t => {
+  const { repo, git, output } = verificationFixture(t);
   fs.mkdirSync(path.join(repo, '.bdd', 'reports'), { recursive: true });
   fs.writeFileSync(path.join(repo, '.bdd', 'reports', 'REPORT.md'), 'current report');
   git('add', '-f', '.bdd/reports/REPORT.md');
   const trace = path.join(output, 'snapshot.ndjson');
-  const round = JSON.parse(execFileSync(process.execPath, args('--record', '--base', 'HEAD'), {
-    cwd: repo, env: { ...process.env, GIT_TRACE2_EVENT: trace },
-  }));
+  const round = await localVerification(t, repo, output, trace)(0, '--record', '--base', 'HEAD');
   assert.equal(round.worktreeSnapshot.tree, git('rev-parse', 'HEAD^{tree}'));
   const commands = fs.readFileSync(trace, 'utf8').trim().split(/\r?\n/).map(JSON.parse)
     .filter(row => row.event === 'start').map(row => row.argv);
   assert.ok(!commands.some(argv => argv.includes('read-tree') || argv.includes('write-tree')));
 });
 
-test('a clean verification record samples raw status twice and pins only after the final checkout check', t => {
-  const { repo, output, args, git } = verificationFixture(t);
+test('a clean verification record samples raw status twice and pins only after the final checkout check', async t => {
+  const { repo, output, git } = verificationFixture(t);
   fs.writeFileSync(path.join(repo, 'story.feature'), 'Feature: Story\n@ST-01\nScenario: Saved\n');
   git('add', 'story.feature');
   git('commit', '-qm', 'story');
   const trace = path.join(output, 'capture.ndjson');
-  const record = args('--record', '--brief', '--capture-revision', '--base', 'HEAD', '--changed-scenarios', 'story.feature', '--passed', '1');
-  const result = JSON.parse(execFileSync(process.execPath, record, {
-    cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: trace },
-  }));
+  const result = await localVerification(t, repo, output, trace)(0, '--record', '--brief', '--capture-revision',
+    '--base', 'HEAD', '--changed-scenarios', 'story.feature', '--passed', '1');
   assert.equal(result.dirtySha256, null);
   const [round] = JSON.parse(fs.readFileSync(result.verificationPath, 'utf8')).rounds;
   const [head, snapshot, tree] = git('rev-parse', 'HEAD', round.worktreeSnapshot.ref, 'HEAD^{tree}').split(/\r?\n/);
@@ -419,23 +430,28 @@ test('dirty snapshots hash actual contents when the filesystem reports a nominal
 
 test('binds the checked-out submodule revision and its actual dirty content', t => {
   const { repo, git, write, capture } = fixture(t);
-  git('init', '-q', '--template=', 'nested');
-  git('-C', 'nested', '-c', 'user.name=Fixture', '-c', 'user.email=bdd@example.invalid',
-    '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'nested');
+  fs.cpSync(repositorySeed(), path.join(repo, 'nested'), { recursive: true, verbatimSymlinks: true });
   write('.gitmodules', '[submodule "nested"]\n\tpath = nested\n\turl = ./nested\n');
   git('add', '.gitmodules', 'nested');
   git('commit', '-qm', 'submodule');
   git('config', 'submodule.nested.ignore', 'all');
   assert.equal(capture().dirtySha256, null);
-  fs.writeFileSync(path.join(repo, 'nested', 'source'), 'uncommitted');
+  const draft = path.join(repo, 'nested', 'draft');
+  fs.writeFileSync(draft, 'uncommitted');
   const first = capture().dirtySha256;
   assert.match(first, /^[0-9a-f]{64}$/);
-  fs.writeFileSync(path.join(repo, 'nested', 'source'), 'different');
+  const linked = path.join(repo, 'linked-draft');
+  fs.linkSync(draft, linked);
+  const reads = t.mock.method(fs, 'readSync');
+  capture();
+  assert.equal(reads.mock.callCount(), 1, 'the parent and submodule share the same dirty inode');
+  reads.mock.restore();
+  fs.unlinkSync(linked);
+  fs.writeFileSync(draft, 'different');
   assert.notEqual(capture().dirtySha256, first);
-  fs.unlinkSync(path.join(repo, 'nested', 'source'));
+  fs.unlinkSync(draft);
   assert.equal(capture().dirtySha256, null);
-  const advance = () => git('-C', 'nested', '-c', 'user.name=Fixture', '-c', 'user.email=bdd@example.invalid',
-    '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'next nested revision');
+  const advance = () => git('-C', 'nested', 'commit', '--allow-empty', '-qm', 'next nested revision');
   advance();
   const newHead = capture().dirtySha256;
   assert.match(newHead, /^[0-9a-f]{64}$/);
