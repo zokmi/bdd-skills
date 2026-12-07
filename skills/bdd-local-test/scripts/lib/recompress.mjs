@@ -79,7 +79,8 @@ export async function stageArchiveEntries(snapshot, staging, indexedTopic, { ski
       const relative = item.file.startsWith(prefix) ? item.file.slice(prefix.length) : path.relative(source, item.file);
       item.name = relative.replaceAll(path.sep, '/');
       if (item.original && item.expectedHash) item.original.verifyAlias = true;
-      if (skipStagingWithoutImages) {
+      // A target can only collide with another file or directory inside evidence/.
+      if (skipStagingWithoutImages && /^evidence\//i.test(item.name)) {
         if (isWebpCandidate(item.name)) candidates.push(item.name);
         reserveWebpDestinations(destinations, item.name);
       }

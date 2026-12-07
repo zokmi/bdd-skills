@@ -76,7 +76,11 @@ function trackedFiles(repo, names) {
 
 async function trackedPreflight(repo, topics) {
   const firstTracked = new Map();
-  for (const batch of pathspecBatches(topics.flatMap(topic => topic.names))) {
+  // Each topic has its own directory and evidenceRoots already checked its distinct names.
+  function* evidencePaths() {
+    for (const topic of topics) yield* topic.names;
+  }
+  for (const batch of pathspecBatches(evidencePaths(), { distinct: true })) {
     const found = new Map(batch.map(name => [name, '']));
     const child = spawn('git', ['-C', repo, '--literal-pathspecs', 'ls-files', '-z', '--', ...batch],
       { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });

@@ -53,7 +53,7 @@ function fileDigest(file, stat, buffers) {
   return hash.digest('hex');
 }
 
-function captureCheckout(root, checkouts, files, buffers) {
+function captureCheckout(root, checkouts, files, buffers, hardlinks) {
   const coordinates = git(root, ['rev-parse', '--show-prefix', 'HEAD']).split(/\r?\n/);
   if (coordinates.length !== 3 || coordinates[0] !== '') {
     throw new Error('Approved repo must be the checkout root.');
@@ -63,7 +63,6 @@ function captureCheckout(root, checkouts, files, buffers) {
   const parents = new Set();
   checkouts.set(root, { head, entries, parents });
   if (!entries.length) return { head, dirtySha256: null };
-  const hardlinks = new Map();
   const hash = createHash('sha256').update('bdd-approved-revision-v1\0');
   for (const row of entries) {
     hash.update(row).update('\0');
@@ -78,7 +77,7 @@ function captureCheckout(root, checkouts, files, buffers) {
     const stat = fs.lstatSync(file, { bigint: true });
     if (entry.submodule) {
       if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('Expected a submodule checkout at ' + file);
-      const nested = captureCheckout(file, checkouts, files, buffers);
+      const nested = captureCheckout(file, checkouts, files, buffers, hardlinks);
       hash.update(JSON.stringify(nested)).update('\0');
     } else {
       const { dev, ino, mode, size, mtimeNs, ctimeNs } = stat;
@@ -102,7 +101,7 @@ function captureCheckout(root, checkouts, files, buffers) {
 export function captureApprovedRevision(repo) {
   const checkouts = new Map();
   const files = new Map();
-  const snapshot = captureCheckout(fs.realpathSync.native(repo), checkouts, files, new Map());
+  const snapshot = captureCheckout(fs.realpathSync.native(repo), checkouts, files, new Map(), new Map());
   if (snapshot.dirtySha256 === null) return snapshot;
   for (const [root, { head, entries, parents }] of checkouts) {
     const after = readStatus(root);

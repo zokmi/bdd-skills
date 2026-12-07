@@ -18,6 +18,25 @@ test('login snippet rejects the wrong page before retrieving credentials', async
   assert.deepEqual(await login({ url: () => 'https://localhost:3001/login' }), { status: 'wrong-page' });
 });
 
+test('login resolves form controls together and releases available handles if a selector fails', async () => {
+  const options = { url: 'https://localhost/login', usernameSelector: '#user', passwordSelector: '#pass', submitSelector: '#send' };
+  const login = eval(loginCode(options, 'unused'));
+  const pending = new Map(), disposed = [];
+  const page = {
+    url: () => options.url,
+    locator: selector => ({
+      elementHandle: () => new Promise(resolve => pending.set(selector, resolve)),
+    }),
+  };
+  const result = login(page);
+  assert.deepEqual([...pending.keys()], ['#user', '#pass', '#send']);
+  for (const [selector, resolve] of pending) {
+    resolve(selector === '#pass' ? null : { dispose: async () => disposed.push(selector) });
+  }
+  assert.deepEqual(await result, { status: 'login-error' });
+  assert.deepEqual(disposed.sort(), ['#send', '#user']);
+});
+
 test('credential handoff is private, lazy and single-use', async () => {
   const secret = { username: 'fake-user', password: 'fake-password' };
   let reads = 0;

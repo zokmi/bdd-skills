@@ -87,9 +87,9 @@ test('an engineering-only batch binds its check, actual result, evidence and ver
   fs.writeFileSync(path.join(f.repo, manifest), '---\nprefix: SS\npaths:\n  - src/**\n---\n');
   f.git('add', '-f', '--', manifest);
   f.commit();
-  const base = f.git('rev-parse', 'HEAD');
   fs.writeFileSync(f.source, '42\n');
   f.commit();
+  const base = 'HEAD^';
   const check = { id: 'amount-file', path: 'src/amount.txt', action: 'Read the generated file',
     expected: 'One line with 42', evidence: 'File contents in the report' };
   const checks = path.join(f.temp, 'checks.json');
@@ -97,7 +97,8 @@ test('an engineering-only batch binds its check, actual result, evidence and ver
   const reference = JSON.parse(invoke(0, 'quality-plan', '--repo', f.repo, '--base', base, '--issue', '1',
     '--run-id', f.plan.runId, '--review-reason', 'Generated file format', '--impact-complete', '--static-passed',
     '--engineering-checks', checks, '--output', path.join(f.temp, 'selection.json')));
-  Object.assign(f.group, { scenarios: [], engineeringChecks: [check], revision: f.revision() });
+  const selected = JSON.parse(fs.readFileSync(reference.path, 'utf8'));
+  Object.assign(f.group, { scenarios: [], engineeringChecks: [check], revision: selected.revision });
   Object.assign(f.plan, { scope: 'batch', selections: [reference] });
   save(f.planFile, f.plan);
   Object.assign(f.template.target, { head: f.group.revision.head, serviceVersion: null });

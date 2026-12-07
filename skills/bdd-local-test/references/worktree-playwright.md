@@ -1,6 +1,6 @@
 # Worktree 的 Playwright CLI 工作階段
 
-UI 需要 Node.js 20 以上。先用 `playwright-cli --version` 核對本機版本；已是 0.1.25 即沿用。缺少或版本不同才執行 `npm install -g @playwright/cli@0.1.25`。若 `open` 回報缺瀏覽器，依訊息執行 `playwright-cli install-browser <瀏覽器>` 後重試。[官方說明](https://github.com/microsoft/playwright-cli)
+UI 需要 Node.js 20 以上。同批共用一台主機與同一個 CLI 執行檔時，由一組核對實際路徑及 `--version`，其他組沿用。PATH 解析到不同檔案或執行環境改變時另驗。缺少或版本不同才執行 `npm install -g @playwright/cli@0.1.25`。若 `open` 回報缺瀏覽器，依訊息執行 `playwright-cli install-browser <瀏覽器>` 後重試。[官方說明](https://github.com/microsoft/playwright-cli)
 
 一般單專案主 checkout 沿用原 localhost。每組建立 CLI 設定，將 `outputDir` 設為該組私有暫存目錄的絕對路徑，從受測 checkout 執行 `playwright-cli -s=<名稱> open --config="<設定檔>"`。snapshot 與日誌可能含個資，收尾清理；報告與封存只收核准且已遮罩的證據。
 

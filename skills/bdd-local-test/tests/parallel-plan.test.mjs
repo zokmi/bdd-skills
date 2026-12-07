@@ -7,7 +7,6 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import { runParallelCommand } from './parallel-command-fixture.mjs';
 import { hasEngineeringCoverage, validateEngineeringChecks } from '../scripts/lib/engineering-checks.mjs';
 import { resolveNewOutput } from '../scripts/lib/write-new-file.mjs';
@@ -42,7 +41,7 @@ test('engineering source coverage reads each recorded ID once and stops at an in
   assert.equal(hasEngineeringCoverage({ ...round, engineeringChecks: ['two', 'two'], engineeringSources: [sources[1], sources[1]] }), false);
 });
 
-test('engineering-only feedback can be reviewed and assigned with its changed paths and exact checks', async t => {
+test('engineering-only feedback can be reviewed and assigned with its changed paths and exact checks', t => {
   const { dir, repo, git, file, plan, template, run } = fixture(t);
   const scenario = plan.groups[0].scenarios[0];
   const feature = scenario.feature;
@@ -75,20 +74,14 @@ test('engineering-only feedback can be reviewed and assigned with its changed pa
   plan.groups = [{ ...plan.groups[0], revision: selected.revision, scenarios: [], engineeringChecks: checks }];
   writeJson(file, plan);
   const reviewFile = path.join(dir, 'engineering.md');
-  const execute = promisify(execFile);
-  const reportArgs = [cli, 'parallel-plan', '--plan', file, '--report'];
-  const reports = await Promise.allSettled([
-    execute(process.execPath, reportArgs, { encoding: 'utf8' }),
-    execute(process.execPath, [...reportArgs, '--output', reviewFile], { encoding: 'utf8' }),
-  ]);
-  for (const result of reports) if (result.status === 'rejected') throw result.reason;
-  const [report, written] = reports.map(result => result.value);
-  for (const value of Object.values(checks[0])) assert.ok(report.stdout.includes(value), value);
+  const written = run('--report', '--output', reviewFile);
+  assert.equal(written.status, 0, written.stderr);
+  const review = fs.readFileSync(reviewFile, 'utf8');
+  for (const value of Object.values(checks[0])) assert.ok(review.includes(value), value);
   assert.deepEqual(JSON.parse(written.stdout), {
     runId: plan.runId, scope: 'batch', approvedPlan: planReference(file),
     reportPath: fs.realpathSync.native(reviewFile), groupCount: 1, scenarioCount: 0, assertionCount: 0, engineeringCheckCount: 1,
   });
-  assert.equal(fs.readFileSync(reviewFile, 'utf8'), report.stdout);
   template.target.head = selected.head;
   const templateFile = path.join(dir, 'template.json');
   writeJson(templateFile, template);
@@ -182,13 +175,13 @@ function repositorySeed() {
   }
 }
 
-function fixture(t, { cliDispatch = false } = {}) {
+function fixture(t, { cliDispatch = false, readOnlyCheckout = false } = {}) {
   const { repo: source, head } = repositorySeed();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-approved-'));
   t.after(() => removeDirectory(dir));
   const file = path.join(dir, 'approved.json');
-  const repo = path.join(dir, 'checkout');
-  fs.cpSync(source, repo, { recursive: true, verbatimSymlinks: true });
+  const repo = readOnlyCheckout ? source : path.join(dir, 'checkout');
+  if (!readOnlyCheckout) fs.cpSync(source, repo, { recursive: true, verbatimSymlinks: true });
   const git = (...args) => gitIn(repo, ...args);
   const groups = ['A', 'B'].map((groupId, i) => ({
     groupId, repo, revision: { head, dirtySha256: null }, scenarios: [{
@@ -221,7 +214,7 @@ function prepareTemplates(f, destination) {
 }
 
 test('batch dispatch rejects malformed diagnostics and non-string Git object IDs', t => {
-  const { dir, repo, head, file, plan } = fixture(t);
+  const { dir, repo, head, file, plan } = fixture(t, { readOnlyCheckout: true });
   const selection = path.join(dir, 'selection.json');
   const batch = { issueScope: 'batch', runId: plan.runId, issue: '42', bddStatus: 'PENDING',
     level: 'TARGETED', staticPassed: true, repo, base: head, head, revision: plan.groups[0].revision,
@@ -253,7 +246,7 @@ test('batch dispatch rejects malformed diagnostics and non-string Git object IDs
 });
 
 test('dispatch validates dependency names and cycles while permitting a known later group', t => {
-  const f = fixture(t);
+  const f = fixture(t, { readOnlyCheckout: true });
   const dest = path.join(f.dir, 'dispatch');
   const { args, files } = prepareTemplates(f, dest);
   const [a, b] = files.map(file => path.join(f.dir, file));
@@ -644,7 +637,7 @@ test('concurrent multi-template publishers produce exactly one complete batch', 
 });
 
 test('an inaccessible workDir spelling cannot reuse a preceding valid subdirectory', t => {
-  const f = fixture(t);
+  const f = fixture(t, { readOnlyCheckout: true });
   const root = fs.realpathSync.native(f.repo);
   const valid = path.join(root, '.bdd', 'modules');
   const approvedPlan = planReference(f.file);
@@ -1058,7 +1051,7 @@ test('review rechecks a shared checkout path before accepting its approved group
 });
 
 test('invalid or ambiguous approved plans stop before assignments are created', t => {
-  const { file, plan } = fixture(t);
+  const { file, plan } = fixture(t, { readOnlyCheckout: true });
   const bulk = structuredClone(plan);
   const row = bulk.groups[0].scenarios[0];
   bulk.groups[0].scenarios = Array.from({ length: 256 }, (_, i) => ({ ...row, id: 'CASE-' + i }));

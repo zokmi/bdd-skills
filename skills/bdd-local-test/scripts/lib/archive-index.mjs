@@ -259,6 +259,8 @@ export async function previousArchives(index, stat, created) {
   const keyFor = replayKeys();
   const topic = created.topic.toLowerCase(), target = archiveKey(created.archive);
   await replayIndex(index, stat, key => active.has(key) ? issue : null, keyFor, event => {
+    // Only statuses of active predecessors affect publication. Keep malformed path diagnostics.
+    if (typeof event.archive === 'string' && event.event !== 'created' && (event.event !== 'status' || !active.size)) return;
     const key = keyFor(event.archive);
     if (event.event === 'created') {
       if (event.topic?.toLowerCase() === topic && archiveIssue(event) === issue && event.repo &&

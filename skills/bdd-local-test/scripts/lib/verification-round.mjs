@@ -117,16 +117,16 @@ export function readVerificationRound(args) {
   for (const field of parts[values.part]) result[field] = round[field];
   if (values.commit) {
     if (round.commits != null && !Array.isArray(round.commits)) throw new Error('驗證輪次的 commits 須為陣列');
-    const requested = new Set(values.commit.map(sha => sha.toLowerCase()));
-    const missing = new Set(requested);
+    const requested = new Map();
+    for (const sha of values.commit) requested.set(sha.toLowerCase(), false);
     const commits = [];
     for (const row of round.commits ?? []) {
       const sha = typeof row?.sha === 'string' && row.sha.toLowerCase();
       if (!requested.has(sha)) continue;
-      missing.delete(sha);
+      requested.set(sha, true);
       commits.push(values.part === 'commit-subjects' ? { sha: row.sha, subject: row.subject } : row);
     }
-    if (missing.size) throw new Error('驗證輪次未記錄 commit：' + missing.values().next().value);
+    for (const [sha, found] of requested) if (!found) throw new Error('驗證輪次未記錄 commit：' + sha);
     result.commits = commits;
   } else if (values.part === 'commit-subjects' && Array.isArray(result.commits)) {
     result.commits = result.commits.map(({ sha, subject }) => ({ sha, subject }));

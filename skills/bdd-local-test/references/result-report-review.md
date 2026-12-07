@@ -2,7 +2,7 @@
 
 階段或最終實測完成後，主代理將本輪核准的驗證清單、`REPORT.md`、`verification.json`、受測版本與對應證據交給未參與實測或報告撰寫的唯讀子代理。
 
-多輪共用一份 `verification.json` 時，交接仍附原件可讀路徑，另標本次受審的零起算 `roundIndex` 與受測完整 HEAD。審核者用既有 [verification-round](verification-round.md) 依 `--file`、`--index`、`--head` 直接讀取完整受審輪次，保留逐項檢查所需欄位。分組或報告引用多輪時逐一核對對應的原件、索引與版本。無法定位時回原件核對；版本、來源或證據不足時列缺漏。
+交接附 `verification.json` 原件、零起算 `roundIndex` 與完整 HEAD。對同一版原件，相同索引與 HEAD 只用 [verification-round](verification-round.md) 的 `--file`、`--index`、`--head` 取一次完整輪次，逐項核對引用它的情境與工程檢查。檔案變更或輪次不同則重新讀取。無法定位時回原件核對，版本、來源或證據不足時列缺漏。
 
 - 逐項比對清單、實際操作、預期與觀察結果，核對結果計數及受測版本。
 - 依[本輪截圖驗證審核](screenshot-review.md)目視確認核准的 UI 截圖可讀、對應情境與版本且已遮罩登記。使用 API／DB 替代證據時，核對其內容與對應斷言。

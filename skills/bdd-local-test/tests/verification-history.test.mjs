@@ -4,8 +4,26 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { commitInfo, isAncestor, sameRemoteUrl, reachableCommits, repoIdentity, selectedCommitPaths, testedChanges } from '../scripts/lib/verification-git.mjs';
+import { commitInfo, isAncestor, sameRemoteUrl, reachableCommits, repoIdentity, selectedCommitPaths, testedChanges, treeEntriesAt } from '../scripts/lib/verification-git.mjs';
 import { fixture, localVerification } from './verification-fixture.mjs';
+
+test('tree snapshots preserve own prototype-named paths and first selection order', t => {
+  const { repo, git } = fixture(t);
+  fs.writeFileSync(path.join(repo, '__proto__'), 'selected');
+  git('add', '--', '__proto__');
+  git('commit', '-qm', 'prototype-named path');
+  const paths = ['constructor', '__proto__', 'toString', '__proto__'];
+  const snapshot = treeEntriesAt(repo, 'HEAD', paths, { includeSizes: true });
+  assert.deepEqual(treeEntriesAt(repo, 'HEAD', new Set(paths), { includeSizes: true }), snapshot);
+  for (const record of Object.values(snapshot)) {
+    assert.equal(Object.getPrototypeOf(record), Object.prototype);
+    assert.deepEqual(Object.keys(record), ['constructor', '__proto__', 'toString']);
+    assert.equal(record.constructor, null);
+    assert.equal(record.toString, null);
+  }
+  assert.match(snapshot.blobs.__proto__, /^[\da-f]{40,64}$/);
+  assert.equal(snapshot.sizes.__proto__, 8);
+});
 
 test('verification fingerprints keep Git defaults across prefix, rename, hunk, binary and encoding settings', async t => {
   const { repo, git, output } = fixture(t);

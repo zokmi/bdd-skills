@@ -45,21 +45,17 @@ function* lineBlocks(file, buffer) {
 function* metadataLines(file, buffer) {
   let afterCR = false;
   for (const bytes of lineBlocks(file, buffer)) {
-    const boundaries = bytes.toString('latin1');
-    const newline = /\r\n?|\n/g;
     let start = afterCR && bytes[0] === 10 ? 1 : 0;
-    newline.lastIndex = start;
     afterCR = bytes.at(-1) === 13;
-    do {
-      const next = newline.exec(boundaries);
-      if (!next && start === bytes.length) break;
+    while (start < bytes.length) {
+      let end = start;
+      while (end < bytes.length && bytes[end] !== 10 && bytes[end] !== 13) end++;
       let line;
-      try { line = featureDecoder.decode(bytes.subarray(start, next?.index ?? bytes.length)); }
+      try { line = featureDecoder.decode(bytes.subarray(start, end)); }
       catch { throw new Error('Invalid UTF-8 in MODULE.md: ' + file); }
       yield line;
-      if (!next) break;
-      start = newline.lastIndex;
-    } while (start < bytes.length);
+      start = end + (bytes[end] === 13 && bytes[end + 1] === 10 ? 2 : 1);
+    }
   }
 }
 
@@ -387,8 +383,10 @@ function impactMatcher(modules, fileCount, firstOnly = false) {
       }
     }
   }
-  let previousDirectory, directoryRules, asciiDirectory;
+  let previousDirectory, directoryRules, asciiDirectory, subtreeOnly, directoryResult;
   return file => {
+    const directory = file.slice(0, file.lastIndexOf('/') + 1);
+    if (directory === previousDirectory && directoryResult !== undefined) return directoryResult;
     const found = firstOnly ? null : new Set();
     function check(rules, matchedAsciiDirectory = false) {
       for (const rule of rules) {
@@ -403,9 +401,9 @@ function impactMatcher(modules, fileCount, firstOnly = false) {
     }
     if (check(general)) return true;
     // Sorted changes commonly share the same directory. Reuse its candidate buckets only.
-    const directory = file.slice(0, file.lastIndexOf('/') + 1);
     if (directory !== previousDirectory) {
       directoryRules = [];
+      directoryResult = undefined;
       asciiDirectory = /^[\x00-\x7f]*$/.test(directory);
       const key = directory.toLowerCase();
       for (let slash = key.indexOf('/'); slash >= 0; slash = key.indexOf('/', slash + 1)) {
@@ -413,18 +411,25 @@ function impactMatcher(modules, fileCount, firstOnly = false) {
         if (rules) directoryRules.push(rules);
       }
       previousDirectory = directory;
+      // Entire-subtree globs have identical results for every filename in this directory.
+      subtreeOnly = !general.length && asciiDirectory && directoryRules.every(rules => rules.every(rule => rule.subtree));
     }
-    for (const rules of directoryRules) if (check(rules, asciiDirectory)) return true;
-    if (firstOnly) return false;
-    return [...found].sort((a, b) => a - b).map(i => modules[i]);
+    const covered = directoryRules.some(rules => check(rules, asciiDirectory));
+    const result = firstOnly ? covered : [...found].sort((a, b) => a - b).map(i => modules[i]);
+    if (subtreeOnly) directoryResult = result;
+    return result;
   };
 }
 
 export function sourcePath(input, gitNames) {
   // A backslash in a Git name is a filename character. Use Windows spelling only as a fallback for user input.
-  if (input.includes('\\') && gitNames?.has(input)) return input;
-  const file = input.includes('\\') ? input.replaceAll('\\', '/') : input;
-  return file.includes('./') ? file.replace(/(^|\/)(?:\.\/)+/g, '$1') : file;
+  const stripDot = file => file.includes('./') ? file.replace(/(^|\/)(?:\.\/)+/g, '$1') : file;
+  if (!input.includes('\\')) return stripDot(input);
+  if (gitNames) {
+    const literal = stripDot(input);
+    if (gitNames.has(literal)) return literal;
+  }
+  return stripDot(input.replaceAll('\\', '/'));
 }
 
 function impactPaths(paths, gitPaths = []) {

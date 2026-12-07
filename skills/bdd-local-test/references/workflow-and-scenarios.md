@@ -42,7 +42,7 @@ node "<skill 目錄>/scripts/bdd.mjs" modules --base <基準> --brief --count-un
 
 ### 3. 寫情境
 
-依[情境寫法](feature-guide.md)更新既有或新增的模組 Feature，未修改但受影響者列回歸。在受測工作區執行 `node "<skill 目錄>/scripts/bdd.mjs" modules --lint` 通過才送審。
+依[情境寫法](feature-guide.md)更新模組 Feature，未修改但受影響者列回歸。將候選交獨立審核者執行 `modules --lint` 並審查斷言，本次範圍的必修項修正後複審。
 
 ### 3-1. 子代理獨立審核情境
 

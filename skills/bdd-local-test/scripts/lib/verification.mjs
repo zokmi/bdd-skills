@@ -217,12 +217,16 @@ async function record(file, opts) {
   const subjects = new Map();
   const emptyCommits = new Set();
   const changes = testedChanges(root, refs, base, head, { resolved: true, subjects, emptyCommits });
-  const paths = [...new Set([...changes.paths, ...sources.map(s => s.path)])];
+  const paths = new Set(changes.paths);
+  for (const source of sources) paths.add(source.path);
   const historicalHead = selections.length && head !== currentHead ? head : null;
-  const allPaths = [...paths, ...selections.map(s => s.path)];
-  const tree = treeEntriesAt(root, head, allPaths, {
-    includeSizes: historicalHead && new Set(selections.map(s => s.path)),
-  });
+  const allPaths = selections.length ? new Set(paths) : paths;
+  const includeSizes = historicalHead && new Set();
+  for (const selection of selections) {
+    allPaths.add(selection.path);
+    includeSizes?.add(selection.path);
+  }
+  const tree = treeEntriesAt(root, head, allPaths, { includeSizes });
   const { blobs, modes } = tree;
   const scenarios = scenarioRecords(root, selections, tree, historicalHead);
   // Current HEAD snapshots check all index flags before publication.
@@ -234,7 +238,9 @@ async function record(file, opts) {
     head, base, baseRef: opts.base || '', dirtyPaths: dirty, commits: await commitInfo(root, changes.shas, subjects, emptyCommits),
     fileScope: refs.length ? 'commits-first-parent' : 'base',
     fileModes: modes,
-    files: Object.fromEntries(paths.map(p => [p, blobs[p]])), scenarios, result, note: opts.note || '',
+    files: allPaths.size === paths.size && Object.keys(blobs).length === paths.size
+      ? blobs : Object.fromEntries(Array.from(paths, p => [p, blobs[p]])),
+    scenarios, result, note: opts.note || '',
   };
   if (opts['engineering-check']) round.engineeringChecks = opts['engineering-check'];
   if (sources.length) round.engineeringSources = sources;
@@ -304,7 +310,8 @@ async function check(last, depth, brief) {
   const scenarios = last.scenarios ?? [];
   const { files: recordedFiles, fileModes } = checkedScope(root, last, sameRepo, reasons);
   const files = Object.keys(recordedFiles);
-  const paths = [...files, ...scenarios.map(s => s.path)];
+  const paths = new Set(files);
+  for (const scenario of scenarios) paths.add(scenario.path);
   const { blobs, modes } = treeEntriesAt(root, head, paths);
   // Older rounds stored only object IDs. Recover the modes from their immutable tested tree.
   let recordedModes = fileModes;

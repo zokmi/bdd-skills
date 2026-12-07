@@ -27,8 +27,13 @@ export function parsePorts(values = []) {
 }
 
 export function worktreeInfo(cwd = '.') {
-  const out = git(cwd, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--absolute-git-dir', '--git-common-dir']);
-  const [root, gitPath, commonPath] = out.trimEnd().split(/\r?\n/);
+  const fields = ['--show-toplevel', '--absolute-git-dir', '--git-common-dir'];
+  const read = args => git(cwd, ['rev-parse', '--path-format=absolute', ...args]);
+  const terminator = process.platform === 'win32' ? /\r?\n$/ : /\n$/;
+  const lines = read(fields).replace(terminator, '').split(process.platform === 'win32' ? /\r?\n/ : '\n');
+  // rev-parse does not quote pathnames. Embedded newlines need separate field reads.
+  const [root, gitPath, commonPath] = lines.length === fields.length ? lines :
+    fields.map(field => read([field]).replace(terminator, ''));
   const gitDir = fs.realpathSync.native(gitPath);
   const commonDir = commonPath === gitPath ? gitDir : fs.realpathSync.native(commonPath);
   return { root, gitDir, commonDir, isWorktree: Boolean(path.relative(gitDir, commonDir)) };
@@ -156,10 +161,14 @@ const close = server => new Promise(resolve => server.close(resolve));
 
 // A consumer can use an existing allocation, but must not acquire a new lease or remap an occupied port.
 export function existingSlot(cwd, source) {
+  if (!source || typeof source.root !== 'string' || !path.isAbsolute(source.root)) {
+    throw new Error('Endpoint manifest belongs to a different worktree.');
+  }
   const info = worktreeInfo(cwd);
-  if (!source || !path.isAbsolute(source.root ?? '') ||
-      path.relative(fs.realpathSync.native(source.root), fs.realpathSync.native(info.root)) !== '' ||
-      source.isWorktree !== info.isWorktree) throw new Error('Endpoint manifest belongs to a different worktree.');
+  if (source.isWorktree !== info.isWorktree || (source.root !== info.root &&
+      path.relative(fs.realpathSync.native(source.root), fs.realpathSync.native(info.root)) !== '')) {
+    throw new Error('Endpoint manifest belongs to a different worktree.');
+  }
   const { slot, isolated } = source;
   if (typeof isolated !== 'boolean' || (isolated ? !validSlot(slot) : info.isWorktree || slot !== 1 || source.registryPath !== null) ||
       source.ip !== '127.0.0.' + slot) throw new Error('Endpoint manifest does not match the worktree isolation.');
@@ -262,7 +271,12 @@ async function occupiedPorts(ip, ports, listeners, namesFor) {
   }
   if (!pids.size) return [];
   const names = await namesFor([...pids]);
-  return ports.flatMap(port => (byPort.get(port) ?? []).map(l => ({ ...l, process: names.get(l.pid) ?? null })));
+  const occupied = [];
+  for (const port of ports) {
+    const matches = byPort.get(port);
+    if (matches) for (const listener of matches) occupied.push({ ...listener, process: names.get(listener.pid) ?? null });
+  }
+  return occupied;
 }
 
 export async function loopbackCommand(args) {

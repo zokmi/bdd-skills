@@ -846,11 +846,17 @@ test('archive honors root precedence, rejects every worktree and preserves exist
 
 test('archive validates masking, encoder settings and explicit exceptions before publication', async t => {
   const f = await fixture(t);
+  const previousEncoder = process.env.BDD_WEBP_ENCODER;
+  process.env.BDD_WEBP_ENCODER = 'none';
+  t.after(() => {
+    if (previousEncoder === undefined) delete process.env.BDD_WEBP_ENCODER;
+    else process.env.BDD_WEBP_ENCODER = previousEncoder;
+  });
   const image = 'evidence/chart.png', imagePath = path.join(f.dir, image);
   const settings = path.join(f.repo, '.bdd/config.json');
   await writeFile(imagePath, 'original');
-  await assert.rejects(f.command(), /遮罩/);
-  await exec(process.execPath, [cli, 'mask-evidence', '--dir', f.dir, '--mark', '--pattern', '*.png', '--method', 'exempt', '--note', 'synthetic chart']);
+  await assert.rejects(f.archive(), /遮罩/);
+  await archiveCommandJson(t, maskCommand, ['--dir', f.dir, '--mark', '--pattern', '*.png', '--method', 'exempt', '--note', 'synthetic chart']);
   await writeFile(imagePath, 'changed');
   const args = ['--dir', f.dir, '--archive-root', f.root];
   await assert.rejects(archiveCommand(args), /遮罩/);
@@ -862,14 +868,14 @@ test('archive validates masking, encoder settings and explicit exceptions before
   await rm(legacy);
   await rm(settings);
   assert.deepEqual(await readdir(f.base), ['repo']);
-  const unmasked = await f.command('--allow-unmasked-reason', 'local review');
+  const unmasked = await f.archive('--allow-unmasked-reason', 'local review');
   const restored = await expandArchive({ archive: unmasked.archive, to: path.join(f.base, 'restored') });
   assert.equal(restored.manifest.unmaskedReason, 'local review');
   assert.deepEqual(restored.manifest.unmasked, [image]);
   assert.match(unmasked.warnings.join('\n'), /webpUnavailable/);
   assert.match(path.basename(unmasked.archive), new RegExp('123-.*-' + f.head.slice(0, 7) + '-'));
   await writeFile(settings, JSON.stringify({ mask: { required: false }, webp: 'off', maxAttachmentBytes: 10 }));
-  const off = await f.command('--destination', path.join(f.root, 'off.zip'));
+  const off = await f.archive('--destination', path.join(f.root, 'off.zip'));
   assert.equal(off.masked, false);
   assert.equal(off.exceedsAttachmentLimit, true);
   assert.match(off.warnings.join('\n'), /未登記遮罩/);
