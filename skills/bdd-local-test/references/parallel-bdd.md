@@ -12,7 +12,7 @@
 
 各代理取本組 `assignment.json` 和[實測組指引](parallel-worker.md)的絕對路徑，附核准清單、截圖要求、需求、環境確認依據、情境與資源原件位置。`instructions` 列 scripts、工作區、證據目錄及本輪共用報告或 owner 檢查紀錄的絕對路徑。各組按 `resources[].id`、`owner` 找到該服務的就緒紀錄。缺讀取權時由 owner 提供去敏的核對結果與可讀證據。按需附 [UI 轉送](test-kit-ui.md)、[API](test-kit-api.md) 前綴與 profile 或 [SQL](test-kit-sql.md) DB 開關，帳密只列授權來源。
 
-實測組逐項驗證、存證、寫本組 `result.json`。增修情境先 lint，交未參與撰寫或執行的唯讀代理[審核](scenario-review.md)。[停止確認](parallel-resource-release.md)另交 `resource-release.json`，核對 runId／groupId／attempt 與停止要求的 requestId。
+實測組逐項驗證、存證、寫本組 `result.json`。增修情境交未參與撰寫或執行的唯讀代理執行 lint 與[審核](scenario-review.md)。[停止確認](parallel-resource-release.md)另交 `resource-release.json`，核對 runId／groupId／attempt 與停止要求的 requestId。
 
 ## 並行準備服務與測資
 

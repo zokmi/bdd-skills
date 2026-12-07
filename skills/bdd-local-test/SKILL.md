@@ -18,7 +18,7 @@ description: 撰寫與審核 BDD／Gherkin 驗收情境，維護模組業務規�
 
 依[範圍與需求來源](references/workflow-and-scenarios.md)定位 `.bdd/modules/<portal>/<主路由>/`。有業務規則及互動畫面時分寫 `@業務邏輯` 與 `@UI流程`，各驗規則結果或操作後的可見變化。外部 API、事件或排程依實際入口驗業務結果。新增或實質修改的情境各選一種類型、一個 `@P0`／`@P1`／`@P2` 及驗證手段。需求與實作不符標 `@已知缺陷` 並留重現方式；工程風險另列技術驗證。[情境寫法](references/feature-guide.md) · [等級](references/scenario-levels.md)
 
-Feature 新增、修改、刪除、改名、整併，或 `MODULE.md` 異動影響歸屬或規則時，在受測工作區執行 `node "<skill 目錄>/scripts/bdd.mjs" modules --lint`，派獨立唯讀[文件合規審核](../bdd-scenario-audit/SKILL.md)。必修修正後複審，缺獨立審核者記阻塞。[模組規格](references/modules.md)
+Feature 增刪修、改名、整併，或 `MODULE.md` 異動影響歸屬或規則時，派獨立唯讀[文件合規審核](../bdd-scenario-audit/SKILL.md)。由審核者在候選工作區執行一次 `modules --lint` 並核對內容。修正後重審，缺審核者記阻塞。[模組規格](references/modules.md)
 
 ## 選取本輪範圍
 

@@ -37,7 +37,7 @@ removed:
 
 ## 檢查
 
-送審前在受測工作區跑 `node "<skill 目錄>/scripts/bdd.mjs" modules --lint`，退出碼 1 先修正。依路徑或分支找模組、縮短 lint 診斷時查[模組查詢與診斷](module-queries.md)。
+獨立合規審核者在受測工作區執行 `modules --lint`。單模組審查依[唯讀 lint](../../bdd-scenario-audit/references/reviewer.md#唯讀-lint)核對全庫診斷與本次範圍的關聯。模組查詢與命令見[查詢與診斷](module-queries.md)。
 
 ## 並行分支撞號
 

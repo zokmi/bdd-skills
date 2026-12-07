@@ -21,8 +21,8 @@ description: 有設計稿、線框圖或互動原型時建立可驗收的 UI 規
 
 **可執行的 Web 畫面**　用具名 Microsoft Playwright CLI session 開啟候選頁。一般 checkout 依[工作階段準備](../bdd-local-test/references/worktree-playwright.md)，隔離工作區先做[路由探測](../bdd-local-test/references/playwright-session.md#啟動專用-cli-工作階段)。記錄候選版本或工作樹狀態、路由、主題與測資。`resize <寬> <高>` 後讀取 `window.innerWidth`／`innerHeight` 核對 viewport（CSS px），依規範 ID 實測。
 
-- **外觀與尺寸**　用 `snapshot`／locator 核對文字及狀態，依稿件用 `run-code` 讀元素 bounding box 或 computed style，保留實際值與單位。圖示或遮擋可目視對照。由匯出圖量尺寸前核對倍率。
-- **互動**　依[實際操作指引](../bdd-local-test/references/local-execution.md)在同一 session 讀最新快照、以元素 ref 點擊或輸入，再觀察轉換後狀態。記下觸發動作及可判定的結果。
+- **外觀與尺寸**　用 `snapshot`／locator 核對文字及狀態。同畫面、viewport 與狀態的規格可在一次 `run-code` 讀取各元素的 bounding box 或 computed style，按 ID 回傳必要實值及單位。切換狀態後重新量測。圖示或遮擋可目視對照，匯出圖量尺寸前核對倍率。
+- **互動**　依[實際操作指引](../bdd-local-test/references/local-execution.md)在同一 session 依最新快照操作並觀察轉換。若本輪 BDD 情境已在相同版本、角色、viewport、資料及設計條件完成相同操作，將原始觀察連到 Feature 與規格 ID，只補測尚缺的斷言。
 - **僅核對既有證據**　可引用同版、同條件的實測紀錄。只有實作截圖時僅判可見項目。要求即時實測但 CLI、頁面或帳號不可用時，記錄阻礙與待驗 ID。原始碼與建置紀錄只能補充佐證。
 
 在本輪驗收報告依 ID 記下「實際觀察｜證據位置或可重現步驟｜判定」，保留原規範的預期欄。使用者只要唯讀審查時在對話回報。差異寫清楚預期與實際，例如「稿件間距 16 CSS px，實測 24 CSS px」。文字、量測或操作紀錄足以判定時直接引用；需保留影像的視覺差異可共用一張代表截圖。含敏感資訊的畫面依[截圖遮罩指引](../bdd-local-test/references/screenshot-masking.md)處理。
