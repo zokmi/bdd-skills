@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { execFileSync, spawnSync } from 'node:child_process';
+import childProcess, { execFileSync, spawnSync } from 'node:child_process';
 import crypto, { createHash } from 'node:crypto';
 import { syncBuiltinESMExports } from 'node:module';
 import { runCli } from '../scripts/bdd.mjs';
@@ -13,6 +13,7 @@ import { modulesCommand } from '../scripts/lib/module-query.mjs';
 import { lint } from '../scripts/lib/module-lint.mjs';
 import { buildQualityPlan, qualityPlan } from '../scripts/lib/quality-plan.mjs';
 import { readGitBlobs } from '../scripts/lib/git-blobs.mjs';
+import { addGitPaths, repoRoot } from '../scripts/lib/git-changes.mjs';
 import { verificationCommand } from '../scripts/lib/verification.mjs';
 
 // Use the real dispatcher for argument parsing, diagnostics and status. The
@@ -74,6 +75,45 @@ function initModuleRepo(repo) {
   }
   fs.cpSync(path.join(moduleSeed, '.git'), path.join(repo, '.git'), { recursive: true, verbatimSymlinks: true });
 }
+
+test('Git path readers preserve checkout whitespace and NUL-delimited names', t => {
+  const target = path.resolve('work tree ') + (process.platform === 'win32' ? '' : '\r');
+  const command = t.mock.method(childProcess, 'execFileSync', () => Buffer.from(target + '\n'));
+  syncBuiltinESMExports();
+  try {
+    assert.equal(repoRoot('.'), target);
+  } finally {
+    command.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual([...addGitPaths(new Set(['known']), 'a\nb\0trailing \0a\nb\0last')], ['known', 'a\nb', 'trailing ', 'last']);
+});
+
+test('feedback requires mappings for French shared declarations and ignores markers in doc strings', t => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-shared-keywords-'));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  initModuleRepo(repo);
+  const dir = path.join(repo, '.bdd/modules/orders');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'MODULE.md'), '---\nprefix: OR\npaths: src/**\n---');
+  const features = [['context', '10', 'Contexte: données'], ['rule', '20', 'Règle: vente'], ['literal', '30', '"""\nContexte: données\nRègle: vente\n"""']];
+  function write(result) {
+    for (const [name, id, shared] of features) {
+      const stem = 'Feature: vente\n@OR-' + id + ' @#42 @API\nScenario: first\nGiven ' + result + '\n';
+      fs.writeFileSync(path.join(dir, name + '.feature'), stem + shared + '\n@OR-' + (Number(id) + 1) + ' @#42 @API\nScenario: next\nThen ok');
+    }
+  }
+  write('old');
+  execFileSync('git', ['-C', repo, 'add', '.']);
+  execFileSync('git', ['-C', repo, '-c', 'commit.gpgsign=false', 'commit', '-qm', 'fixture']);
+  write('updated');
+  const plan = buildQualityPlan({ repo, issue: '42', base: 'HEAD', 'review-reason': 'verify shared setup', 'static-passed': true, 'impact-complete': true });
+  assert.equal(plan.bddStatus, 'BLOCKED');
+  assert.deepEqual(plan.selected.flatMap(f => f.scenarios.flatMap(s => s.ids)), ['OR-30']);
+  assert.match(plan.blockers[0], /context\.feature/);
+  assert.match(plan.blockers[0], /rule\.feature/);
+  assert.doesNotMatch(plan.blockers[0], /literal\.feature/);
+});
 
 test('batched Git reads preserve empty, repeated and individually large blobs', t => {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-git-blobs-'));

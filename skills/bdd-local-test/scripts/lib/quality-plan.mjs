@@ -6,7 +6,7 @@ import { captureApprovedRevision } from './approved-revision.mjs';
 import { validateEngineeringChecks } from './engineering-checks.mjs';
 import { readGitBlobs } from './git-blobs.mjs';
 import { groupUnmatched } from './group-unmatched.mjs';
-import { changedPaths, commit, hasCollationTies, repoRoot, worktreePaths } from './git-changes.mjs';
+import { addGitPaths, changedPaths, commit, hasCollationTies, repoRoot, worktreePaths } from './git-changes.mjs';
 import { lint } from './module-lint.mjs';
 import { moduleIndex, findImpact, findUnmatched, featureText, parseFeature, reviewableScenarios, hasMatchingScenarioTags, scenarioIdTag, sourcePath } from './module-index.mjs';
 import { git, probeCheckoutMetadata, treeEntriesAt } from './verification-git.mjs';
@@ -354,26 +354,28 @@ function scenarioImpact(entries, affectedModules, index, paths) {
 const isDocumentation = p => /^(README\.md|docs\/[\p{L}\p{M}\p{N}\p{Pc}/.-]+\.md)$/u.test(p);
 
 function batchChangedPaths(repo, base, head, revision) {
-  const paths = args => git(repo, args).split('\0').filter(Boolean);
+  const paths = (args, result = new Set()) => addGitPaths(result, git(repo, args));
   const diff = ['diff', '--no-renames', '--name-only', '-z'];
   if (revision?.dirtySha256 === null && revision.head === head) {
     // Compare the approved commits so a transient working edit cannot alter selection.
     if (base === head) return [];
-    return [...new Set(paths([...diff, base, head, '--']))].sort((a, b) => a.localeCompare(b));
+    return [...paths([...diff, base, head, '--'])].sort((a, b) => a.localeCompare(b));
   }
   // At HEAD the staged intersection is just the full set of staged paths.
   if (base === head) return changedPaths(repo, base, head);
-  const fromBase = paths([...diff, base, '--']);
+  const fromBase = git(repo, [...diff, base, '--']);
   const collect = status => {
-    const changed = new Set(fromBase);
+    const changed = addGitPaths(new Set(), fromBase);
     const staged = status?.tracked ?? paths([...diff, '--cached', head, '--']);
-    if (staged.some(p => !changed.has(p))) {
+    let differsFromBase;
+    for (const p of staged) {
+      if (changed.has(p)) continue;
       // A saved feedback snapshot can differ from HEAD even when the index is untouched.
-      const differsFromBase = new Set(paths([...diff, '--cached', base, '--']));
-      for (const p of staged) if (differsFromBase.has(p)) changed.add(p);
+      differsFromBase ??= paths([...diff, '--cached', base, '--']);
+      if (differsFromBase.has(p)) changed.add(p);
     }
-    const untracked = status?.untracked ?? paths(['ls-files', '-z', '--others', '--exclude-standard']);
-    for (const p of untracked) changed.add(p);
+    if (status) for (const p of status.untracked) changed.add(p);
+    else paths(['ls-files', '-z', '--others', '--exclude-standard'], changed);
     return [...changed].sort((a, b) => a.localeCompare(b));
   };
   const status = worktreePaths(repo, head, { stagedOnly: true });
@@ -383,7 +385,7 @@ function batchChangedPaths(repo, base, head, revision) {
 
 function hasSharedDeclaration(text) {
   let fence;
-  for (const marker of text.matchAll(/^[^\S\r\n]*(?:("""|```)|(?:Rule|Background|規則|规则|背景)[^\S\r\n]*[:：])/gmi)) {
+  for (const marker of text.matchAll(/^[^\S\r\n]*(?:("""|```)|(?:Rule|Background|Règle|Contexte|規則|规则|背景)[^\S\r\n]*[:：])/gmi)) {
     if (fence) {
       if (marker[1] === fence) fence = undefined;
     } else if (marker[1]) fence = marker[1];
@@ -413,10 +415,10 @@ function scenarioSections(text, feature) {
     return start;
   });
   const sections = new Map();
+  if (hasSharedDeclaration(source.slice(starts[0]))) return null;
   for (const [i, row] of feature.scenarios.entries()) {
     if (row.ids.length !== 1 || sections.has(row.ids[0])) return null;
     const block = source.slice(starts[i], starts[i + 1]).trimEnd();
-    if (hasSharedDeclaration(block)) return null;
     sections.set(row.ids[0], block);
   }
   const header = source.slice(0, starts[0]).trimEnd();

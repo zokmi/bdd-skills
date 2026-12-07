@@ -17,7 +17,8 @@ export function commit(repo, ref) {
 }
 
 export function repoRoot(repo) {
-  return path.resolve(git(repo, 'rev-parse', '--show-toplevel').trimEnd());
+  const root = git(repo, 'rev-parse', '--show-toplevel');
+  return path.resolve(root.replace(process.platform === 'win32' ? /\r?\n$/ : /\n$/, ''));
 }
 
 export function readStatus(repo) {
@@ -71,7 +72,7 @@ export function hasCollationTies(sorted) {
   return sorted.some((name, i) => i > 0 && name.localeCompare(sorted[i - 1]) === 0);
 }
 
-function addGitPaths(paths, output) {
+export function addGitPaths(paths, output) {
   for (let start = 0; start < output.length;) {
     const end = output.indexOf('\0', start);
     const name = output.slice(start, end < 0 ? undefined : end);
@@ -79,6 +80,7 @@ function addGitPaths(paths, output) {
     if (end < 0) break;
     start = end + 1;
   }
+  return paths;
 }
 
 export function changedPaths(repo, baseline, head) {

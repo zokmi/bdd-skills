@@ -45,21 +45,17 @@ function* lineBlocks(file, buffer) {
 function* metadataLines(file, buffer) {
   let afterCR = false;
   for (const bytes of lineBlocks(file, buffer)) {
-    const boundaries = bytes.toString('latin1');
-    const newline = /\r\n?|\n/g;
     let start = afterCR && bytes[0] === 10 ? 1 : 0;
-    newline.lastIndex = start;
     afterCR = bytes.at(-1) === 13;
-    do {
-      const next = newline.exec(boundaries);
-      if (!next && start === bytes.length) break;
+    while (start < bytes.length) {
+      let end = start;
+      while (end < bytes.length && bytes[end] !== 10 && bytes[end] !== 13) end++;
       let line;
-      try { line = featureDecoder.decode(bytes.subarray(start, next?.index ?? bytes.length)); }
+      try { line = featureDecoder.decode(bytes.subarray(start, end)); }
       catch { throw new Error('Invalid UTF-8 in MODULE.md: ' + file); }
       yield line;
-      if (!next) break;
-      start = newline.lastIndex;
-    } while (start < bytes.length);
+      start = end + (bytes[end] === 13 && bytes[end + 1] === 10 ? 2 : 1);
+    }
   }
 }
 
