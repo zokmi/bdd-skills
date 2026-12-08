@@ -4,7 +4,7 @@
 
 | 負責者 | 必要輸入與完成條件 |
 | --- | --- |
-| 主代理送審 | 提供本階段已驗清單、同版證據與待驗項目，取得寫入前[獨立結果報告審核](result-report-review.md)與[一致性審核](issue-consistency-review.md) PASS。 |
+| 主代理送審 | 提供本階段已驗清單、同版證據與待驗項目，完成[回寫前截圖核對](issue-reply.md#回寫前截圖核對)，取得寫入前[獨立結果報告審核](result-report-review.md)與[一致性審核](issue-consistency-review.md) PASS。 |
 | 專責子代理寫入 | 須具 issue 工具權限。交唯一單號、本批回饋或整單範圍、原條號與註記位置、受測版本、核准項目的實測結果及證據、範圍內待驗項與允許追加的欄位。先讀專案規範、適用 issue-writing skill 與驗證完成模板，依模板及[逐條回覆標準](issue-reply-criteria.md)追加已驗結果，註明待驗回歸。待選模式標明最終候選尚待驗證。保留原需求、驗收條件及 issue 狀態。 |
 | 主代理放行 | 寫入後回讀實際註記，由寫入者回報註記識別與核對結果。取得[回覆內容審核](issue-reply.md#issue-回覆內容審核) PASS 才放行其餘測案。 |
 
