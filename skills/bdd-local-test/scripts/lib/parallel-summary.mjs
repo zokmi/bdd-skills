@@ -344,10 +344,10 @@ function groupResults(a, prepared, historicalFeatures, issues) {
     return checkResults(a, prepared, historicalFeatures);
   } catch (err) {
     issues.push(a.groupId + ': ' + err.message);
-    return {
-      scenarios: new Map(result.scenarios.filter(s => s.status === 'blocked' && s.reason).map(s => [scenarioKey(s), s])),
-      engineering: new Map((result.engineeringChecks ?? []).filter(s => s.status === 'blocked' && s.reason).map(s => [s.id, s])),
-    };
+    const scenarios = new Map(), engineering = new Map();
+    for (const s of result.scenarios) if (s.status === 'blocked' && s.reason) scenarios.set(scenarioKey(s), s);
+    for (const s of result.engineeringChecks ?? []) if (s.status === 'blocked' && s.reason) engineering.set(s.id, s);
+    return { scenarios, engineering };
   }
 }
 
@@ -534,8 +534,9 @@ export function briefSummary(summary, dir, allNonPassing) {
   if (total > limit) brief.omitted = total - limit;
   let shown = 0;
   for (const rows of [summary.scenarios, summary.engineeringChecks ?? []]) {
-    for (const { groupId, kind, feature, path: sourcePath, id, status } of rows) {
-      if (status === 'passed') continue;
+    for (const row of rows) {
+      if (row.status === 'passed') continue;
+      const { groupId, kind, feature, path: sourcePath, id, status } = row;
       let group = groups.get(groupId);
       if (!group) {
         group = { groupId, result: undefined, items: [] };

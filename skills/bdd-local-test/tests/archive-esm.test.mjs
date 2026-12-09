@@ -269,11 +269,39 @@ test('archive location resolves live worktrees directly and rejects dangling lin
     await outsideWorktrees(target, [tree, missing], []);
     assert.equal(liveProbes, 0);
     assert.equal(ancestorProbes, 1, 'the Git warning probe reuses the observed ancestor type');
+    const probes = hook.mock.callCount();
     await assert.rejects(outsideWorktrees(path.join(tree, 'inside.zip'), [tree]), /worktree/);
+    assert.equal(hook.mock.callCount(), probes, 'a lexical conflict needs no filesystem probes');
     await mkdir(missing);
     await fs.promises.symlink(missing, path.join(root, 'dangling'), process.platform === 'win32' ? 'junction' : 'dir');
     await fs.promises.rmdir(missing);
     await assert.rejects(outsideWorktrees(target, [path.join(root, 'dangling')]), { code: 'ENOENT' });
+  } finally { hook.mock.restore(); syncBuiltinESMExports(); }
+});
+
+test('archive Git locations preserve directory whitespace and explicit roots skip default discovery', async t => {
+  const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'bdd-git-location-')));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const top = path.join(dir, 'repo with trailing space '), linked = path.join(dir, 'linked');
+  const lineEnd = process.platform === 'win32' ? '\r\n' : '\n';
+  let ignoreChecks = 0;
+  const hook = t.mock.method(childProcess, 'spawnSync', (command, args) => {
+    assert.equal(command, 'git');
+    if (args.includes('worktree')) return { status: 0, stdout: 'worktree ' + top + '\0HEAD abc\0\0worktree ' + linked + '\0locked extra\0\0' };
+    if (args.includes('check-ignore')) { ignoreChecks++; return { status: 1 }; }
+    assert.ok(args.includes('--show-toplevel'));
+    return { status: 0, stdout: top + lineEnd };
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.deepEqual(repository(dir), { repo: top, worktrees: [top, linked] });
+    const warnings = [], probes = new Map();
+    for (const name of ['one.zip', 'two.zip']) await outsideWorktrees(path.join(dir, name), [], warnings, probes);
+    assert.equal(ignoreChecks, 2);
+    assert.deepEqual(warnings, ['封存位置位於另一個 git 工作區 ' + top + '，且未被忽略']);
+    const home = t.mock.method(os, 'homedir');
+    assert.deepEqual(resolveArchiveRoot({ archiveRoot: dir, worktrees: [top] }), { root: dir, rootSource: 'parameter' });
+    assert.equal(home.mock.callCount(), 0);
   } finally { hook.mock.restore(); syncBuiltinESMExports(); }
 });
 

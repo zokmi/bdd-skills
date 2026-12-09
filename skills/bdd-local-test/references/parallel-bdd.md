@@ -10,7 +10,7 @@
 2. **分負責者**　按模組、依賴、資源衝突分組。先讓相容情境共用測資，把同筆資料的連續寫入交給同一組，依賴該結果的讀者排在寫入後。同 repo 每個情境完整交一組，不同驗證手段列該情境的斷言。須重驗時記用途、另開 attempt 保存結果，彙總選定採用的 attempt。
 3. **交契約**　從同一份[核准清單](parallel-bdd-contract.md#從核准清單產生派工)產生派工，派前核對整輪覆蓋，收尾依同一清單彙總。派工表按組別與 attempt 記分組依據、實際代理與 `assignment.json` 位置。情境、版本、資源、權限與依賴直接引用該契約。在既有交接紀錄標明[本組首個情境的測資與狀態](service-data-preparation.md#並行準備服務與測資)。
 
-各代理取本組 `assignment.json` 和[實測組指引](parallel-worker.md)的絕對路徑，附核准清單、截圖要求、需求、環境確認依據、情境與資源原件位置。`instructions` 列 scripts、工作區、證據目錄及本輪共用報告或 owner 檢查紀錄的絕對路徑。各組按 `resources[].id`、`owner` 找到該服務的就緒紀錄。缺讀取權時由 owner 提供去敏的核對結果與可讀證據。按需附 [UI 轉送](test-kit-ui.md)、[API](test-kit-api.md) 前綴與 profile 或 [SQL](test-kit-sql.md) DB 開關，帳密只列授權來源。
+各代理取本組 `assignment.json` 和[實測組指引](parallel-worker.md)的絕對路徑。`instructions` 列所需 scripts、工作區、證據目錄與共用報告的絕對路徑，附核准清單、需求、截圖要求及環境確認原件位置。本組情境用 ID 定位，共用服務或測資用 `resources[].id`、owner 與就緒段落定位。缺讀取權時由 owner 交付去敏的可讀證據。依本組操作附 [UI 轉送](test-kit-ui.md)、[API](test-kit-api.md) 或 [SQL](test-kit-sql.md) 設定，帳密只列授權來源。
 
 實測組逐項驗證、存證、寫本組 `result.json`。增修情境交未參與撰寫或執行的唯讀代理執行 lint 與[審核](scenario-review.md)。[停止確認](parallel-resource-release.md)另交 `resource-release.json`，核對 runId／groupId／attempt 與停止要求的 requestId。
 

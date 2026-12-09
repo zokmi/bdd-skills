@@ -27,17 +27,26 @@ function checkPhysical(file, entry) {
 }
 
 function evidenceRoots(topic, entries = fs.readdirSync(topic)) {
-  const pending = entries.find(name => /^\.bdd-(?:prune|extract|mask-stage)-|^masking\.json\.lock$/i.test(name));
-  if (pending) throw new Error('上次作業留有暫存證據或作業仍在執行，請先確認：' + path.join(topic, pending));
-  const roots = entries.filter(name => /^evidence(?:\.zip)?$/i.test(name));
-  if (new Set(roots.map(n => n.toLowerCase())).size !== roots.length) throw new Error('證據目錄或檔名的大小寫不明確');
+  const roots = [];
+  let duplicate = false;
+  for (const entry of entries) {
+    const name = typeof entry === 'string' ? entry : entry.name;
+    if (/^\.bdd-(?:prune|extract|mask-stage)-|^masking\.json\.lock$/i.test(name)) {
+      throw new Error('上次作業留有暫存證據或作業仍在執行，請先確認：' + path.join(topic, name));
+    }
+    if (!/^evidence(?:\.zip)?$/i.test(name)) continue;
+    // Only the two supported names reach this point; their lengths distinguish them.
+    if (roots.some(root => root.length === name.length)) duplicate = true;
+    else roots.push(name);
+  }
+  if (duplicate) throw new Error('證據目錄或檔名的大小寫不明確');
   return roots;
 }
 
 function snapshot(topic, roots) {
   const files = new Map(), dirs = new Map();
   const entries = fs.readdirSync(topic, { withFileTypes: true });
-  const currentRoots = evidenceRoots(topic, entries.map(entry => entry.name));
+  const currentRoots = evidenceRoots(topic, entries);
   if (currentRoots.length !== roots.length || !roots.every(name => currentRoots.includes(name))) throw new Error('證據入口已變動');
   let bytes = 0;
   function walk(relative, evidence, topLevel = false, type) {
@@ -81,7 +90,9 @@ async function trackedPreflight(repo, topics) {
     for (const topic of topics) yield* topic.names;
   }
   for (const batch of pathspecBatches(evidencePaths(), { distinct: true })) {
-    const found = new Map(batch.map(name => [name, '']));
+    const found = new Map();
+    for (const name of batch) found.set(name, '');
+    let remaining = found.size;
     const child = spawn('git', ['-C', repo, '--literal-pathspecs', 'ls-files', '-z', '--', ...batch],
       { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
     const closed = new Promise(resolve => {
@@ -99,26 +110,36 @@ async function trackedPreflight(repo, topics) {
             // Each literal root is .bdd/<topic>/evidence or .bdd/<topic>/evidence.zip.
             const root = file.split('/', 3).join('/');
             if (!found.has(root)) { found.clear(); break; }
-            if (!found.get(root)) found.set(root, file);
+            if (!found.get(root)) {
+              found.set(root, file);
+              if (--remaining === 0) break;
+            }
             previousPrefix = root + '/';
           }
           start = end + 1;
         }
+        // Every root already has a positive witness. No unseen row can make a root untracked.
+        if (!remaining) { child.kill(); break; }
         tail = output.slice(start);
         if (!found.size || tail.length > 1024 * 1024) { found.clear(); child.kill(); break; }
       }
     } catch { found.clear(); child.kill(); }
     // Partial, oversized or unexpected output is never used as proof that a root is untracked.
-    if (await closed && !tail) for (const [root, file] of found) firstTracked.set(root, file);
+    const completed = await closed;
+    if (!remaining || (completed && !tail)) for (const [root, file] of found) firstTracked.set(root, file);
   }
   return firstTracked;
 }
 
 function checkTracked(repo, names, preflight) {
   let first;
-  if (preflight && names.every(name => preflight.has(name))) {
-    first = names.map(name => preflight.get(name)).filter(Boolean).sort()[0];
-  } else {
+  let complete = Boolean(preflight);
+  if (preflight) for (const name of names) {
+    const file = preflight.get(name);
+    if (file === undefined) { complete = false; break; }
+    if (file && (!first || file < first)) first = file;
+  }
+  if (!complete) {
     const result = trackedFiles(repo, names);
     if (result.status !== 0 || result.error) throw new Error('不能確認證據的 git 追蹤狀態');
     first = result.stdout.split('\0', 1)[0];
@@ -471,7 +492,9 @@ export async function pruneCommand(args) {
       summary.items.push(item);
     }
     const version = applied && topics.length ? indexVersion(index) : null;
-    const initial = await readCandidates(index, worktrees[0], accepted, topics, version, topicName);
+    // A reusable version already establishes the regular, single-link index required for replay.
+    const initial = await readCandidates(index, worktrees[0], accepted, topics, version, topicName,
+      reusableIndex(version) ? version : undefined);
     const indexCache = initial.sha256 && indexUnchanged(index, version) ? initial : null;
     const context = { repo, worktrees, candidates: initial.candidates, index, accepted, topics, indexCache };
     const preflight = await trackedPreflight(repo, topics);

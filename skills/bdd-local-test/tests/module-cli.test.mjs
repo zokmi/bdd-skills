@@ -1536,6 +1536,35 @@ test('ESM lint reports manifest, orphan, prefix and scenario tag errors', t => {
   ].sort());
 });
 
+test('short and indexed impact queries share separator aliases and recognize whole-repository globs', t => {
+  const originalTest = RegExp.prototype.test;
+  let checks = 0;
+  t.mock.method(RegExp.prototype, 'test', function (value) {
+    if (this.ignoreCase) checks++;
+    return originalTest.call(this, value);
+  });
+  for (const size of [2, 260]) {
+    const modules = Array.from({ length: size }, (_, i) => ({
+      name: 'module-' + i, paths: [i % 2 ? 'src/a*.js' : 'src\\a*.js'],
+    }));
+    const paths = ['src/a.js', 'src/b.js', 'odd\nfolder/nested/file', 'two/lines\nend', '.bdd/private'];
+    checks = 0;
+    const hits = findImpact(modules, paths);
+    assert.equal(hits.modules.length, size);
+    assert.deepEqual(hits.unmatched, ['odd\nfolder/nested/file', 'src/b.js', 'two/lines\nend']);
+    assert.equal(checks, size < 256 ? 4 : 2);
+    for (const glob of ['**', '**/*', '**\\*']) {
+      const global = { name: 'all', paths: ['miss-*', glob] };
+      checks = 0;
+      assert.deepEqual(findUnmatched([...modules, global], paths, { fromGit: true }), []);
+      assert.equal(checks, 0);
+      const result = findImpact([global, ...modules], paths);
+      assert.deepEqual(result.modules.find(m => m.name === 'all').files, ['odd\nfolder/nested/file', 'src/a.js', 'src/b.js', 'two/lines\nend']);
+      assert.equal(checks, size < 256 ? 4 : 2);
+    }
+  }
+});
+
 test('large impact queries retain glob semantics and skip unrelated directories', t => {
   const modules = [
     { name: 'orders', paths: ['src\\Orders\\**', 'src/orders/*.js', 'x/*/last?.js', '**/notice.*'] },

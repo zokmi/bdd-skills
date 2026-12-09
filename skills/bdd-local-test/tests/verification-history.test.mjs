@@ -52,12 +52,15 @@ test('verification fingerprints keep Git defaults across prefix, rename, hunk, b
   assert.equal(original.patchId, legacyPatchId('auto'));
   const oldCustomId = legacyPatchId('12');
   assert.notEqual(oldCustomId, original.patchId);
+  const overrides = path.join(repo, '.git', 'fingerprint-options');
+  git('config', 'include.path', 'fingerprint-options');
   for (const [name, setting] of [['diff.noprefix', 'true'], ['diff.renames', 'false'],
     ['diff.interHunkContext', '12'], ['core.abbrev', '12'], ['i18n.logOutputEncoding', 'latin1']]) {
-    git('config', name, setting);
+    const [section, key] = name.split('.');
+    fs.writeFileSync(overrides, '[' + section + ']\n\t' + key + ' = ' + setting + '\n');
     assert.deepEqual((await commitInfo(repo, [head]))[0], original, name);
-    git('config', '--unset', name);
   }
+  fs.unlinkSync(overrides);
   const verify = localVerification(t, repo, output);
   const round = await verify(0, '--record', '--commits', head, '--passed', '1');
   git('switch', '--detach', '--quiet', head + '^');
@@ -85,9 +88,8 @@ test('history retains raw Git paths and patch identity across local diff setting
   const head = git('rev-parse', 'HEAD');
   const baseline = (await commitInfo(repo, [head]))[0];
   assert.ok(baseline.patchId);
-  git('config', 'diff.masked.textconv', 'node -p 1');
-  git('config', 'diff.context', '0');
-  git('config', 'diff.algorithm', 'histogram');
+  const config = path.join(repo, '.git', 'config');
+  fs.appendFileSync(config, '\n[diff "masked"]\n\ttextconv = node -p 1\n[diff]\n\tcontext = 0\n\talgorithm = histogram\n');
   assert.deepEqual((await commitInfo(repo, [head]))[0], baseline);
 
   git('update-index', '--add', '--cacheinfo', '160000,' + head + ',dependency');
@@ -95,8 +97,7 @@ test('history retains raw Git paths and patch identity across local diff setting
   const linked = git('rev-parse', 'HEAD');
   const linkInfo = (await commitInfo(repo, [linked]))[0];
   assert.ok(linkInfo.patchId);
-  git('config', 'diff.ignoreSubmodules', 'all');
-  git('config', 'diff.submodule', 'log');
+  fs.appendFileSync(config, '[diff]\n\tignoreSubmodules = all\n\tsubmodule = log\n');
   assert.deepEqual((await commitInfo(repo, [linked]))[0], linkInfo);
   let splitHistories = 0;
   const split = String.prototype.split;
@@ -271,7 +272,7 @@ test('verification cannot certify tested paths hidden by index flags', async t =
 });
 
 test('mode-only changes invalidate both new and historical verification rounds', async t => {
-  const { repo, git, base, output, run, args } = fixture(t);
+  const { repo, git, base, output, run } = fixture(t);
   const verify = localVerification(t, repo, output);
   git('config', 'core.filemode', 'false');
   fs.writeFileSync(path.join(repo, 'run.sh'), 'exit 0\n');
@@ -296,17 +297,15 @@ test('mode-only changes invalidate both new and historical verification rounds',
   fs.writeFileSync(path.join(repo, 'run.sh'), 'exit 1\n');
   git('commit', '-qam', 'change script contents');
   const trace = path.join(output, 'changed-blob.ndjson');
-  const result = spawnSync(process.execPath, args('--check'), { cwd: repo, encoding: 'utf8',
-    env: { ...process.env, GIT_TRACE2_EVENT: trace } });
-  assert.equal(result.status, 1, result.stderr);
-  assert.deepEqual(JSON.parse(result.stdout).changedFiles, ['run.sh']);
+  const result = await localVerification(t, repo, output, trace)(1, '--check');
+  assert.deepEqual(result.changedFiles, ['run.sh']);
   const trees = fs.readFileSync(trace, 'utf8').trim().split('\n').map(JSON.parse)
     .filter(event => event.event === 'start' && event.argv.includes('ls-tree'));
   assert.equal(trees.length, 1);
 });
 
 test('checks reachable commits in a batch and preserves order and duplicate explicit selections', async t => {
-  const { repo, git, base, output, args } = fixture(t);
+  const { repo, git, base, output } = fixture(t);
   const verify = localVerification(t, repo, output);
   importHistory(repo, base, 4);
   git('switch', '-q', 'tested');
@@ -314,11 +313,7 @@ test('checks reachable commits in a batch and preserves order and duplicate expl
   const [, ...commits] = git('rev-list', base + '..HEAD').split(/\r?\n/);
   commits.push(commits[1]);
   const recordTrace = path.join(output, 'empty-commits.ndjson');
-  const recorded = spawnSync(process.execPath, args('--record', '--commits', commits.join(',')), {
-    cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: recordTrace },
-  });
-  assert.equal(recorded.status, 0, recorded.stderr);
-  const round = JSON.parse(recorded.stdout);
+  const round = await localVerification(t, repo, output, recordTrace)(0, '--record', '--commits', commits.join(','));
   assert.deepEqual(round.commits.map(c => [c.sha, c.patchId]), commits.map(sha => [sha, '']));
   const startsIn = file => fs.readFileSync(file, 'utf8').trim().split(/\r?\n/).map(JSON.parse)
     .filter(row => row.event === 'start').map(row => row.argv);
@@ -351,8 +346,9 @@ test('checks reachable commits in a batch and preserves order and duplicate expl
     if (previous === undefined) delete process.env.GIT_TRACE2_EVENT;
     else process.env.GIT_TRACE2_EVENT = previous;
   }
-  assert.equal(startsIn(rangeTrace).length, 1);
-  assert.ok(startsIn(rangeTrace)[0].includes('rev-list'));
+  const rangeCalls = startsIn(rangeTrace);
+  assert.equal(rangeCalls.length, 1);
+  assert.ok(rangeCalls[0].includes('rev-list'));
   const blob = git('rev-parse', 'HEAD:readme');
   assert.deepEqual(reachableCommits(repo, currentHead, [{ sha: base }, { sha: blob }], base, true), new Set([currentHead, base]));
 });
@@ -714,11 +710,12 @@ test('two merges that adopt and restore a parent version keep the intermediate p
   assert.deepEqual(run(1, '--check').changedFiles, ['readme']);
 });
 
-test('a shallow boundary inside a base range cannot stand in for complete historical coverage', t => {
-  const { repo, git, run, output, base, args } = fixture(t);
+test('a shallow boundary inside a base range cannot stand in for complete historical coverage', async t => {
+  const { repo, git, output, base, args } = fixture(t);
+  const verify = localVerification(t, repo, output);
   git('commit', '--allow-empty', '-qm', 'first');
   git('commit', '--allow-empty', '-qm', 'second');
-  const round = run(0, '--record', '--base', base);
+  const round = await verify(0, '--record', '--base', base);
   // Both endpoints exist locally, as after separate depth-limited fetches.
   fs.writeFileSync(path.join(repo, '.git', 'shallow'), round.head + '\n');
   assert.equal(git('rev-list', '--count', base + '..HEAD'), '1');
@@ -734,5 +731,5 @@ test('a shallow boundary inside a base range cannot stand in for complete histor
   const legacy = { ...round };
   delete legacy.fileScope;
   fs.writeFileSync(path.join(output, 'verification.json'), JSON.stringify({ rounds: [legacy] }));
-  assert.match(run(1, '--check').reasons.join(' '), /無法重建/);
+  assert.match((await verify(1, '--check')).reasons.join(' '), /無法重建/);
 });

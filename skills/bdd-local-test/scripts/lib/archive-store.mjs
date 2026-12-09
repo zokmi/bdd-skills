@@ -32,12 +32,27 @@ export function repository(source) {
   }
   const top = gitOutput(dir, ['rev-parse', '--show-toplevel']);
   const list = gitOutput(dir, ['worktree', 'list', '--porcelain', '-z']);
-  const worktrees = list.split('\0').filter(s => s.startsWith('worktree ')).map(s => path.resolve(s.slice(9)));
+  const worktrees = [];
+  for (let start = 0; start < list.length;) {
+    const end = list.indexOf('\0', start);
+    if (list.startsWith('worktree ', start)) worktrees.push(path.resolve(list.slice(start + 9, end < 0 ? undefined : end)));
+    if (end < 0) break;
+    start = end + 1;
+  }
   if (!worktrees.length) throw new Error(`git worktree list 沒有回傳工作樹：${dir}`);
-  return { repo: path.resolve(top.trimEnd()), worktrees };
+  return { repo: path.resolve(gitPathLine(top)), worktrees };
+}
+
+// The final newline belongs to Git. On POSIX even a trailing CR can be part of the directory name.
+const gitPathLine = value => value.replace(process.platform === 'win32' ? /\r?\n$/ : /\n$/, '');
+function contains(tree, target) {
+  const relative = path.relative(tree, target);
+  return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 }
 
 export async function outsideWorktrees(target, worktrees, warnings, probes) {
+  const conflict = tree => new Error(`封存位置不可在受測 repo 的 worktree 內（${tree}）：${target}`);
+  for (const tree of worktrees) if (contains(tree, target)) throw conflict(tree);
   let ancestor = target;
   let ancestorStat;
   while (!(ancestorStat = await statIfPresent(ancestor))) {
@@ -55,10 +70,7 @@ export async function outsideWorktrees(target, worktrees, warnings, probes) {
       if (error.code !== 'ENOENT' || await statIfPresent(tree)) throw error;
       ref = tree;
     }
-    const testPaths = [path.relative(ref, physical), path.relative(tree, target)];
-    if (testPaths.some(rel => rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel))) {
-      throw new Error(`封存位置不可在受測 repo 的 worktree 內（${tree}）：${target}`);
-    }
+    if ((ref !== tree || physical !== target) && contains(ref, physical)) throw conflict(tree);
   }
   if (!warnings) return physical;
   const probe = ancestorStat.isDirectory() ? ancestor : path.dirname(ancestor);
@@ -68,7 +80,7 @@ export async function outsideWorktrees(target, worktrees, warnings, probes) {
   const other = previous?.physical === physicalProbe ? previous.result : git(probe, ['rev-parse', '--show-toplevel']);
   if (!other.error && !other.signal) probes?.set(probe, { physical: physicalProbe, result: other });
   if (other.status === 0 && git(probe, ['check-ignore', '-q', '--', physical]).status !== 0) {
-    const warning = `封存位置位於另一個 git 工作區 ${other.stdout.trim()}，且未被忽略`;
+    const warning = `封存位置位於另一個 git 工作區 ${gitPathLine(other.stdout)}，且未被忽略`;
     if (!warnings.includes(warning)) warnings.push(warning);
   }
   return physical;
@@ -95,10 +107,10 @@ export function resolveArchiveRoot({ archiveRoot, outputDir, worktrees, settings
   if (!settings && !archiveRoot && !process.env.BDD_ARCHIVE_ROOT) {
     settings = loadBddOutputConfig(outputDir, worktrees[0]);
   }
-  const [rootSource, value] = [
-    ['parameter', archiveRoot], ['env:BDD_ARCHIVE_ROOT', process.env.BDD_ARCHIVE_ROOT],
-    ['config:' + settings?.file, settings?.config.archiveRoot], ['default', path.join(os.homedir(), 'bdd-archives', path.basename(worktrees[0]))],
-  ].find(([, value]) => value);
+  let rootSource = 'parameter', value = archiveRoot;
+  if (!value) { rootSource = 'env:BDD_ARCHIVE_ROOT'; value = process.env.BDD_ARCHIVE_ROOT; }
+  if (!value && settings?.config.archiveRoot) { rootSource = 'config:' + settings.file; value = settings.config.archiveRoot; }
+  if (!value) { rootSource = 'default'; value = path.join(os.homedir(), 'bdd-archives', path.basename(worktrees[0])); }
   const expanded = value.replace(/^~(?=[\\/]|$)/, () => os.homedir());
   if (!path.isAbsolute(expanded) || (process.platform === 'win32' && !/^(?:[a-z]:[\\/]|[\\/]{2})/i.test(expanded))) {
     throw new Error(`封存位置必須是絕對路徑（來源 ${rootSource}）：${value}`);

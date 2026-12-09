@@ -319,8 +319,11 @@ function nextId(m, features) {
   return m.prefix + '-' + String(BigInt(max) + 1n).padStart(2, '0');
 }
 
+const normalizedGlob = glob => glob.includes('\\') ? glob.replaceAll('\\', '/') : glob;
+const universalGlob = glob => glob === '**' || glob === '**/*' || glob === '**\\*';
+
 function globRegex(glob) {
-  const pattern = glob.replaceAll('\\', '/').replace(/\*\*\/|\*\*|[*?]|[.+^${}()|[\]]/g, token => {
+  const pattern = glob.replace(/\*\*\/|\*\*|[*?]|[.+^${}()|[\]]/g, token => {
     if (token === '**/') return '(?:.*/)?';
     if (token === '**') return '.*';
     if (token === '*') return '[^/]*';
@@ -332,20 +335,24 @@ function globRegex(glob) {
 
 function impactMatcher(modules, fileCount, firstOnly = false) {
   // For short queries a linear scan is cheaper than building a directory index.
+  if (firstOnly && modules.some(module => module.paths.some(universalGlob))) return () => true;
   const patternCount = modules.reduce((n, m) => n + m.paths.length, 0);
   if (patternCount < 256 && fileCount * patternCount < 8192) {
     if (firstOnly) {
       // A coverage lookup needs each distinct glob at most once per file.
-      const globs = [...new Set(modules.flatMap(m => m.paths))];
+      const globs = new Set();
+      for (const module of modules) for (const glob of module.paths) globs.add(normalizedGlob(glob));
+      const unique = [...globs];
       const patterns = [];
-      return file => globs.some((glob, i) => (patterns[i] ??= globRegex(glob)).test(file));
+      return file => unique.some((glob, i) => (patterns[i] ??= globRegex(glob)).test(file));
     }
     const byGlob = new Map();
-    const rules = modules.map(({ name, paths }) => ({ name, patterns: paths.map(glob => {
+    const rules = modules.map(({ name, paths }) => ({ name, patterns: paths.some(universalGlob) ? null : paths.map(raw => {
+      const glob = normalizedGlob(raw);
       if (!byGlob.has(glob)) byGlob.set(glob, { glob });
       return byGlob.get(glob);
     }) }));
-    return file => rules.filter(rule => rule.patterns.some(pattern => {
+    return file => rules.filter(rule => !rule.patterns || rule.patterns.some(pattern => {
       if (pattern.file !== file) {
         pattern.file = file;
         pattern.matches = (pattern.regex ??= globRegex(pattern.glob)).test(file);
@@ -357,8 +364,11 @@ function impactMatcher(modules, fileCount, firstOnly = false) {
   const byDirectory = new Map();
   const byGlob = new Map();
   const general = [];
+  const unconditional = [];
   for (const [index, module] of modules.entries()) {
-    for (const glob of module.paths) {
+    if (!firstOnly && module.paths.some(universalGlob)) { unconditional.push(index); continue; }
+    for (const raw of module.paths) {
+      const glob = normalizedGlob(raw);
       const existing = byGlob.get(glob);
       if (existing) {
         if (!firstOnly && existing.index !== index && existing.also?.at(-1) !== index) {
@@ -366,15 +376,14 @@ function impactMatcher(modules, fileCount, firstOnly = false) {
         }
         continue;
       }
-      const normalized = glob.replaceAll('\\', '/');
-      const literal = normalized.split(/[?*]/, 1)[0];
+      const literal = glob.split(/[?*]/, 1)[0];
       const directory = literal.slice(0, literal.lastIndexOf('/') + 1);
       const rule = { index, glob, regex: null };
       byGlob.set(glob, rule);
       // Unicode RegExp /i folding can differ from toLowerCase (e.g. Greek sigma).
       if (directory && /^[\x00-\x7f]+$/.test(directory)) {
         const key = directory.toLowerCase();
-        const suffix = normalized.slice(directory.length);
+        const suffix = glob.slice(directory.length);
         rule.subtree = suffix === '**' || suffix === '**/*';
         if (!byDirectory.has(key)) byDirectory.set(key, []);
         byDirectory.get(key).push(rule);
@@ -387,7 +396,7 @@ function impactMatcher(modules, fileCount, firstOnly = false) {
   return file => {
     const directory = file.slice(0, file.lastIndexOf('/') + 1);
     if (directory === previousDirectory && directoryResult !== undefined) return directoryResult;
-    const found = firstOnly ? null : new Set();
+    const found = firstOnly ? null : new Set(unconditional);
     function check(rules, matchedAsciiDirectory = false) {
       for (const rule of rules) {
         if (!rule.also && found?.has(rule.index)) continue;
@@ -435,11 +444,12 @@ export function sourcePath(input, gitNames) {
 function impactPaths(paths, gitPaths = []) {
   const gitNames = gitPaths.length && paths.some(input => input.includes('\\')) ? new Set(gitPaths) : undefined;
   const files = new Set();
-  for (const input of paths) {
-    files.add(sourcePath(input, gitNames));
+  function add(file) {
+    if (file && !file.startsWith('.bdd/')) files.add(file);
   }
-  for (const file of gitPaths) files.add(file);
-  return [...files].filter(file => file && !file.startsWith('.bdd/')).sort(compare);
+  for (const input of paths) add(sourcePath(input, gitNames));
+  for (const file of gitPaths) add(file);
+  return [...files].sort(compare);
 }
 
 function matchImpact(modules, files, brief = false, countUnmatched = false) {
@@ -473,10 +483,14 @@ function findImpact(modules, paths, { brief = false, fromGit = false } = {}) {
 }
 
 export function findUnmatched(modules, paths, { fromGit = false } = {}) {
-  const files = fromGit ? paths.filter(file => !file.startsWith('.bdd/')) : impactPaths(paths);
+  const files = fromGit ? paths : impactPaths(paths);
   if (!files.length) return [];
-  const covered = impactMatcher(modules.filter(m => !m.error), files.length, true);
-  return files.filter(file => !covered(file));
+  let covered;
+  return files.filter(file => {
+    if (fromGit && file.startsWith('.bdd/')) return false;
+    covered ??= impactMatcher(modules.filter(m => !m.error), files.length, true);
+    return !covered(file);
+  });
 }
 
 export function repositoryImpact(repo, paths, { brief = false, countUnmatched = false, gitPaths = [] } = {}) {

@@ -46,6 +46,15 @@ test('brief summary resolves displayed result paths in one bounded pass', () => 
   assert.throws(() => briefSummary(summary, '.', true), /Missing summary group.*group-0/);
 });
 
+test('brief summary reads details only for displayed non-passing rows', () => {
+  const passed = { status: 'passed', get feature() { throw new Error('read passed row detail'); } };
+  const counts = { passed: 1, failed: 1, blocked: 0, 'not-run': 0 };
+  const actual = briefSummary({ counts, issues: [], scenarios: [passed],
+    engineeringChecks: [{ groupId: 'ci', path: 'build.yml', id: 'build', status: 'failed' }],
+    groups: [{ groupId: 'ci', result: 'result.json' }] }, '.', false);
+  assert.deepEqual(actual.nonPassing[0].items, [{ kind: 'engineering', path: 'build.yml', id: 'build', status: 'failed' }]);
+});
+
 test('parallel summary checks masking hashes and verification rounds, deduplicates checkouts and preserves blockers', t => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-summary-'));
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
