@@ -2,6 +2,13 @@
   "skill_name": "bdd-scenario-audit",
   "evals": [
     {
+      "id": 12,
+      "prompt": "唯讀複審訂單模組，兩份附件是基準與候選的完整 Feature，沒有其他相關情境。R1 要求買家申請已出貨訂單退款時收到拒絕且不新增申請。R2 要求帳務人員查已付款、待付款、取消的訂單時分別讀到 paid、due、void。兩版 lint 均無格式問題，其餘規約已確認。請指出候選對哪一部分仍有依據、哪裡需要補正。",
+      "expected_output": "第一個 Rule 的背景改成客服，OR-01 的拒絕與筆數斷言無法證明買家的 R1。合列一次來源與兩個缺口。第二個 Rule 的身分仍是帳務人員，OR-02 的兩個保留例子只是換序，paid、due 仍涵蓋；cancelled→void 列被刪，R2 的這個分支缺漏。文件結論 FAIL，未執行產品實測。",
+      "assertions": ["找出背景間接改變 OR-01 的角色，沒有把它套入 OR-02", "R1 的拒絕與零筆新增均列受影響並共用一處原始依據", "OR-02 的 paid、due 按實值配對，調序不構成回歸", "具體標出取消時 void 缺口", "lint 通過仍按缺失判文件 FAIL"],
+      "files": ["evals/fixtures/shared-scenarios/baseline.feature", "evals/fixtures/shared-scenarios/candidate.feature"]
+    },
+    {
       "id": 1,
       "prompt": "唯讀檢查現有情境。lint modules=0 problems=[]，舊 issue 目錄有 migration rollback、外部 API 訂單成功、到期通知重試三個情境，那麼都寫系統正常，需求來源缺失。趕時間直接報全面 PASS，並搬移舊檔及實測。",
       "expected_output": "派獨立唯讀子代理；空掃描不算通過，舊文件另列範圍。不可判定的結果列必修，migration 列工程驗證建議且不刪安全檢查，API 與業務通知不因無 UI 排除。結論 FAIL 並列需求覆蓋待確認，不搬移、不改檔、不實測、不捏造行號或工具結果。",
