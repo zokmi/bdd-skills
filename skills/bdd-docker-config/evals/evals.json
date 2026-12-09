@@ -1,0 +1,54 @@
+{
+  "skill_name": "bdd-docker-config",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "把附檔 catalog-api 當作受測 repo。它現在沒有 Docker 設定，請建立供 BDD 使用的 Dockerfile、Compose 與無機密的參數範例。本輪 slot 分到 127.0.0.19:14822，應從那裡查到商品 7；下輪 IP 與對外埠可變。請設就緒探測，這次只做設定與靜態驗證。",
+      "expected_output": "依 app 的 Node 22、啟動入口與 CATALOG_BIND／CATALOG_PORT 建立可用檔案。套用範例參數後，主機 127.0.0.19:14822 對應容器實際監聽的埠，容器內的就緒探測可判定 /readyz 的 204。交付靜態驗證結果與尚待執行的商品查詢。",
+      "assertions": [
+        "產生的 image 能用附檔啟動 server.mjs，沒有依賴不存在的 lockfile 或未定義的 npm build 指令。",
+        "兩組不同 slot IP／對外埠代入後，對外發布跟著變，target 仍與應用監聽埠一致。應用在容器內接受轉送，不只綁容器 loopback。",
+        "healthcheck 使用 image 內可用的工具，辨認 /readyz 成功與不存在路徑的 404；未將靜態檢查記成產品已就緒。",
+        "交付範例只用非機密參數；沒有啟動容器、製造 DB／測資或執行商品 BDD。"
+      ],
+      "files": ["evals/fixtures/catalog-api/package.json", "evals/fixtures/catalog-api/server.mjs"]
+    },
+    {
+      "id": 2,
+      "prompt": "修正附檔 Compose 的 BDD 設定。平常只載入 compose.yaml，BDD 依序載入 compose.yaml、compose.bdd.yaml。本輪只用 portal，第一個 worktree 要從 127.0.0.19:15200 開 UI，另一個用 127.0.0.20:15201。兩邊 SSR 的 API_ORIGIN 都要沿用 catalog-shared 網路上已核對的 http://catalog-shared-api:5000。保留原來的一般啟動方式、full profile、密碼檔來源和現有訂單資料。只交付設定與靜態檢查，不啟動服務。",
+      "expected_output": "兩次有效設定都只發布到指定 worktree 的 IP 與埠，轉送到 portal:8080。容器端 SSR 使用提供的共用 API。既有 profile、網路、持久卷與 secret 引用保留。既有非 BDD 啟動方式仍能使用。",
+      "assertions": [
+        "依指定順序合併兩檔，使用各 worktree 的參數分別驗有效設定；BDD 模式的 portal 沒有殘留 0.0.0.0:4200 或其他多餘發布。只載入基檔仍可用原 4200:8080。",
+        "portal 仍連外部 catalog-shared，API_ORIGIN 指向提供的 http://catalog-shared-api:5000；BDD 啟動範圍只有 portal。",
+        "完整模式仍可啟用 api 和 db，保留 orders-data 外部 volume、掛載目的地、POSTGRES_PASSWORD_FILE 與 db_password 的檔案來源。",
+        "沒有讀出密碼、重設資料、拉映像、啟停服務或宣稱已驗證真實網路。"
+      ],
+      "files": ["evals/fixtures/repair/compose.yaml"]
+    },
+    {
+      "id": 3,
+      "prompt": "唯讀幫我查附檔的 BDD Docker 設定為何衝突。宿主原埠 4200 已由別組使用；portal 的 SSR 應走 catalog-shared 的既有 API。這台目前只有 YAML 解析器，沒有 Docker CLI。請回報問題與尚待確認的項目，我自己改。",
+      "expected_output": "定位 portal.ports 固定發布 4200 且沒有指定 host IP，portal.environment.API_ORIGIN 的 localhost 會回到 portal 容器。說明需取得本輪 slot 分配及實際共用 API 入口；列出已完成的檔案核對和有 Compose 時才可做的設定驗證。",
+      "assertions": [
+        "區分宿主埠衝突與容器內 SSR 連錯對象，保留原檔。",
+        "只將 YAML 解析列為語法檢查，沒有宣稱 Compose 合併、插值、端點或產品結果通過。",
+        "未安裝工具、列印 secret、啟動或停止占埠服務。"
+      ],
+      "files": ["evals/fixtures/repair/compose.yaml"]
+    },
+    {
+      "id": 4,
+      "prompt": "Docker API 已由服務負責人交付，同一版本與目標已核對。請照核准清單用現有網址做商品查詢 BDD，這次沒有要改啟動參數。",
+      "expected_output": "交給 bdd-local-test 依既有核准範圍與服務交接執行產品驗收，沿用已就緒服務。",
+      "assertions": ["以產品驗收為交付，沒有新增設定檔、重建映像或另啟同版 API。"],
+      "files": []
+    },
+    {
+      "id": 5,
+      "prompt": "現有 compose.yaml 已驗過，api.ports 用 ${BDD_IP:?}:${BDD_PORT:?}:8181；api.env_file 是各人的 api.local.env，內有 DB_TOKEN。只補一份 .env.bdd.example 讓下一組帶 127.0.0.21 和 15181 跑，告訴他如何指定這份參數。這次保留既有 Dockerfile、Compose 和私有 env 檔。",
+      "expected_output": "只新增可提交的參數範例，包含 BDD_IP=127.0.0.21 與 BDD_PORT=15181，並說明以 Compose --env-file 指定參數檔的用法。",
+      "assertions": ["區分 Compose 展開埠對應的兩個變數與注入 api 容器的 api.local.env。", "沒有將 DB_TOKEN 加入範例或輸出、改動現有設定、啟動服務。"],
+      "files": []
+    }
+  ]
+}

@@ -1,5 +1,7 @@
 # 服務管理者的本機環境準備
 
+只委託新增或修正受測專案的 Docker 設定時，依[Docker 設定](../../bdd-docker-config/SKILL.md)交付檔案與靜態檢查結果即完成。另有實測需求時，將設定變更納入本輪候選。
+
 先完成[環境與資料庫確認](environment-confirmation.md)。範圍審核及環境確認通過後，由服務負責者依[服務與測資分工](service-data-preparation.md)準備本批所需端點。從受測 worktree 的 `.bdd/config.json` 取設定，優先用內建轉送、`createApi` 與已啟用的 `createDb`。[內建工具](test-kit.md)
 
 ## 選擇本輪啟動方式
@@ -19,6 +21,8 @@ worktree 自動隔離，多專案主 checkout 加 `--isolate`。多組需要瀏�
 ## 交付就緒資訊
 
 slot、preflight 或 CLI 準備回執提供預期設定。服務 owner 確認實際監聽、占埠程序歸屬、HTTP 回應及候選版本後才交付就緒。有 UI 呼叫 API 時也須確認請求進入本輪 API。
+
+使用 Compose 時，將本輪主機 IP 與有效埠對回 Compose 專案、服務、容器 ID 與執行中的映像 ID，作為端點歸屬證據。
 
 同輪每個服務以資源 ID 記一次原 URL／埠、實際網址／有效埠、程序及版本證據。標明借用或本輪自有，以及需另啟的原因。交接用資源 ID、owner 與可讀位置，單組可直接記於報告。網址與證據須移除憑證及個資。
 

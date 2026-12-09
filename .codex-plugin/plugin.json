@@ -9,10 +9,10 @@
   "interface": {
     "displayName": "BDD Skills",
     "shortDescription": "撰寫情境、規劃選測、實測與核對證據",
-    "longDescription": "依本次交付撰寫或審核繁中 Gherkin、規劃並執行本機驗收、比對歷史驗證，或管理報告與封存證據。",
+    "longDescription": "撰寫或審核繁中 Gherkin、準備 Docker 設定、規劃並執行本機驗收、比對歷史驗證，或管理報告與封存證據。",
     "developerName": "zokmi",
     "category": "Productivity",
     "capabilities": ["Read", "Write"],
-    "defaultPrompt": "依我要求的交付選用 BDD 技能：撰寫或審核情境、列選測計畫、核對歷史結果或報告、管理封存，或依設計稿驗收 UI。要求本機實測或複測時使用 bdd-local-test，接續同版已核准的範圍與原件。"
+    "defaultPrompt": "依我要求的交付選用對應技能，撰寫或審核情境、列選測計畫、新增或修正 Docker 設定、核對歷史結果或報告、管理封存，或依設計稿驗收 UI。要求本機實測或複測時使用 bdd-local-test，接續同版已核准的範圍與原件。"
   }
 }

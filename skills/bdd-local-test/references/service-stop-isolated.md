@@ -2,6 +2,8 @@
 
 [停止條件](service-stop.md#每輪判定)成立後，在啟動服務的 worktree 處理。依就緒紀錄找本輪自有且已釋放的程序，從其個別背景工作停止。仍有殘留才將自有有效埠交給清理命令。借用、仍有人使用及歸屬不明的端點保留。
 
+Compose 服務由負責者用就緒紀錄的 project、service 與容器 ID 核對目前實例，精準停止本輪自有且已釋放的容器。下列埠清理命令用於工作樹原生程序，Docker Desktop 的轉送程序、借用容器與資料卷保留。
+
 ```sh
 node "<skill 目錄>/scripts/bdd.mjs" stop-slot-services --ports "<本輪自有且已釋放的有效埠，逗號分隔>"
 ```
