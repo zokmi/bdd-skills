@@ -133,13 +133,13 @@ test('standalone ESM commands run through a linked installation directory', asyn
   }
 });
 
-function fixture(t, env = process.env, prefix = 'bdd-cli-') {
+function fixture(t, prefix = 'bdd-cli-') {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', ['-C', repo, ...args]);
   copyEmptyGitDir(repo);
   const run = (...args) => {
-    const result = spawnSync(process.execPath, [cli, 'gitignore', '--repo', repo, ...args], { encoding: 'utf8', env });
+    const result = spawnSync(process.execPath, [cli, 'gitignore', '--repo', repo, ...args], { encoding: 'utf8' });
     assert.ok(result.stdout, result.stderr);
     return [result.status, JSON.parse(result.stdout)];
   };
@@ -260,7 +260,7 @@ test('full-page PNG capture preserves a competing file when publication falls ba
 });
 
 test('gitignore checks without writing, preserves bytes, and is idempotent', async t => {
-  const { repo, run: cli } = fixture(t, process.env, 'bdd cli 測試-');
+  const { repo, run: cli } = fixture(t, 'bdd cli 測試-');
   const run = inProcessGitignore(t, repo);
   const ignore = path.join(repo, '.gitignore');
   const [invalid, error] = await run('--compact');
@@ -374,7 +374,6 @@ test('gitignore preserves a concurrent addition when verification fails after ap
 
 test('gitignore rejects a successful check missing an entire result row', t => {
   const { repo } = fixture(t);
-  ensureGitignore(repo, false);
   const original = childProcess.spawnSync;
   const spy = t.mock.method(childProcess, 'spawnSync', (command, args, options) => {
     const result = original(command, args, options);
@@ -390,46 +389,57 @@ test('gitignore rejects a successful check missing an entire result row', t => {
   }
 });
 
-test('gitignore reports tracked output and rolls back a conflicting nested rule', t => {
-  const { repo, git, run } = fixture(t);
+test('gitignore reports tracked output and rolls back a conflicting nested rule', async t => {
+  const { repo, git } = fixture(t);
+  const run = inProcessGitignore(t, repo);
   const output = path.join(repo, '.bdd/run/REPORT.md');
   fs.mkdirSync(path.dirname(output), { recursive: true });
   fs.writeFileSync(output, '');
   git('add', '-f', '.bdd/run/REPORT.md');
   fs.mkdirSync(path.join(repo, '.bdd/modules'));
   fs.writeFileSync(path.join(repo, '.bdd/modules/.gitignore'), '*.feature\n');
-  assert.equal(run()[0], 2);
+  const [conflict, error] = await run();
+  assert.equal(conflict, 2);
+  assert.match(error.error, /Conflicting nested ignore rules/);
   assert.equal(fs.existsSync(path.join(repo, '.gitignore')), false);
   fs.writeFileSync(path.join(repo, '.gitignore'), '# preserved\n');
   assert.throws(() => ensureGitignore(repo, false), /Conflicting nested ignore rules; automatic changes rolled back/);
   assert.equal(fs.readFileSync(path.join(repo, '.gitignore'), 'utf8'), '# preserved\n');
   fs.unlinkSync(path.join(repo, '.bdd/modules/.gitignore'));
-  const [status, result] = run();
+  const [status, result] = await run();
   assert.equal(status, 1);
   assert.deepEqual(result.trackedOutputs, ['.bdd/run/REPORT.md']);
   assert.ok(fs.existsSync(output));
 });
 
 test('gitignore batches preserve Git negations, rule details, and index ordering across hundreds of paths', t => {
-  const env = { ...process.env };
-  const { repo, git, run } = fixture(t, env);
+  const { repo } = fixture(t);
   const dir = path.join(repo, '.bdd', 'run');
   fs.mkdirSync(dir, { recursive: true });
-  for (let i = 0; i < 280; i++) fs.writeFileSync(path.join(dir, i + '.txt'), '');
   fs.writeFileSync(path.join(dir, '報告 迴歸.txt'), '');
   fs.writeFileSync(path.join(repo, '.gitignore'), '/.bdd/run/*\n!/.bdd/run/報告 迴歸.txt\n');
-  git('add', '-f', '--', '.bdd/run/9.txt', '.bdd/run/11.txt', '.bdd/run/20.txt');
-  env.GIT_TRACE2_EVENT = path.join(repo, 'trace.jsonl');
-  const [status, result] = run('--check');
-  assert.equal(status, 1);
+  // Fill the real index in one write. Only the negated, untracked path needs to exist on disk.
+  const tracked = [9, 11, 20].map(i => '.bdd/run/' + i + '.txt');
+  const sources = Array.from({ length: 277 }, (_, i) => '.bdd/modules/' + i + '.feature');
+  const blob = execFileSync('git', ['-C', repo, 'hash-object', '-w', '--stdin'], { input: '', encoding: 'utf8' }).trim();
+  execFileSync('git', ['-C', repo, 'update-index', '--index-info'], {
+    input: [...tracked, ...sources].map(file => '100644 ' + blob + '\t' + file + '\n').join(''),
+  });
+  const launches = t.mock.method(childProcess, 'spawnSync');
+  syncBuiltinESMExports();
+  t.after(() => { launches.mock.restore(); syncBuiltinESMExports(); });
+  const result = ensureGitignore(repo, true);
   assert.deepEqual(result.trackedOutputs, ['.bdd/run/11.txt', '.bdd/run/20.txt', '.bdd/run/9.txt']);
   const failures = result.failures.filter(item => item.path.startsWith('.bdd/run/'));
   assert.deepEqual(failures, [{
     path: '.bdd/run/報告 迴歸.txt', expectedIgnored: true, rule: ['.gitignore:2:!/.bdd/run/報告 迴歸.txt\t.bdd/run/報告 迴歸.txt'],
   }]);
-  const starts = fs.readFileSync(env.GIT_TRACE2_EVENT, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line))
-    .filter(event => event.event === 'start').map(event => event.argv);
-  assert.equal(starts.filter(args => args.includes('check-ignore') && args.includes('--stdin')).length, 1);
+  const starts = launches.mock.calls.map(call => call.arguments[1]);
+  const checks = launches.mock.calls.filter(call => call.arguments[1].includes('check-ignore'));
+  assert.equal(checks.length, 1);
+  assert.ok(checks[0].arguments[1].includes('--stdin'));
+  const submitted = new Set(checks[0].arguments[2].input.split('\0'));
+  for (const file of sources) assert.ok(submitted.has(file), file);
   assert.equal(starts.filter(args => args.includes('ls-files')).length, 1);
 });
 
@@ -476,13 +486,14 @@ test('gitignore batches quoted failure details without changing Git display text
 test('gitignore apply stops at the first mismatch and verifies every path after writing', t => {
   const { repo } = fixture(t);
   const files = Array.from({ length: 8300 }, (_, i) => '.bdd/run/' + i + '.txt');
+  const inventory = files.map(file => '? ' + file + '\0').join('');
   const remaining = new Set(files);
   const queries = [0, 0];
   const original = childProcess.spawnSync;
   const spy = t.mock.method(childProcess, 'spawnSync', (command, args, options) => {
     if (args.includes('ls-files')) {
-      const tag = args.includes('-t') ? '? ' : '';
-      return { status: 0, stdout: files.map(file => tag + file + '\0').join('') };
+      assert.ok(args.includes('-t'), 'expected the combined tracked/untracked inventory');
+      return { status: 0, stdout: inventory };
     }
     if (args.includes('check-ignore')) {
       const applied = fs.existsSync(path.join(repo, '.gitignore'));
