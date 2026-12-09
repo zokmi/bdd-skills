@@ -8,13 +8,31 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import { prepareWorktreeCli } from '../scripts/lib/prepare-worktree-cli.mjs';
-import { allocateSlot, existingSlot, parsePorts, worktreeInfo } from '../scripts/lib/loopback-slot.mjs';
+import { allocateSlot, existingSlot, loopbackCommand, parsePorts, worktreeInfo } from '../scripts/lib/loopback-slot.mjs';
 import { listProcesses, withAllocationLocks } from '../scripts/lib/windows-host.mjs';
 import { copyEmptyGitDir } from './empty-git-fixture.mjs';
 import { worktreeFixture } from './worktree-fixture.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
 const run = promisify(execFile);
+
+// Only for sequential follow-up calls. Concurrency and cold startup use real CLI processes.
+async function localCommand(t, cwd, registry, command, args) {
+  const previousDir = process.cwd(), previousRegistry = process.env.BDD_LOOPBACK_REGISTRY_DIR;
+  const output = t.mock.method(console, 'log', () => {});
+  try {
+    process.chdir(cwd);
+    process.env.BDD_LOOPBACK_REGISTRY_DIR = registry;
+    assert.equal(await command(args), 0);
+    assert.equal(output.mock.callCount(), 1);
+    return JSON.parse(output.mock.calls[0].arguments[0]);
+  } finally {
+    output.mock.restore();
+    process.chdir(previousDir);
+    if (previousRegistry === undefined) delete process.env.BDD_LOOPBACK_REGISTRY_DIR;
+    else process.env.BDD_LOOPBACK_REGISTRY_DIR = previousRegistry;
+  }
+}
 
 function fixture(t, { gitCheckout = true } = {}) {
   const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-slot-migration-')));
@@ -55,7 +73,7 @@ test('ordinary checkout keeps default localhost and port validation happens befo
   assert.equal(slot.registryPath, null);
   assert.deepEqual(slot.portMappings, []);
   assert.equal(path.relative(fs.realpathSync.native(slot.root), fs.realpathSync.native(repo)), '');
-  await assert.rejects(allocate('--isolate', '--ports', '65536'));
+  await assert.rejects(localCommand(t, repo, registry, loopbackCommand, ['--isolate', '--ports', '65536']), /1\.\.65535/);
   await assert.rejects(allocateSlot({ cwd: repo, isolate: true, ports: [5000], keepPorts: [5001] }), /--keep-port.*--ports/);
   await assert.rejects(allocateSlot({ cwd: repo, isolate: true, ports: [5000], keepPorts: [''] }), /--keep-port/);
   assert.equal(fs.existsSync(registry), false);
@@ -345,7 +363,8 @@ test('single and batch sessions reuse the owner service endpoint with private br
 
   const invalidOut = path.join(f.root, 'invalid-output');
   const rejectArgs = ['--reuse-endpoints', ownerFile, '--output-dir', invalidOut];
-  await assert.rejects(prepare(repo, ...rejectArgs), /different worktree/i);
+  const rejectPrepare = (cwd, ...args) => localCommand(t, cwd, path.join(f.root, 'registry'), prepareWorktreeCli, args);
+  await assert.rejects(rejectPrepare(repo, ...rejectArgs), /different worktree/i);
   for (const args of [['--ports', String(originalPort)], ['--keep-original-ports'], ['--keep-port', String(originalPort)], ['--isolate']]) {
     await assert.rejects(prepareWorktreeCli([...rejectArgs, ...args]), /port allocation options/i);
   }
@@ -353,11 +372,11 @@ test('single and batch sessions reuse the owner service endpoint with private br
   fs.writeFileSync(inconsistent, JSON.stringify({ ...owner, effectivePorts: [originalPort] }));
   await assert.rejects(prepareWorktreeCli(['--reuse-endpoints', inconsistent, '--output-dir', invalidOut]), /mapping/i);
   fs.writeFileSync(inconsistent, JSON.stringify({ ...owner, preflight: { ...owner.preflight, chromiumArg: '' } }));
-  await assert.rejects(prepare(checkout, '--reuse-endpoints', inconsistent, '--output-dir', invalidOut), /resolver/i);
+  await assert.rejects(rejectPrepare(checkout, '--reuse-endpoints', inconsistent, '--output-dir', invalidOut), /resolver/i);
   await assert.rejects(prepareWorktreeCli([...rejectArgs, '--manifest', ownerFile]), /already exists/i);
   const marker = path.join(f.git('-C', checkout, 'rev-parse', '--absolute-git-dir'), 'bdd-loopback-slot');
   fs.writeFileSync(marker, String(owner.preflight.slot === 254 ? 253 : 254));
-  await assert.rejects(prepare(checkout, ...rejectArgs), /slot/i);
+  await assert.rejects(rejectPrepare(checkout, ...rejectArgs), /slot/i);
   assert.equal(fs.existsSync(invalidOut), false);
   assert.deepEqual(fs.readFileSync(ownerFile), ownerBytes);
 });
@@ -377,6 +396,7 @@ test('worktree preparation isolates sessions and uses a bindable port on collisi
   const output = path.join(fixture.root, 'output');
   const prepare = (checkout, ports, ...rest) =>
     fixture.bdd(checkout, 'prepare-worktree-cli', '--ports', ports, '--output-dir', output, ...rest);
+  const local = (command, ...args) => localCommand(t, a, path.join(fixture.root, 'registry'), command, args);
   const manifest = path.join(output, 'prepared.json');
   const configured = await prepare(a, '4200,5000', '--storage-state', state, '--cli-path', installed, '--manifest', manifest);
   assert.deepEqual(JSON.parse(fs.readFileSync(manifest, 'utf8')), configured);
@@ -432,16 +452,16 @@ test('worktree preparation isolates sessions and uses a bindable port on collisi
 
   // The API is already in use by this batch. Only the conflicting UI listener needs a new port.
   const uiPort = mapping.effectivePort;
-  const mixed = await prepare(a, [port, uiPort].join(','), '--keep-port', String(port));
+  const mixed = await local(prepareWorktreeCli, '--ports', [port, uiPort].join(','), '--output-dir', output, '--keep-port', String(port));
   assert.deepEqual(mixed.portMappings[0], { originalPort: port, effectivePort: port });
   assert.equal(mixed.portMappings[1].originalPort, uiPort);
   assert.notEqual(mixed.portMappings[1].effectivePort, uiPort);
   assert.notEqual(mixed.portMappings[1].effectivePort, port);
   await listen(mixed.preflight.ip, mixed.portMappings[1].effectivePort);
-  const pinned = await fixture.bdd(a, 'loopback-slot', '--ports', [uiPort, port].join(','),
+  const pinned = await local(loopbackCommand, '--ports', [uiPort, port].join(','),
     '--keep-port', String(port), '--keep-port', [port, uiPort].join(','));
   assert.deepEqual(pinned.effectivePorts, [uiPort, port]);
-  await assert.rejects(prepare(a, String(port), '--keep-port', String(uiPort)), /--keep-port.*--ports/);
+  await assert.rejects(local(prepareWorktreeCli, '--ports', String(port), '--output-dir', output, '--keep-port', String(uiPort)), /--keep-port.*--ports/);
 
   const mainManifest = path.join(output, 'main.json');
   const main = await prepare(repo, '4200', '--manifest', mainManifest);
@@ -458,8 +478,8 @@ test('worktree preparation isolates sessions and uses a bindable port on collisi
   }
   const markerB = marker(b);
   fs.writeFileSync(markerB, String(configured.preflight.slot));
-  await assert.rejects(fixture.bdd(a, 'loopback-slot'), /重複/);
+  await assert.rejects(local(loopbackCommand), /重複/);
   fs.writeFileSync(markerB, '254');
   fs.writeFileSync(marker(a), '1');
-  await assert.rejects(fixture.bdd(a, 'loopback-slot'), /無效/);
+  await assert.rejects(local(loopbackCommand), /無效/);
 });
