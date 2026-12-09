@@ -41,6 +41,26 @@ test('engineering source coverage reads each recorded ID once and stops at an in
   assert.equal(hasEngineeringCoverage({ ...round, engineeringChecks: ['two', 'two'], engineeringSources: [sources[1], sources[1]] }), false);
 });
 
+test('interleaved engineering checks verify each source path once and reject unrepresentable Git paths', t => {
+  const paths = ['ci/build.yml', 'src/check.js'];
+  const checks = Array.from({ length: 40 }, (_, index) => ({
+    id: 'check-' + index, path: paths[index % 2], action: 'Run', expected: 'Pass', evidence: 'Log',
+  }));
+  const absolute = t.mock.method(path.win32, 'isAbsolute');
+  assert.equal(validateEngineeringChecks(checks, paths), checks);
+  assert.equal(absolute.mock.callCount(), paths.length);
+  const bad = 'ci/build\0.yml';
+  assert.throws(() => validateEngineeringChecks([{ ...checks[0], path: bad }], [bad]), /changed non-Feature path/);
+  let reads = 0;
+  const files = Object.fromEntries(paths.map(file => [file, 'a'.repeat(40)]));
+  const observed = new Proxy(files, { get(target, key) { reads++; return target[key]; } });
+  const round = { files: observed, fileModes: Object.fromEntries(paths.map(file => [file, '100644'])),
+    engineeringSources: checks, engineeringChecks: checks.map(check => check.id) };
+  assert.equal(hasEngineeringCoverage(round), true);
+  assert.equal(reads, paths.length);
+  assert.equal(hasEngineeringCoverage({ ...round, engineeringChecks: [...round.engineeringChecks.slice(0, -1), 'stale'] }), false);
+});
+
 test('engineering-only feedback can be reviewed and assigned with its changed paths and exact checks', t => {
   const { dir, repo, git, file, plan, template, run } = fixture(t);
   const scenario = plan.groups[0].scenarios[0];
