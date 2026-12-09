@@ -40,6 +40,7 @@ codex plugin add bdd-skills@zokmi-bdd-skills
 
 - [`bdd-scenario-authoring`](skills/bdd-scenario-authoring/SKILL.md) — Write or revise Feature files and module specifications. For a documents-only request, deliver the reviewed scenarios with their execution status.
 - [`bdd-test-plan`](skills/bdd-test-plan/SKILL.md) — Select scenarios and engineering checks for a change. Deliver the candidate, selection rationale, assertions and gaps for review.
+- [`bdd-docker-config`](skills/bdd-docker-config/SKILL.md) — Create or repair Dockerfiles, Compose files and environment examples for the project under test. Report the static checks performed. Use `bdd-local-test` when the request also calls for live acceptance tests.
 - [`bdd-local-test`](skills/bdd-local-test/SKILL.md) — Run or repeat local acceptance tests and produce an evidence-backed report. To investigate a slow start, use the existing run records to [diagnose preparation time](skills/bdd-local-test/references/preparation-diagnosis.md).
 - [`bdd-verification-check`](skills/bdd-verification-check/SKILL.md) — Compare a previous verification round with the target checkout and identify what can be reused or needs a retest.
 - [`bdd-result-audit`](skills/bdd-result-audit/SKILL.md) — Independently check whether a local report’s evidence supports its conclusions for the tested revision.

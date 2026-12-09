@@ -1,0 +1,36 @@
+services:
+  portal:
+    image: bdd-example.invalid/catalog-portal:2.3
+    ports:
+      - "4200:8080"
+    environment:
+      API_ORIGIN: http://localhost:5000
+    networks: [default, shared]
+
+  api:
+    image: bdd-example.invalid/catalog-api:2.3
+    profiles: [full]
+    depends_on: [db]
+
+  db:
+    image: postgres:16
+    profiles: [full]
+    volumes:
+      - orders-data:/var/lib/postgresql/data
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+    secrets: [db_password]
+
+networks:
+  shared:
+    external: true
+    name: catalog-shared
+
+volumes:
+  orders-data:
+    external: true
+    name: orders-data
+
+secrets:
+  db_password:
+    file: "${DB_SECRET_FILE:-./local/db-password}"

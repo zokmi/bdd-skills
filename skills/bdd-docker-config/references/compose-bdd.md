@@ -1,0 +1,18 @@
+# BDD 的 Compose 埠與上游
+
+**參數在哪裡生效**　啟動 shell 的同名變數優先於 `--env-file`。範例明明有值卻回報必填參數為空時，檢查目前程序是否已設定空字串，在測試子程序中清除該變數再驗。應用要在容器內讀到的變數，須由映像或服務的 `environment`／`env_file` 提供。敏感值只驗來源與是否提供。[Compose 變數插值](https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/)
+
+**從哪裡呼叫**　宿主上的 Playwright CLI 與 API 用戶端使用對外發布的 URL。服務內部監聽可由容器網路到達的位址；同一 Compose 網路中的 proxy／SSR 使用服務名稱與容器埠。借用既有 API 時，依呼叫端所在位置選擇可達的既有端點，並核對 TLS、Origin 與實際目標。容器中的 `localhost` 指容器自身；瀏覽器無法用 Compose 的內部服務名解析上游。
+
+**工作樹隔離**　從本輪 [slot 或工作樹 manifest](../../bdd-local-test/references/worktree-loopback.md) 取得宿主 IP 與有效埠。寫可共用的設定時用參數承接，以專案名稱區分需要獨立啟動的實例。以下範例假設 API 在容器內監聽 8080。
+
+```yaml
+ports:
+  - "${BDD_BIND_IP:?set BDD_BIND_IP}:${BDD_API_PORT:?set BDD_API_PORT}:8080"
+```
+
+變數由本輪啟動端提供。一般單 checkout 按專案的 localhost 設定。只在覆寫檔新增 loopback 映射，可能仍會保留原本對所有介面發布的埠。需要完整替換時，可在支援的 Compose 版本用 `ports: !override`，並同時驗證基礎設定與合併設定。[Compose 合併規則](https://docs.docker.com/reference/compose-file/merge/)
+
+**依賴與資料**　共用 DB 或 API 已在外部運行時，設定其既有連線來源。Compose 自行管理的依賴需要就緒才可用時，以有效的 `healthcheck` 配合 `depends_on.condition: service_healthy`。評估專案名稱變更是否會讓既有具名資料卷改指新的空卷；保留原資料與來源。兩個工作樹需要不同 UI 時，仍可借用同一相容 API。[共用條件](../../bdd-local-test/references/service-startup.md) · [Compose 就緒條件](https://docs.docker.com/compose/how-tos/startup-order/)
+
+**核對有效設定**　先依專案的環境檔與參數執行 `config --quiet`，再從相同選項的 `config --format json` 在本機只取本次要驗的欄位。針對容器埠和宿主埠不同、兩份覆寫檔或兩個工作樹，分別核對最終綁定、服務內部上游與資料卷。交付時省略展開後的私密值。實際啟動時由服務負責者記 Compose project、service、容器 ID、版本與借用狀態。收尾僅處理本輪擁有且已釋放的容器；宿主的 Docker 轉送程序與共用資料卷保留。[Compose 設定檢查](https://docs.docker.com/reference/cli/docker/compose/config/) · [服務釋放條件](../../bdd-local-test/references/service-stop.md)
