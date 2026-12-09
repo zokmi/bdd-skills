@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import childProcess, { execFile, execFileSync } from 'node:child_process';
 import crypto, { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import fs from 'node:fs';
 import os from 'node:os';
 import { syncBuiltinESMExports } from 'node:module';
@@ -162,6 +164,40 @@ test('a failed streamed preflight falls back to Git before declaring a root untr
     assert.match(item.reason, /git 追蹤/);
     assert.deepEqual(fs.readFileSync(path.join(f.evidence, 'a.txt')), payload);
   } finally { broken.mock.restore(); syncBuiltinESMExports(); }
+});
+
+test('a positive Git witness for every prune root closes the listing and keeps the evidence', async t => {
+  const f = await fixture(t);
+  await f.publish();
+  const file = '.bdd/' + topic + '/evidence/a.txt';
+  let stopped = 0, indexProbes = 0;
+  const child = new EventEmitter();
+  child.stdout = new PassThrough();
+  child.kill = () => {
+    stopped++;
+    child.stdout.end();
+    queueMicrotask(() => child.emit('close', null));
+  };
+  const listing = t.mock.method(childProcess, 'spawn', () => {
+    setImmediate(() => child.stdout.end(file + '\0' + file + '\0'));
+    child.stdout.once('end', () => setImmediate(() => child.emit('close', 0)));
+    return child;
+  });
+  const nativeStat = fs.promises.lstat;
+  const stat = t.mock.method(fs.promises, 'lstat', (name, ...options) => {
+    if (name === f.index) indexProbes++;
+    return nativeStat(name, ...options);
+  });
+  syncBuiltinESMExports();
+  try {
+    const [item] = (await f.pruneInProcess('--apply')).items;
+    assert.equal(item.action, 'keep');
+    assert.ok(item.reason.endsWith(file));
+    assert.equal(stopped, 1);
+    const version = fs.lstatSync(f.index, { bigint: true });
+    if (version.dev > 0n && version.ino > 0n) assert.equal(indexProbes, 0, 'the initial regular index stat is reused');
+    assert.deepEqual(fs.readFileSync(path.join(f.evidence, 'a.txt')), payload);
+  } finally { listing.mock.restore(); stat.mock.restore(); syncBuiltinESMExports(); }
 });
 
 test('a prune application builds each literal pathspec once and compares identical physical paths directly', async t => {
