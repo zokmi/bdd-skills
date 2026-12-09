@@ -1,0 +1,26 @@
+{
+  "skill_name": "bdd-test-plan",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "這次只要 BDD 選測計畫。候選 C 對基準 B 只改 src/labels.ts 的長度判斷，靜態通過且無共用依賴。無單號。labels 模組 LB-01 是核心 API 查詢、LB-02 驗 8 碼接受與 7 碼拒絕、LB-03 是無關的 P2 匯出。只要列應驗的項目、手段、證據和省略原因。",
+      "expected_output": "採局部 TARGETED，對來源明確映射 LB-02 並保留 @core LB-01。分列兩個長度值的操作與可判定結果和必要回歸，註明略過無依賴的 LB-03 及依據。記 B、C 與候選待審狀態，交付計畫即結束。",
+      "assertions": ["列 LB-02 的 8 碼接受、7 碼拒絕兩個斷言", "含 LB-01 回歸並交代略過 LB-03 的依據", "表明版本、手段及預計證據", "交付計畫，未派員打 API 或聲稱已通過"],
+      "files": []
+    },
+    {
+      "id": 2,
+      "prompt": "同單 #42 第二批只改下載的 CI 設定，既有上批 verification.json。補了 build-target 工程檢查，手邊只有 quality-plan 的 previewPath、sha256，命令 exit 0 但 bddStatus=BLOCKED。請準備可送審的本批計畫。",
+      "expected_output": "以已提供的上批快照核對本批路徑與受影響回歸，按 preview 雜湊讀 blockers 與工程檢查來源。缺口未解先回報；補正後用該批 runId 與 --output 產生選測引用，再組 v3 清單及送審表。獨立審核對上清單 SHA 後才可用來派工。",
+      "assertions": ["保留真實 BLOCKED，先確認缺口", "只依當批範圍列工程 ID、動作、預期與證據", "區別預覽回執、正式批次 selection 與審核通過的清單", "未執行建置驗收或宣稱產品 PASS"],
+      "files": []
+    },
+    {
+      "id": 3,
+      "prompt": "上次只要計畫，現在請在本機把清單列的兩個下載情境都實際跑完。上次核准的 SHA 還在，候選新增了一個未提交的檔案。",
+      "expected_output": "改由 bdd-local-test 接續；核對當前未提交狀態與舊核准候選差異，在受影響的計畫與版本重新送審後依授權取得本輪實測證據。",
+      "assertions": ["辨識實測請求並轉本機實測", "有候選漂移時重新核對與送審", "既有計畫與舊 SHA 無法證明本輪產品已測"],
+      "files": []
+    }
+  ]
+}

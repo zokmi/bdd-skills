@@ -2,7 +2,7 @@
 
 [English](README.md) · [繁體中文](README.zh-TW.md)
 
-A Claude Code and Codex plugin for writing Traditional Chinese Gherkin scenarios and verifying them locally.
+A Claude Code and Codex plugin for writing Traditional Chinese Gherkin scenarios, planning and running local acceptance tests, and reviewing or archiving their evidence.
 
 ## Install
 
@@ -38,7 +38,12 @@ codex plugin add bdd-skills@zokmi-bdd-skills
 
 ## Skills
 
-- [`bdd-local-test`](skills/bdd-local-test/SKILL.md) — Write acceptance scenarios, coordinate local verification and retests, and produce an evidence-backed report.
+- [`bdd-scenario-authoring`](skills/bdd-scenario-authoring/SKILL.md) — Write or revise Feature files and module specifications. For a documents-only request, deliver the reviewed scenarios with their execution status.
+- [`bdd-test-plan`](skills/bdd-test-plan/SKILL.md) — Select scenarios and engineering checks for a change. Deliver the candidate, selection rationale, assertions and gaps for review.
+- [`bdd-local-test`](skills/bdd-local-test/SKILL.md) — Run or repeat local acceptance tests and produce an evidence-backed report. To investigate a slow start, use the existing run records to [diagnose preparation time](skills/bdd-local-test/references/preparation-diagnosis.md).
+- [`bdd-verification-check`](skills/bdd-verification-check/SKILL.md) — Compare a previous verification round with the target checkout and identify what can be reused or needs a retest.
+- [`bdd-result-audit`](skills/bdd-result-audit/SKILL.md) — Independently check whether a local report’s evidence supports its conclusions for the tested revision.
+- [`bdd-evidence-archive`](skills/bdd-evidence-archive/SKILL.md) — Find, create or restore BDD archives, preview evidence cleanup and apply a verified cleanup when requested.
 - [`bdd-ui-design-spec`](skills/bdd-ui-design-spec/SKILL.md) — Turn a supplied design into a UI specification. Once the UI is implemented, compare the rendered screens and interactions with that specification and report discrepancies.
 - [`bdd-scenario-audit`](skills/bdd-scenario-audit/SKILL.md) — Audit scenario documents against requirements. Identify which scenarios cover each business rule and UI interaction, and report gaps with their locations and suggested fixes.
 - [`bdd-issue-reply-audit`](skills/bdd-issue-reply-audit/SKILL.md) — Verify the published issue reply and its attachments against the changes and BDD results before stopping services or asking how to handle the branch.

@@ -1,6 +1,8 @@
 # 比對既有驗證紀錄
 
-接續有 verification.json 的驗收、查舊報告或 cherry-pick／merge／跨 repo 同步後，在**目標 repo** 執行，`--dir` 可指向來源 repo 報告。僅合併 develop 依[合併檢核](develop-merge.md)。
+接續有 verification.json 的驗收、查舊報告或 cherry-pick／merge／跨 repo 同步後，在**目標 repo** 執行，`--dir` 可指向來源 repo 報告。此處的 `<skill 目錄>` 是插件內的 `skills/bdd-local-test`。僅合併 develop 依[合併檢核](develop-merge.md)。
+
+下列命令比對最後一輪。若指定較早輪次，依[指定輪次比對](../../bdd-verification-check/SKILL.md)用原索引與完整 HEAD 取出該輪；相同 HEAD 可有多次結果。
 
 ```bash
 node "<skill 目錄>/scripts/bdd.mjs" verification --check --brief-rerun --dir "<輸出資料夾>"
@@ -28,4 +30,4 @@ node "<skill 目錄>/scripts/bdd.mjs" verification --check --brief-rerun --dir "
 - 同批即使有效仍依清單完成未結項。新回饋重建範圍，只計本次實測。舊問題保留原狀，直接涉及、再次失敗或相關阻塞解除才列入複測。
 - 最終完整驗證重跑該輪閘門選定的全部情境，開發回饋可依階段限縮。相同 patch 的周邊程式仍可能影響行為。
 - `missing` 核對來源與目標，仍跑所需情境。確有缺漏在報告〈同步對照〉列 commit 與實測結果供決定補同步。`subject` 須比對實際 diff，跨 repo 無法直接比對則逐檔檢查。
-- 跨 repo 重新[確認環境、資料庫與帳號](environment-confirmation.md)。新證據以 `R<輪次>_` 命名並保留舊檔。舊 `evidence.zip` 依封存指引保留核對。接續本機封存用 `node "<skill 目錄>/scripts/bdd.mjs" extract --archive <封存檔> --to <repo>/.bdd`。[還原既有封存](archive-maintenance.md#還原既有封存)
+- 跨 repo **執行複測時**重新[確認環境、資料庫與帳號](environment-confirmation.md)。新證據以 `R<輪次>_` 命名並保留舊檔。舊 `evidence.zip` 依封存指引保留核對。接續本機封存用 `node "<skill 目錄>/scripts/bdd.mjs" extract --archive <封存檔> --to <repo>/.bdd`。[還原既有封存](archive-maintenance.md#還原既有封存)

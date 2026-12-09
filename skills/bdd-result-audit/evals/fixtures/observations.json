@@ -1,0 +1,15 @@
+{
+  "head": "1111111111111111111111111111111111111111",
+  "customer": "buyer-42",
+  "RF-01": {
+    "request": { "method": "POST", "path": "/orders/A-17/refunds" },
+    "response": { "status": 403, "body": { "error": "refund_not_permitted" } },
+    "query": "SELECT COUNT(*) FROM refunds WHERE order_id = 'A-17'",
+    "before": 7,
+    "after": 8
+  },
+  "OR-02": {
+    "request": { "method": "GET", "path": "/orders/A-17" },
+    "response": { "status": 200, "body": { "id": "A-17", "buyer": "buyer-42" } }
+  }
+}
