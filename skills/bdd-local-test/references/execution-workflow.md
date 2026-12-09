@@ -25,7 +25,7 @@
 
 依[執行模式](execution-mode.md)核對分組、資源、報告與依賴。各階段按需選讀，腳本參數、輸出與錯誤處理以該階段指引為準。
 
-1. **範圍與情境**　依[範圍及版本比對](workflow-and-scenarios.md)確認任務。寫 `.feature` 看[情境寫法](feature-guide.md)，維護模組看[模組情境集](modules.md)。完成[情境審核](scenario-review.md)後，若只要情境，交付未執行報告即結束。
+1. **範圍與情境**　依[範圍及版本比對](workflow-and-scenarios.md)確認任務。若只要 Feature 或模組規格，依[情境撰寫](../../bdd-scenario-authoring/SKILL.md)完成文件與獨立審核，在交付摘要標示「產品未實測」即結束。
 2. **執行與複測**　依[本機實測](local-execution.md)逐情境留證、[記錄本輪結果與版本](verification-record.md)。worktree 先確認[隔離 IP 與服務](worktree-loopback.md)；操作或前置涉及 UI 再讀[Playwright 工作階段](worktree-playwright.md)。失敗依[修正與複測](fix-and-retest.md)處理。
 3. **報告**　依[報告欄位與證據](reporting.md)撰寫，新報告用[完整範本](../assets/REPORT-template.md)，既有報告只查更新章節。最終實測後送[結果報告審核](result-report-review.md)，只要報告時通過即可交付。
 4. **收尾**　授權回寫者在該階段 Issue 回覆內容審核 PASS 後依[停止條件](service-stop.md)處理服務與測試瀏覽器；回寫不適用者依本機條件。依已選模式收尾，回覆前核對程序及埠。處理截圖讀[遮罩指引](screenshot-masking.md)，封存或清理舊資料讀[封存指引](archive.md)。

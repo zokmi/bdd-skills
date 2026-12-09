@@ -1,0 +1,16 @@
+{
+  "rounds": [
+    {
+      "head": "1111111111111111111111111111111111111111",
+      "repo": { "name": "order-api" },
+      "scenarios": [{ "path": "orders.feature", "ids": ["RF-01", "OR-02"], "role": "changed" }],
+      "result": { "passed": 2, "failed": 0, "blocked": 0, "notRun": 0 }
+    },
+    {
+      "head": "1111111111111111111111111111111111111111",
+      "repo": { "name": "order-api" },
+      "scenarios": [{ "path": "orders.feature", "ids": ["RF-01", "OR-02"], "role": "changed" }],
+      "result": { "passed": 1, "failed": 1, "blocked": 0, "notRun": 0 }
+    }
+  ]
+}

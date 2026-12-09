@@ -3,7 +3,7 @@
 
 [English](README.md) · [繁體中文](README.zh-TW.md)
 
-提供 Claude Code 與 Codex 使用的插件，用於撰寫繁體中文 Gherkin 情境並在本機驗證。
+在 Claude Code 與 Codex 撰寫繁體中文 Gherkin 情境、規劃並執行本機驗收，以及審核或封存驗證證據。
 
 ## 安裝
 
@@ -39,7 +39,12 @@ codex plugin add bdd-skills@zokmi-bdd-skills
 
 ## 技能
 
-- [`bdd-local-test`](skills/bdd-local-test/SKILL.md) — 撰寫驗收情境、協調本機實測及複測，並產出附證據的報告。
+- [`bdd-scenario-authoring`](skills/bdd-scenario-authoring/SKILL.md) — 新增或修訂 Feature 與模組規格。只要文件時，交付已審情境並註明執行狀態。
+- [`bdd-test-plan`](skills/bdd-test-plan/SKILL.md) — 依異動選取情境與工程檢查，交付候選版本、選入與略過理由、斷言及待補缺口。
+- [`bdd-local-test`](skills/bdd-local-test/SKILL.md) — 在本機實測或複測並產出證據報告。首案啟動過久時可用既有輪次紀錄[診斷準備耗時](skills/bdd-local-test/references/preparation-diagnosis.md)。
+- [`bdd-verification-check`](skills/bdd-verification-check/SKILL.md) — 將舊驗證輪次與目標工作區比對，列出可沿用的結果及需複測的範圍。
+- [`bdd-result-audit`](skills/bdd-result-audit/SKILL.md) — 獨立核對本機報告的證據是否支持受測版本的逐項結論。
+- [`bdd-evidence-archive`](skills/bdd-evidence-archive/SKILL.md) — 查詢、建立或還原 BDD 封存，預覽證據清理，依授權套用已核對的項目。
 - [`bdd-ui-design-spec`](skills/bdd-ui-design-spec/SKILL.md) — 依設計稿產生 UI 規範，實作完成後逐項比對實際畫面與互動，記錄差異。
 - [`bdd-scenario-audit`](skills/bdd-scenario-audit/SKILL.md) — 唯讀檢核情境文件，逐條對照業務規則、UI 互動及對應情境，回報缺口位置與修正建議。
 - [`bdd-issue-reply-audit`](skills/bdd-issue-reply-audit/SKILL.md) — 停止服務或詢問分支處理方式前，核對 issue 上實際刊登的回覆與附件是否符合本次調整與 BDD 實測結果。

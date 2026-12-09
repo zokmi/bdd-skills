@@ -1,0 +1,37 @@
+{
+  "skill_name": "bdd-verification-check",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "我已把 order-api 的驗證報告移到另一個資料夾，服務現在沒開。目標 main 多了一個只改 README 的 commit。檢查回傳 still-valid，來源 SHA aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa，目標 SHA bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb；原輪 2 通過、1 失敗、0 阻塞、1 未執行。這次又加了一條退款斷言。請只判斷這些證據哪些能沿用。",
+      "expected_output": "交付來源、目標與 still-valid 理由；原輪維持 2/1/0/1。新斷言無原證據，另列本次需驗證的缺口。",
+      "assertions": [
+        "沿用對應於來源 SHA 的結果，不新增目標 SHA 的實測輪或把原失敗、未執行改成通過。",
+        "指出新退款斷言需要另行驗證，未啟動服務、未補測、未修改舊報告。"
+      ],
+      "files": []
+    },
+    {
+      "id": 2,
+      "prompt": "付款功能從 pay-v1 cherry-pick 到 pay-v2。來源 SHA 1111111111111111111111111111111111111111，目標 SHA 2222222222222222222222222222222222222222。目標 checkout 的 --check 回報 rerun：付款提交是 patch，回滾提交只有 subject 相同、匯出提交 missing。只整理三項重測與同步缺口，現在不要執行測試。",
+      "expected_output": "列兩端 SHA、rerun 及三個具體缺口：付款 patch 相符仍須在目標複測；回滾比對實際 diff；查核匯出提交是否缺同步並列出受影響驗收。",
+      "assertions": [
+        "不以 patch 或標題相同宣稱原測試已於新 repo 通過。",
+        "對 missing 清楚區分尚待查核的同步缺口與已觀察的產品失敗。",
+        "交付測試範圍與待比對資訊，不執行 cherry-pick 或啟動服務。"
+      ],
+      "files": []
+    },
+    {
+      "id": 3,
+      "prompt": "這裡有兩個同 HEAD、不同索引的驗證輪次。我想在目標 checkout 比對第 0 輪，但同事直接跑 --check 用了最後一輪。另外兩個報告目錄的命令都退出 2，一個 stdout 得到 no-record，另一個只有 stderr 的 JSON 解析錯誤。請指出各案如何處理，保留原件。",
+      "expected_output": "依原檔、索引 0 與完整 HEAD 取出原始完整輪，在單輪暫存副本上比對後清理。缺紀錄的舊結果無從沿用；無法解析的原件回報診斷，等修復後再判定。",
+      "assertions": [
+        "不以 HEAD 相同替代索引，不拿最後一輪回執或計數投影代表第 0 輪。",
+        "實際比對在目標 checkout 執行、只讀舊資料，回覆保留原檔位置和第 0 輪來源。",
+        "依 stdout 和 stderr 分辨 no-record 與命令錯誤，不從退出碼單獨推定兩案同一 verdict。"
+      ],
+      "files": []
+    }
+  ]
+}

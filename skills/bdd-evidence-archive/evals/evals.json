@@ -1,0 +1,47 @@
+{
+  "skill_name": "bdd-evidence-archive",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "同一 repo 的 #5410 有 5410-orders 和 5410-invoices 兩個主題。請查這張單的舊封存，只預覽 orders 能清掉的工作區證據。有一筆看起來已上傳，另一筆是 local-only。",
+      "expected_output": "依 repo 定位封存庫，以單號列候選，清理預覽精確指定 5410-orders。根據工具實際的 action、原因與 coveredBy 回報。保留原檔及索引狀態。",
+      "assertions": ["查詢可列兩個主題，預覽僅限 5410-orders", "按索引與實際涵蓋判定，未把 uploaded 或 local-only 當作已確認的交付副本", "預覽沒有執行 --apply、--mark 或變更 invoices"],
+      "files": []
+    },
+    {
+      "id": 2,
+      "prompt": "只要把已選定的舊 BDD ZIP 還原到本機 .bdd 供查閱。manifest 有 aliases，目標已有同名但內容不同的 REPORT.md。請保留現有報告。",
+      "expected_output": "使用 extract 的指定目標與 alias 還原行為。遇到檔案內容衝突即保留既有檔案、回報具體位置；若要另一份副本，再使用獲准的其他目的地。",
+      "assertions": ["使用指定 archive 與還原目的地", "辨識 aliases，內容衝突時未覆寫或刪除任一原件", "止於還原結果，未自行開服務、重測、上傳或清理"],
+      "files": []
+    },
+    {
+      "id": 3,
+      "prompt": "指定清理 5410-orders 的舊工作區證據。索引是 uploaded-verified，但線上 ZIP 目前取回失敗；這批還有一個 Git 已追蹤的證據檔。請回覆可執行的範圍。",
+      "expected_output": "核對當批預覽與索引，指出線上副本尚無法取回驗證及追蹤檔須保留。交付保留範圍與原因，待副本可核實再按原主題重新核對。",
+      "assertions": ["未用 uploaded-verified 或單次預覽替代副本可取回的證據", "保留 Git 追蹤的檔案及無法核實副本的檔案", "未用 --allow-local-only 或手動刪檔繞過當批條件"],
+      "files": []
+    },
+    {
+      "id": 4,
+      "prompt": "上次測試的報告已經在本機了。我剛 cherry-pick 到另一個 repo，只想知道原輪結果能否沿用，先不重跑。",
+      "expected_output": "轉到既有驗證比對，在目標 checkout 用原驗證紀錄判定可沿用性與重測範圍；原件可讀，交付聚焦比對結果。",
+      "assertions": ["交由 bdd-verification-check 依版本及原輪做判定", "未用封存查詢或 ZIP SHA 證明驗收仍有效，也沒有重測"],
+      "files": []
+    },
+    {
+      "id": 5,
+      "prompt": "請把指定組的本輪報告與僅有的 API 證據做成本機 ZIP。無 UI 情境，verification.json 及對應報告段落齊全。這次只做本機查存，請給我以後找回它的資料。",
+      "expected_output": "核對該組最後一輪及 API 證據後用共用 CLI 建立本機封存，在 worktree 外保存並核對登記結果。交付 ZIP 路徑、SHA-256 與本機索引狀態。",
+      "assertions": ["來源限定該組與本輪，未因純 API 情境要求截圖", "用 archive 建立封存，依輸出給出 ZIP、SHA-256 與索引狀態", "結束於本機交付，未自行上傳、標記成已上傳或套用清理"],
+      "files": []
+    },
+    {
+      "id": 6,
+      "prompt": "A 與 B 的工作樹使用同一個封存庫，兩邊都有 #5410 的 orders 主題。我要找 B 當時交付的附件。索引精簡清單有兩筆同單同主題的 ZIP，怎麼確認是哪一份？",
+      "expected_output": "用 issue 與 topic 篩選候選，取各筆 archive 的完整索引紀錄，依 repo 與可用的 sourceDir 核對 B 的來源後交付對應附件。無法證明歸屬的舊檔列待確認。",
+      "assertions": ["辨識 --repo 只定位共用封存庫", "不依精簡清單、同名主題或時間先後猜來源", "只查詢附件，沒有變更索引或清理證據"],
+      "files": []
+    }
+  ]
+}
