@@ -1,11 +1,10 @@
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
-import { EOL } from 'node:os';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 export const statusFields = { passed: 'passed', failed: 'failed', blocked: 'blocked', 'not-run': 'notRun' };
 export const counts = () => ({ passed: 0, failed: 0, blocked: 0, 'not-run': 0 });
-export function briefSummary(summary, dir, allNonPassing, { offset = 0, limit: size = 3, status: filter } = {}) {
+export function briefSummary(summary, dir, allNonPassing, { offset = 0, limit: size = 3, status: filter, selected } = {}) {
   const { runId, eligibleForReview, counts, issues } = summary;
   const brief = {
     runId, eligibleForReview, counts, issueCount: issues.length, firstIssue: issues[0], summaryPath: path.join(dir, 'summary.json'),
@@ -20,9 +19,9 @@ export function briefSummary(summary, dir, allNonPassing, { offset = 0, limit: s
   const groups = new Map();
   brief.nonPassing = [];
   if (total > limit + offset) brief.omitted = total - limit - offset;
-  let skip = offset;
+  let skip = selected ? 0 : offset;
   let shown = 0;
-  for (const rows of [summary.scenarios, summary.engineeringChecks ?? []]) {
+  for (const rows of selected ? [selected] : [summary.scenarios, summary.engineeringChecks ?? []]) {
     for (const row of rows) {
       if (row.status === 'passed' || (filter && row.status !== filter)) continue;
       if (skip) { skip--; continue; }
@@ -95,10 +94,16 @@ export function summaryCommand(args, publish) {
       if (data.contractVersion !== 1 || (data.engineeringChecks !== undefined && !Array.isArray(data.engineeringChecks)) ||
           data.issues.some(issue => typeof issue !== 'string')) throw new Error('Invalid summary version or rows');
       const actual = counts();
+      const selected = [];
+      let skip = offset ?? 0;
+      const capacity = data.issues.length ? 0 : (limit ?? 3);
       for (const rows of [data.scenarios, data.engineeringChecks ?? []]) {
         for (const row of rows) {
           if (typeof row?.status !== 'string' || !Object.hasOwn(actual, row.status)) throw new Error('Invalid summary status');
           actual[row.status]++;
+          if (selected.length === capacity || row.status === 'passed' || (status && row.status !== status)) continue;
+          if (skip) skip--;
+          else selected.push(row);
         }
       }
       const total = data.scenarios.length + (data.engineeringChecks?.length ?? 0);
@@ -109,7 +114,7 @@ export function summaryCommand(args, publish) {
       if (status && data.issues.length) throw new Error('Resolve adoption issues before filtering by status');
       const start = offset ?? 0;
       if (start && start >= (status ? actual[status] : data.issues.length || total - actual.passed)) throw new Error('Offset outside summary');
-      const page = briefSummary(data, path.dirname(file), false, { offset, limit, status });
+      const page = briefSummary(data, path.dirname(file), false, { offset, limit, status, selected });
       if (data.issues.length) {
         delete page.firstIssue;
         page.issues = data.issues.slice(start, start + (limit ?? 3));

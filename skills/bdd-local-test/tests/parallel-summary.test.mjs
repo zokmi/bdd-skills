@@ -1225,3 +1225,21 @@ test('brief summary read CLI uses only the lightweight reader', t => {
   assert.equal(JSON.parse(result.stdout).runId,'r');
   assert.doesNotMatch(result.stderr,/parallel-summary\.mjs|summary-evidence\.mjs|parallel-plan\.mjs/);
 });
+
+test('brief summary validates the tail even after selecting a deep page', t => {
+  const rows = Array.from({length:101},(_,i)=>({id:String(i),feature:'f',groupId:'a',status:'blocked'}));
+  const data = {contractVersion:1,runId:'R',eligibleForReview:false,issues:[],groups:[{groupId:'a',result:'path'}],
+    scenarios:rows,counts:{passed:0,failed:0,blocked:101,'not-run':0}};
+  t.mock.method(fs,'readFileSync',()=>Buffer.from(JSON.stringify(data)));
+  const log = t.mock.method(console,'log',()=>{});
+  t.mock.method(console,'error',()=>{});
+  const read = ()=>parallelSummary(['--read-summary','s','--sha256',createHash('sha256').update(JSON.stringify(data)).digest('hex'),
+    '--limit','1','--offset','98','--status','blocked']);
+  assert.equal(read(),0);
+  const page = JSON.parse(log.mock.calls[0].arguments[0]);
+  assert.equal(page.nonPassing[0].items[0].id,'98');
+  assert.equal(page.omitted,2);
+  rows.at(-1).status='invalid';
+  assert.equal(read(),2);
+  assert.equal(log.mock.callCount(),1);
+});
