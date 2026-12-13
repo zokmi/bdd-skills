@@ -100,6 +100,12 @@ test('verification-round reads the selected receipt index and projects original 
   });
   expectPart(1, 'result', { note: 'later' });
   expectPart(0, 'counts', { result: round.result });
+  expectPart(0, 'inventory', { inventory: { commits:3, engineeringChecks:3, engineeringSources:2,
+    dirtyPaths:4, files:3, features:2, scenarioRows:3, scenarioIdEntries:3 } });
+  expectPart(1, 'inventory', { inventory: { files:2 } });
+  readVerificationRound(args(0,head,'--part','inventory','--part','scenarios','--path','other.feature'));
+  assert.equal(printed.inventory.features,2);
+  assert.equal(printed.scenarios.length,1);
   assert.equal(readVerificationRound(args('0', head.toUpperCase(), '--part', 'counts')), 0);
   assert.deepEqual(printed, { roundIndex: 0, head, result: round.result });
   expectPart(1, 'counts', {});

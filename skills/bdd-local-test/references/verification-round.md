@@ -8,6 +8,7 @@ node "<skill 目錄>/scripts/bdd.mjs" verification-round --file "<verificationPa
 
 | 交接目的 | `--part` 與可選篩選 | 回傳內容 |
 | --- | --- | --- |
+| 判斷原件規模 | `inventory` | 全輪提交、檔案、異動路徑、工程項與來源筆數、不同 Feature 數、情境列數及 ID 出現次數。舊輪缺欄位則省略。ID 次數可能重複，實測結果另查 `counts`。 |
 | 只核對計數 | `counts` | 原輪次的 `result`（通過／失敗／阻塞／未執行）。舊輪缺計數時不得判全通過。 |
 | 填版本表 | `result` | 時間、repo、分支、基準、四項計數、異動路徑、受測快照 `revision` 及備註。 |
 | 交接或排查上批快照 | `snapshot` | repo、紀錄時間、原始 `worktreeSnapshot`（HEAD、tree、單號、輸出目錄、本機 ref）。由後續選測核對 Git 物件與引用。 |

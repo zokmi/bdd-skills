@@ -9,6 +9,7 @@ const parts = {
   result: ['recordedAt', 'repo', 'branch', 'base', 'baseRef', 'result', 'dirtyPaths', 'revision', 'note'],
   snapshot: ['repo', 'recordedAt', 'worktreeSnapshot'],
   counts: ['result'],
+  inventory: [],
   commits: ['commits'],
   'commit-subjects': ['commits'],
   scenarios: ['scenarios'],
@@ -102,6 +103,35 @@ async function expandRerun(file, exceptionsOnly) {
   return 0;
 }
 
+function roundInventory(round) {
+  const inventory = {};
+  for (const key of ['commits', 'engineeringChecks', 'engineeringSources', 'dirtyPaths']) {
+    if (!Object.hasOwn(round, key)) continue;
+    if (!Array.isArray(round[key])) throw new Error('驗證輪次的 ' + key + ' 須為陣列');
+    inventory[key] = round[key].length;
+  }
+  if (Object.hasOwn(round, 'files')) {
+    if (!round.files || typeof round.files !== 'object' || Array.isArray(round.files)) throw new Error('無效的檔案對照表');
+    inventory.files = Object.keys(round.files).length;
+  }
+  if (Object.hasOwn(round, 'scenarios')) {
+    if (!Array.isArray(round.scenarios)) throw new Error('無效的情境清單');
+    const paths = new Set();
+    let ids = 0, complete = true;
+    for (const row of round.scenarios) {
+      if (typeof row?.path !== 'string' || !row.path) throw new Error('無效的情境路徑');
+      paths.add(row.path);
+      if (row.ids === undefined) complete = false;
+      else if (!Array.isArray(row.ids)) throw new Error('無效的情境 ID 清單');
+      else ids += row.ids.length;
+    }
+    inventory.features = paths.size;
+    inventory.scenarioRows = round.scenarios.length;
+    if (complete) inventory.scenarioIdEntries = ids;
+  }
+  return inventory;
+}
+
 export function readVerificationRound(args) {
   const string = { type: 'string' };
   const { values, tokens } = parseArgs({ args, tokens: true, options: {
@@ -191,6 +221,7 @@ export function readVerificationRound(args) {
     return 0;
   }
   const result = { roundIndex: index, head: round.head };
+  if (selectedParts.has('inventory')) result.inventory = roundInventory(round);
   for (const part of selectedParts) {
     for (const field of parts[part]) result[field] = round[field];
   }
