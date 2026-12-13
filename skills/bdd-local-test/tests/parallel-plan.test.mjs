@@ -281,7 +281,7 @@ test('dispatch validates dependency names and cycles while permitting a known la
   });
   assert.match(f.run('--template', a).stderr, /Unknown dependency: A depends on absent/);
   writeJson(a, { ...first, dependsOn: ['A'] });
-  assert.match(f.run('--template', a).stderr, /dependency cycle: A/);
+  assert.match(f.run('--template', a).stderr, /dependency cycle: A -> A/);
   assert.equal(featureReads, 0, 'invalid templates need no live Feature read');
   observe.mock.restore();
   writeJson(a, { ...first, dependsOn: ['B'] });
@@ -315,7 +315,7 @@ test('dispatch validates dependency names and cycles while permitting a known la
   writeJson(records[1], { ...secondRecord, dependsOn: ['A'] });
   const preflight = f.run('--brief', ...records.flatMap(file => ['--assignment', file]));
   assert.equal(preflight.status, 1);
-  assert.match(JSON.parse(preflight.stdout).firstIssue, /dependency cycle/);
+  assert.match(JSON.parse(preflight.stdout).firstIssue, /dependency cycle: A -> B -> A/);
   assert.equal(JSON.parse(dispatch().stdout).dispatchOrder, undefined);
 });
 

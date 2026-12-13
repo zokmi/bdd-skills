@@ -313,7 +313,7 @@ function checkDependencies(groups, records, issues, order) {
   const remaining = new Map(records.map(record => [record.groupId, 0]));
   const dependents = new Map();
   for (const { groupId, dependsOn } of records) {
-    for (const source of new Set(dependsOn)) {
+    for (const source of dependsOn.length > 1 ? new Set(dependsOn) : dependsOn) {
       if (!groups.has(source)) issues.push('Unknown dependency: ' + groupId + ' depends on ' + source);
       else if (remaining.has(source)) {
         remaining.set(groupId, remaining.get(groupId) + 1);
@@ -338,7 +338,29 @@ function checkDependencies(groups, records, issues, order) {
       if (!count) ready.push(child);
     }
   }
-  if (remaining.size) issues.push('Assignment groups blocked by a dependency cycle: ' + [...remaining.keys()].join(', '));
+  if (!remaining.size) return;
+  // Follow unresolved prerequisites iteratively. A prefix may be blocked by,
+  // but not itself part of, the loop.
+  const next = new Map();
+  for (const {groupId, dependsOn} of records) {
+    if (!remaining.has(groupId)) continue;
+    const dep = dependsOn.find(id => remaining.has(id));
+    if (dep !== undefined) next.set(groupId, dep);
+  }
+  const seen = new Map();
+  let id = remaining.keys().next().value;
+  while (next.has(id) && !seen.has(id)) {
+    seen.set(id, seen.size);
+    id = next.get(id);
+  }
+  if (!seen.has(id)) {
+    issues.push('Unresolved assignment dependencies: ' + remaining.size);
+    return;
+  }
+  const loop = [...seen.keys()].slice(seen.get(id));
+  const others = remaining.size - loop.length;
+  issues.push('Assignment dependency cycle: ' + [...loop, id].join(' -> ') +
+    (others ? ' (other blocked groups: ' + others + ')' : ''));
 }
 
 function generateAssignments(plan, files, complete, order) {
