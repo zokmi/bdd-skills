@@ -1,0 +1,286 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { parseArgs } from 'node:util';
+import { requireUniqueReceiptOptions } from './receipt-options.mjs';
+import { parseContractJson, readContract } from './parallel-contracts.mjs';
+import {
+  approvedRepoKey, checkDependencies, checkPlanBeforePublication, compareApprovedPlan,
+  liveRevisionIssues, loadApprovedPlan,
+} from './parallel-plan.mjs';
+import { inspectSubmission } from './parallel-summary.mjs';
+
+const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+const stat = file => fs.lstatSync(file, { throwIfNoEntry: false });
+const key = id => id.toLowerCase();
+
+function requireDirectory(file) {
+  if (!stat(file)?.isDirectory()) throw Error('Expected a local run directory: ' + file);
+}
+
+function directory(file) {
+  requireDirectory(file);
+  return fs.readdirSync(file).sort();
+}
+
+// Only the highest numbered attempt in each physical group directory is current.
+// An incomplete retry must never silently fall back to a previous pass.
+function discover(root) {
+  const base = path.join(root, 'groups');
+  const entries = [];
+  if (!stat(base)) return entries;
+  for (const name of directory(base)) {
+    const dir = path.join(base, name);
+    if (stat(dir)?.isFile()) continue;
+    requireDirectory(dir);
+    const coordination = path.join(dir, 'coordination');
+    const attempts = directory(coordination).filter(n => n.startsWith('attempt-')).map(n => {
+      const number = Number(n.slice(8));
+      if (!Number.isSafeInteger(number) || number < 1 || n !== 'attempt-' + number) throw Error('Invalid attempt directory');
+      return number;
+    }).sort((a, b) => b - a);
+    if (!attempts.length) throw Error('Missing group attempt: ' + name);
+    const attempt = attempts[0];
+    const folder = path.join(coordination, 'attempt-' + attempt);
+    requireDirectory(folder);
+    const file = path.join(folder, 'assignment.json');
+    const result = path.join(folder, 'result.json');
+    for (const artifact of [file, result]) {
+      const info = stat(artifact);
+      if (info && !info.isFile()) throw Error('Invalid run artifact: ' + artifact);
+    }
+    entries.push({ file, result, attempt, dir });
+  }
+  return entries;
+}
+
+function timestamp(value) {
+  if (typeof value !== 'string' ||
+      !/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(value)) return NaN;
+  const date = value.slice(0, 10);
+  const midnight = Date.parse(date);
+  if (!Number.isFinite(midnight) || new Date(midnight).toISOString().slice(0, 10) !== date) return NaN;
+  return Date.parse(value);
+}
+
+function readSnapshot(file, plan, now) {
+  if (!stat(file)) return { reason: 'missing-observation' };
+  if (!stat(file).isFile()) throw Error('Expected a regular run-state.json');
+  const state = parseContractJson(fs.readFileSync(file), file);
+  if (state?.contractVersion !== 1 || state.runId !== plan.runId || !Array.isArray(state.groups)) {
+    throw Error('Invalid run-state.json or runId mismatch');
+  }
+  if (state.approvedPlanSha256 !== plan.reference.sha256) return { reason: 'plan-changed' };
+  if (state.review !== 'PASS') return { reason: 'review-required' };
+  const observed = timestamp(state.observedAt);
+  const expires = timestamp(state.validUntil);
+  if (!(observed <= now && now < expires)) return { reason: 'stale-observation' };
+  const groups = new Map();
+  const ids = new Set(plan.groups.map(g => g.groupId));
+  for (const row of state.groups) {
+    if (!ids.has(row?.groupId) || groups.has(row.groupId)) throw Error('Unknown or duplicate observation group');
+    if (row.readyResources !== undefined && (!Array.isArray(row.readyResources) ||
+        !row.readyResources.every(id => typeof id === 'string'))) throw Error('Invalid readyResources');
+    groups.set(row.groupId, row);
+  }
+  return { groups, expires };
+}
+
+function firstItem(group) {
+  const scenario = group.scenarios[0];
+  if (scenario) return { type: 'scenario', feature: scenario.feature, id: scenario.id, kind: scenario.kind };
+  const check = group.engineeringChecks?.[0];
+  if (check) return { type: 'engineering', id: check.id, path: check.path };
+  throw Error('No approved item: ' + group.groupId);
+}
+
+function stop(row, status, reason, detail = {}) {
+  return Object.assign(row, { status, reason, ...detail });
+}
+
+function classify(plan, group, entry, snapshot) {
+  const row = { groupId: group.groupId, attempt: entry?.attempt ?? null };
+  if (!entry) return stop(row, 'unknown', 'missing-assignment');
+  const { file, result, assignment: a } = entry;
+  const observation = snapshot.groups?.get(group.groupId);
+  const bound = observation && observation.attempt === a.attempt && observation.assignmentSha256 === entry.hash;
+  if (entry.resultHash) {
+    let summary;
+    try { summary = inspectSubmission(file, plan, group); }
+    catch { return stop(row, 'unverified', 'invalid-result', { source: result }); }
+    row.counts = summary.counts;
+    if (summary.issues.length) return stop(row, 'unverified', 'check-evidence', { source: result });
+    if (!summary.eligibleForReview) return stop(row, 'incomplete', 'non-passing', { source: result });
+    if (!bound || observation.activity !== 'completed' || observation.resultSha256 !== entry.resultHash) {
+      return stop(row, 'unverified', snapshot.reason ?? 'confirm-completion', { source: result });
+    }
+    return stop(row, 'completed', 'verified-result', { source: result, released: observation.released === true &&
+      readContract(result, 'result').resourceStates.every(r => r.released) });
+  }
+  if (!bound) return stop(row, 'unknown', snapshot.reason ?? (observation ? 'assignment-changed' : 'missing-observation'));
+  if (observation.activity === 'running') return stop(row, 'running', 'active');
+  if (observation.activity !== 'idle') return stop(row, 'unknown', 'confirm-activity');
+  if (observation.stageReady !== true) return stop(row, 'waiting', 'stage');
+  if (observation.authorized !== true || !a.environment.confirmationBasis.trim() ||
+      (a.scenarios.length && !a.environment.databaseTarget?.trim()) ||
+      (a.resources.some(r => ['database', 'data'].includes(r.type) && r.access === 'exclusive-write') &&
+        !a.environment.writeAuthorized)) return stop(row, 'waiting', 'authorization');
+  if (a.environment.uiUrl && (!a.browser.isolationId?.trim() || a.browser.tool !== 'playwright-cli')) {
+    return stop(row, 'waiting', 'browser-session');
+  }
+  if ((a.scenarios.length && !a.account.role?.trim()) || observation.role !== a.account.role) return stop(row, 'waiting', 'role');
+  if (observation.serviceVersion !== a.target.serviceVersion ||
+      ((a.scenarios.length || a.resources.some(r => r.type === 'service')) && !a.target.serviceVersion?.trim())) {
+    return stop(row, 'waiting', 'service-version');
+  }
+  const resourceIds = new Set(a.resources.map(r => key(r.id)));
+  if (a.dataScope.some(id => !resourceIds.has(key(id)))) return stop(row, 'waiting', 'data-scope');
+  const ready = new Set(observation.readyResources ?? []);
+  for (const r of a.resources) {
+    if (!ready.has(r.id)) return stop(row, 'waiting', 'resource', { resource: r.id, owner: r.owner });
+  }
+  if (observation.preconditionsVerified !== true) return stop(row, 'waiting', 'preconditions');
+  return stop(row, 'ready', 'confirmed');
+}
+
+function schedule(plan, entries, snapshot) {
+  const rows = new Map();
+  const holders = new Map();
+  const sessions = new Map();
+  const owners = new Map();
+  function reserve(a) {
+    if (a.browser.isolationId) sessions.set(key(a.browser.isolationId), a.groupId);
+    for (const r of a.resources) {
+      const id = key(r.id);
+      const existing = holders.get(id);
+      if (!existing || r.access === 'exclusive-write') holders.set(id, { groupId: a.groupId, access: r.access });
+    }
+  }
+  for (const g of plan.groups) {
+    const entry = entries.get(g.groupId);
+    const row = classify(plan, g, entry, snapshot);
+    rows.set(g.groupId, row);
+    if (!entry) continue;
+    const a = entry.assignment;
+    for (const r of a.resources) {
+      const id = key(r.id);
+      const previous = owners.get(id);
+      if (previous && (previous.owner !== r.owner || previous.type !== r.type ||
+          (r.type === 'service' && previous.version !== a.target.serviceVersion))) throw Error('Conflicting resource identity: ' + r.id);
+      owners.set(id, { ...r, version: a.target.serviceVersion });
+    }
+    // Lack of a live observation is not a release acknowledgement.
+    if (!['waiting', 'ready'].includes(row.status) && !row.released) reserve(a);
+  }
+  for (const g of plan.groups) {
+    const row = rows.get(g.groupId);
+    if (row.status !== 'ready') continue;
+    const a = entries.get(g.groupId).assignment;
+    const pending = a.dependsOn.find(id => rows.get(id)?.status !== 'completed');
+    if (pending !== undefined) {
+      stop(row, 'waiting', 'dependency', { owner: pending });
+      continue;
+    }
+    const session = a.browser.isolationId && sessions.get(key(a.browser.isolationId));
+    if (session) {
+      stop(row, 'waiting', 'browser-conflict', { owner: session });
+      continue;
+    }
+    for (const resource of a.resources) {
+      const other = holders.get(key(resource.id));
+      if (other && (other.access !== 'shared-read' || resource.access !== 'shared-read')) {
+        stop(row, 'waiting', 'resource-conflict', { owner: other.groupId, resource: resource.id });
+        break;
+      }
+    }
+    if (row.status === 'ready') {
+      row.item = firstItem(g);
+      reserve(a);
+    }
+  }
+  return [...rows.values()];
+}
+
+function hashFile(file) {
+  if (!stat(file)) return null;
+  if (!stat(file).isFile()) throw Error('Expected a regular file: ' + file);
+  return digest(fs.readFileSync(file));
+}
+
+export function inspectRun(dir, runId) {
+  const root = fs.realpathSync.native(dir);
+  const files = discover(root);
+  const entries = new Map();
+  const snapshotFile = path.join(root, 'run-state.json');
+  const initial = hashFile(snapshotFile);
+  for (const file of files) {
+    const hash = hashFile(file.file);
+    const a = readContract(file.file, 'assignment');
+    if (a.runId !== runId || file.attempt !== a.attempt || entries.has(a.groupId) ||
+        !path.isAbsolute(a.outputDir) || approvedRepoKey(a.outputDir) !== approvedRepoKey(file.dir)) {
+      throw Error('Assignment identity, attempt or outputDir mismatch: ' + a.groupId);
+    }
+    entries.set(a.groupId, { ...file, assignment: a, hash, resultHash: hashFile(file.result) });
+  }
+  const records = [...entries.values()].map(e => e.assignment);
+  const planFile = path.join(root, 'approved-plan.json');
+  const plan = loadApprovedPlan(stat(planFile) ? planFile : records[0]?.approvedPlan?.path ?? planFile);
+  if (plan.runId !== runId) throw Error('Approved plan does not match --run-id');
+  const ids = new Set(plan.groups.map(g => g.groupId));
+  const issues = compareApprovedPlan(plan, records);
+  checkDependencies(ids, records, issues);
+  const snapshot = readSnapshot(snapshotFile, plan, Date.now());
+  let reason;
+  if (plan.contractVersion !== 3) reason = 'legacy-plan';
+  else if (issues.length) reason = 'invalid-dispatch';
+  else if (liveRevisionIssues(plan.groups, records).length) reason = 'review-required';
+  if (!reason && (snapshot.reason === 'plan-changed' || snapshot.reason === 'review-required')) reason = snapshot.reason;
+  const groups = reason ? plan.groups.map(({ groupId }) => ({
+    groupId, attempt: entries.get(groupId)?.attempt ?? null, status: 'unknown',
+    reason: entries.has(groupId) ? reason : 'missing-assignment',
+  })) : schedule(plan, entries, snapshot);
+  checkPlanBeforePublication(plan);
+  if (initial !== hashFile(snapshotFile) || Date.now() >= snapshot.expires ||
+      JSON.stringify(files) !== JSON.stringify(discover(root)) ||
+      [...entries.values()].some(e => hashFile(e.file) !== e.hash || hashFile(e.result) !== e.resultHash)) {
+    throw Error('Run changed during query. Read again.');
+  }
+  for (const row of groups) {
+    const entry = entries.get(row.groupId);
+    if (!entry) continue;
+    row.assignmentSha256 = entry.hash;
+    if (entry.resultHash) row.resultSha256 = entry.resultHash;
+    if (row.status !== 'ready' && row.status !== 'completed') {
+      row.owner ??= entry.assignment.agent;
+      row.source ??= row.reason === 'dependency' || row.reason === 'resource-conflict' || row.reason === 'browser-conflict'
+        ? entries.get(row.owner)?.file : snapshotFile;
+    }
+  }
+  const counts = {};
+  for (const row of groups) counts[row.status] = (counts[row.status] ?? 0) + 1;
+  return { runId, approvedPlanSha256: plan.reference.sha256, counts, groups,
+    ...(reason && { issue: reason }), ...(issues.length && { firstIssue: issues[0] }) };
+}
+
+export function runQuery([action, ...args]) {
+  const string = { type: 'string' };
+  const { values, tokens } = parseArgs({ args, tokens: true, options: {
+    dir: string, 'run-id': string, group: string, brief: { type: 'boolean' },
+  } });
+  requireUniqueReceiptOptions(tokens, ['dir', 'run-id', 'group', 'brief']);
+  if (!['status', 'next'].includes(action) || !values.dir?.trim() || !values['run-id']?.trim() ||
+      (values.group !== undefined && !values.group.trim()) || (action === 'next' && values.brief)) {
+    throw Error('run status --dir DIR --run-id ID [--brief] [--group ID] | run next --dir DIR --run-id ID [--group ID]');
+  }
+  const { groups, ...header } = inspectRun(values.dir, values['run-id']);
+  const selected = values.group ? groups.filter(g => g.groupId === values.group) : groups;
+  if (!selected.length) throw Error('Unknown group: ' + values.group);
+  const first = selected.find(g => g.status === 'ready');
+  const waiting = selected.find(g => !['completed', 'running'].includes(g.status)) ?? selected.find(g => g.status === 'running');
+  const output = action === 'next' ? { next: first ?? null, ...(!first && { reason: waiting?.reason ?? 'completed', group: waiting }) }
+    : values.brief ? { firstReady: first?.groupId ?? null,
+      firstGap: waiting && waiting.status !== 'running' ? { groupId: waiting.groupId, reason: waiting.reason } : null }
+    : { groups: selected };
+  console.log(JSON.stringify({ ...header, ...output }));
+  return header.issue ? 1 : 0;
+}

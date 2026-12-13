@@ -368,10 +368,10 @@ function groupResults(a, prepared, historicalFeatures, issues) {
   }
 }
 
-function collectSummary(assignments, destination, planFile, queries) {
+function collectSummary(assignments, destination, planFile, queries, reviewed) {
   const records = assignments.map(file => readContract(file, 'assignment'));
   const selectedPlan = planFile ?? records.find(a => a.approvedPlan)?.approvedPlan.path;
-  const plan = selectedPlan ? loadApprovedPlan(selectedPlan) : null;
+  const plan = reviewed ?? (selectedPlan ? loadApprovedPlan(selectedPlan) : null);
   const issues = plan ? compareApprovedPlan(plan, records) : [];
   const groups = [];
   const scenarios = [];
@@ -407,7 +407,7 @@ function collectSummary(assignments, destination, planFile, queries) {
     const a = records[index];
     records[index] = null;
     const root = path.resolve(a.outputDir);
-    checkSeparateDirectories(root, destination);
+    if (!reviewed) checkSeparateDirectories(root, destination);
     runId ??= a.runId;
     if (a.runId !== runId) groupIssues.push('Mixed runId: ' + a.groupId);
     const identity = key(a.runId, a.groupId);
@@ -494,6 +494,15 @@ function collectSummary(assignments, destination, planFile, queries) {
       (plan?.contractVersion === 2 ? ' The historical v2 plan did not bind a batch selection.' : ''),
   };
   return { summary, plan };
+}
+
+// A live run can have other groups still executing. Validate just the submitted
+// group against its original plan digest, without publishing or inferring a run verdict.
+export function inspectSubmission(file, plan, group) {
+  const queries = summaryGitQueries();
+  const { summary } = collectSummary([file], null, null, queries, { ...plan, groups: [group] });
+  summary.issues.push(...queries.recheck());
+  return summary;
 }
 
 export function summarize(assignments, destination, planFile) {
