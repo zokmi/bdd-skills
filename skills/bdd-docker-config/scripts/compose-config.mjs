@@ -68,8 +68,16 @@ export function check(argsIn, runCompose = spawnSync) {
   catch { throw new Error('Compose did not return JSON'); }
   if (!record(config?.services)) throw new Error('Invalid Compose services map');
   if (project !== undefined && config.name !== project) throw new Error('Unexpected Compose project');
+  const named = new Map();
+  function reserveName(id) {
+    const name = config.services[id]?.container_name;
+    if (name === undefined) return;
+    if (typeof name !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(name)) throw new Error('Invalid container name for ' + id);
+    if (named.has(name)) throw new Error('Container name collision between ' + named.get(name) + ' and ' + id);
+    named.set(name, id);
+  }
   const results = groups.map(group => {
-    try { return inspect(config, group); }
+    try { reserveName(group.service); return inspect(config, group); }
     catch (error) {
       if (groups.length === 1) throw error;
       throw new Error(group.service + ': ' + error.message);
@@ -106,6 +114,7 @@ export function check(argsIn, runCompose = spawnSync) {
       }
     }
     for (const id of additional) {
+      reserveName(id);
       const service = config.services[id];
       if (service.network_mode === 'host') throw new Error(id + ': dependency uses host networking');
       for (const binding of bindings(service, id)) {

@@ -167,3 +167,13 @@ test('layer shared services once and fail closed on cycles without changing ordi
   graph.db.ipc = 'service:db';
   assert.throws(order, /cycle/);
 });
+
+test('catch fixed container collisions within the active service graph only', () => {
+  const fixed = { container_name: 'private-name' };
+  const run = () => ok({ ui: { ...fixed, depends_on: { api: {} } }, api: { links: ['db'] }, db: fixed });
+  assert.ok(check(base, run));
+  for (const extra of [['--service','db','--internal'],['--dependencies'],['--startup-order']]) {
+    assert.throws(() => check([...base,...extra], run), e => /ui and db/.test(e.message) && !e.message.includes('private-name'));
+  }
+  assert.throws(() => check(base, () => ok({ ui: { container_name: '' } })), /Invalid container/);
+});
