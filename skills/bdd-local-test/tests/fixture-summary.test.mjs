@@ -84,3 +84,20 @@ test('interleaved groups preserve first pending order and veto conflicting later
   assert.throws(() => summary(a, { ...row, decision: 'typo' }), /Invalid decision/);
   assert.throws(() => summary(null), /Invalid fixture/);
 });
+
+test('pin the expected run and diagnose the file without reflecting private arguments', t => {
+  const reads = t.mock.method(fs, 'readFileSync', () => Buffer.from(JSON.stringify(report(row))));
+  const log = t.mock.method(console, 'log', () => {});
+  const flags = ['--file', 'a.json', '--run-id', 'batch1'];
+  assert.throws(() => fixtureSummary([...flags, '--file', ' ']), /filename/);
+  assert.throws(() => fixtureSummary([...flags, '--run-id', 'other']), /single/);
+  assert.throws(() => fixtureSummary([...flags, '--private=hidden']), /^Error: Invalid fixture-summary arguments$/);
+  assert.equal(reads.mock.callCount(), 0);
+  assert.throws(() => fixtureSummary(['--file', 'a', '--file', 'b', '--run-id', 'old']), /Mixed.*#1/);
+  assert.equal(reads.mock.callCount(), 1);
+  assert.throws(() => summarizeFixtures([report(), report(null)]), /index 0 in report #2/);
+  assert.throws(() => summarizeFixtures([]), /No fixture/);
+  assert.equal(log.mock.callCount(), 0);
+  assert.equal(fixtureSummary(flags), 0);
+  assert.equal(JSON.parse(log.mock.calls[0].arguments[0]).runId, 'batch1');
+});

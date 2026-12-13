@@ -7,23 +7,24 @@ const decisions = new Set(['keep', 'remove', 'asked']);
 const origins = new Set(['created', 'existing', 'borrowed', 'unknown']);
 const states = new Set(['ready', 'in-use', 'removed', 'rolled-back', 'unknown']);
 
-export function summarizeFixtures(reports, brief = false) {
+export function summarizeFixtures(reports, brief = false, expectedRun) {
   const entries = [];
   const scopes = new Map();
   let scope;
-  let runId;
+  let runId = expectedRun, source = 0;
   for (const report of reports) {
-    if (!valid(report?.runId) || !Array.isArray(report.items)) throw new Error('Invalid fixture report');
+    source++;
+    if (!valid(report?.runId) || !Array.isArray(report.items)) throw new Error('Invalid fixture report #' + source);
     runId ??= report.runId;
-    if (runId !== report.runId) throw new Error('Mixed fixture runs');
+    if (runId !== report.runId) throw new Error('Mixed fixture runs at report #' + source);
     for (const [index, row] of report.items.entries()) {
       const { target, tenant, type, id, origin, state, owner, proof, decision } = row ?? {};
       if (!valid(id) || !origins.has(origin) || !states.has(state)) {
-        throw new Error('Invalid fixture item at index ' + index);
+        throw new Error('Invalid fixture item at index ' + index + ' in report #' + source);
       }
-      if (decision !== undefined && !decisions.has(decision)) throw new Error('Invalid decision at index ' + index);
+      if (decision !== undefined && !decisions.has(decision)) throw new Error('Invalid decision at index ' + index + ' in report #' + source);
       if (!scope || scope.target !== target || scope.tenant !== tenant || scope.type !== type) {
-        if (!valid(target) || !valid(tenant) || !valid(type)) throw new Error('Invalid fixture item at index ' + index);
+        if (!valid(target) || !valid(tenant) || !valid(type)) throw new Error('Invalid fixture item at index ' + index + ' in report #' + source);
         const key = JSON.stringify([target, tenant, type]);
         scope = scopes.get(key);
         if (!scope) {
@@ -44,6 +45,7 @@ export function summarizeFixtures(reports, brief = false) {
       }
     }
   }
+  if (!source) throw new Error('No fixture reports');
   const pending = [];
   const groups = [];
   let excluded = 0, handled = 0;
@@ -67,12 +69,7 @@ export function summarizeFixtures(reports, brief = false) {
 const decoder = new TextDecoder('utf-8', { fatal: true });
 
 function* readReports(files) {
-  const seen = new Set();
-  for (const [index, input] of files.entries()) {
-    if (!input.trim()) throw new Error('Empty fixture filename');
-    const file = path.resolve(input);
-    if (seen.has(file)) continue;
-    seen.add(file);
+  for (const [index, file] of files.entries()) {
     let report;
     try { report = JSON.parse(decoder.decode(fs.readFileSync(file))); }
     catch { throw new Error('Cannot read fixture report #' + (index + 1) + ' as UTF-8 JSON'); }
@@ -81,8 +78,21 @@ function* readReports(files) {
 }
 
 export function fixtureSummary(args) {
-  const { values } = parseArgs({ args, options: { brief: { type: 'boolean' }, file: { type: 'string', multiple: true } } });
+  let values;
+  try {
+    ({ values } = parseArgs({ args, options: {
+      brief: { type: 'boolean' }, file: { type: 'string', multiple: true },
+      'run-id': { type: 'string', multiple: true },
+    } }));
+  } catch { throw new Error('Invalid fixture-summary arguments'); }
+  const expected = values['run-id'];
+  if (expected && (expected.length !== 1 || !valid(expected[0]))) throw new Error('Expected a single --run-id');
   if (!values.file?.length) throw new Error('Specify --file for each fixture report');
-  console.log(JSON.stringify(summarizeFixtures(readReports(values.file), values.brief)));
+  const files = new Set();
+  for (const input of values.file) {
+    if (!input.trim() || input.includes('\0')) throw new Error('Invalid fixture filename');
+    files.add(path.resolve(input));
+  }
+  console.log(JSON.stringify(summarizeFixtures(readReports([...files]), values.brief, expected?.[0])));
   return 0;
 }
