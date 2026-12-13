@@ -1263,3 +1263,13 @@ test('brief summary scopes paging to requested groups, retaining global counts',
   assert.equal(page('--group','a','--group','bad').status,2);
   assert.equal(page('--group','b','--status','failed','--offset','1').status,2);
 });
+
+test('brief summary rejects ambiguous publication inputs before checking paths', t => {
+  const calls=t.mock.method(fs,'lstatSync',()=>assert.fail());
+  for (const name of ['plan','output-dir']) {
+    const res=runParallelCommand(t,parallelSummary,['--'+name,'a','--'+name+'=b']);
+    assert.equal(res.status,2);
+    assert.match(res.stderr,/不可重複/);
+  }
+  assert.equal(calls.mock.callCount(),0);
+});

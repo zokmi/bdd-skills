@@ -1,3 +1,4 @@
+import { requireUniqueReceiptOptions } from './receipt-options.mjs';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -505,13 +506,14 @@ function dispatchReady(records, values) {
 
 export function parallelPlan(args) {
   try {
-    const { values } = parseArgs({ args, options: {
+    const { values, tokens } = parseArgs({ args, tokens: true, options: {
       plan: { type: 'string' }, revision: { type: 'string' }, template: { type: 'string' }, report: { type: 'boolean' },
       templates: { type: 'string' }, 'output-dir': { type: 'string' }, assignment: { type: 'string', multiple: true }, output: { type: 'string' },
       'ready-only': { type: 'boolean' }, 'completed-group': { type: 'string', multiple: true },
       'active-group': { type: 'string', multiple: true },
       'dispatch-order': { type: 'boolean' }, brief: { type: 'boolean' }, 'relative-assignments': { type: 'boolean' },
     } });
+    requireUniqueReceiptOptions(tokens, ["plan","revision","template","templates","output","output-dir"]);
     if (values.revision !== undefined) {
       if (!values.revision || Object.keys(values).length !== 1) throw new Error('Use --revision <checkout root> on its own.');
       console.log(JSON.stringify(captureApprovedRevision(path.resolve(values.revision))));

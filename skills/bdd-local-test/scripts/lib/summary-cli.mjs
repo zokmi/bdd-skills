@@ -1,3 +1,4 @@
+import { requireUniqueReceiptOptions } from './receipt-options.mjs';
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
@@ -61,12 +62,13 @@ function pageNumber(values, name, minimum) {
 
 export function summaryCommand(args, publish) {
   try {
-    const { values } = parseArgs({ args, options: {
+    const { values, tokens } = parseArgs({ args, tokens: true, options: {
       assignment: { type: 'string', multiple: true, default: [] }, plan: { type: 'string' }, 'output-dir': { type: 'string' },
       'read-summary': { type: 'string', multiple: true }, sha256: { type: 'string', multiple: true },
       group: { type: 'string', multiple: true }, status: { type: 'string', multiple: true }, offset: { type: 'string', multiple: true },
       limit: { type: 'string', multiple: true }, brief: { type: 'boolean' }, 'all-non-passing': { type: 'boolean' },
     } });
+    requireUniqueReceiptOptions(tokens, ["plan","output-dir"]);
     const limit = pageNumber(values.limit, 'limit', 1);
     if (limit && values['all-non-passing']) throw new Error('--limit conflicts with --all-non-passing');
     if (values['read-summary'] || values.sha256 || values.offset || values.status || values.group) {

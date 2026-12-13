@@ -1294,3 +1294,13 @@ test('one batch selection covers the union of assignments in linked worktrees at
   writeJson(file, plan);
   assert.match(run('--report').stderr, /Missing selected scenario: .*OR-02/);
 });
+
+test('dispatch validates dependency inputs before reading conflicting plan paths', t => {
+  const reads=t.mock.method(fs,'readFileSync',()=>assert.fail());
+  for (const name of ['plan','revision','template','templates','output','output-dir']) {
+    const res=runParallelCommand(t,parallelPlan,['--'+name,'a','--'+name+'=b']);
+    assert.equal(res.status,2);
+    assert.match(res.stderr,/不可重複/);
+  }
+  assert.equal(reads.mock.callCount(),0);
+});
