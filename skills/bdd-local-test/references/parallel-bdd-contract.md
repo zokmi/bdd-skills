@@ -59,3 +59,5 @@ node "<skill 目錄>/scripts/bdd.mjs" parallel-plan --brief --plan "<本輪>/app
 [彙整指令、Schema 及結果判讀](parallel-summary.md#schema-與唯讀彙整)
 
 全組預檢加 `--dispatch-order` 時，通過才附 `dispatchOrder`。第一層可先派，後續組只等各自必要的前置完成，不用等同層全部結束。
+
+批次建立 `--templates` 也可帶 `--dispatch-order`。成功回執的 `groupIds` 與 `assignments` 或 `assignmentPaths` 同序，直接按組取檔。已取得順序無須為排序重跑預檢。

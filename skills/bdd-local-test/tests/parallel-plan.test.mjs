@@ -290,9 +290,11 @@ test('dispatch validates dependency names and cycles while permitting a known la
   assert.match(f.run(...args).stderr, /dependency cycle/);
   assert.equal(fs.existsSync(dest), false);
   writeJson(b, second);
-  const good = f.run(...args);
+  const good = f.run(...args,'--dispatch-order');
   assert.equal(good.status, 0, good.stderr);
-  const records = JSON.parse(good.stdout).assignments;
+  const { assignments: records, groupIds, dispatchOrder } = JSON.parse(good.stdout);
+  assert.deepEqual(groupIds,['A','B']);
+  assert.deepEqual(dispatchOrder,[['B'],['A']]);
   const dispatch = () => f.run('--dispatch-order','--brief',...records.flatMap(file => ['--assignment',file]));
   const ordered = dispatch();
   assert.equal(ordered.status,0,ordered.stderr);
