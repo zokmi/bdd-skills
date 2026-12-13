@@ -26,12 +26,14 @@ description: 以 Playwright CLI、API 或 DB 執行及複測本機 BDD 驗收，
 ## 執行與複測
 
 1. 核對本輪清單的 SHA-256、受測版本與範圍。三者均符合既有獨立審核 PASS 時，直接接續環境確認。需要編製或重審時，依[驗證階段](references/execution-workflow.md)與[送審前準備](references/scenario-planning.md)列逐項手段與證據。小型 TARGETED 一次派唯讀規劃者，其餘依序派兩次，由獨立於規劃與執行者的審核者確認。合併文件合規審核時分記結論。
-2. 送審時可並行盤點本機設定。依[環境確認](references/environment-confirmation.md)展示已核清的實際主機／執行個體、庫名、環境、設定來源與本輪讀寫範圍，取得明確同意，含本機與唯讀。範圍 PASS 且取得適用授權後才派實測或啟動可能連庫寫入的服務。同任務、同 repo、目標與範圍相同可沿用原確認。缺確認或必要帳密列阻塞。純讀檔或建置的工程組查明全程無 DB 相依，記不適用及依據。
+2. 送審時並行盤點本機設定。服務預設用 Docker，依[啟動指引](references/service-startup.md)先驗證有效設定。依[環境確認](references/environment-confirmation.md)核實目標及權限。範圍 PASS 後，專用測試環境自動授權查詢及必要測資新增，無須測前詢問。缺依據或帳密列阻塞。
 3. 依[派工契約](references/parallel-bdd.md)先派核心異動及必要前置，一組也派實測子代理，無法派工記阻塞。共用相容服務與測資，只有可立即獨立處理的缺口才[並行準備](references/service-data-preparation.md)。交接各組首個核准情境所需的測資與狀態，就緒即可開跑。主代理記範圍核准到首個情境開跑的時間。
 4. Web UI 用具名 Microsoft Playwright CLI 實際操作；一般 checkout 依[工作階段準備](references/worktree-playwright.md)，隔離工作區另驗[路由](references/playwright-session.md#啟動專用-cli-工作階段)。需要登入再讀[登入指引](references/authentication.md)。CLI 無法操作時記該項阻塞。純 [API](references/test-kit-api.md)／[SQL](references/test-kit-sql.md)按斷言執行，API 核對角色。
 5. 依[本機實測](references/local-execution.md)用 locator／快照驗文字與狀態，同情境相容操作合用 `run-code`，保留個別斷言與失敗位置。已授權 issue 回寫時，依[逐條回覆驗收標準](references/issue-reply-criteria.md)在 UI 結果可見時擷取必要附圖，同畫面共用，遮罩登記後入報告。修正後核對實際提供的版本再複測。
 
 ## 報告、接續與交付
+
+實測與複測全部結束、保存結果後，主代理只問一次[是否保留本次新增測資](references/service-data-preparation.md#測後保留決定)。無新增、已回滾或已有指示就不問。未指定的分支與交付操作保持原狀。
 
 用檔案編輯工具寫 Feature 與 `REPORT.md`。每輪依[驗證紀錄](references/verification-record.md)用 `verification --record --brief` 取得計數與位置。[報告](references/reporting.md)、紀錄及證據存 `.bdd/<單號>-<主題>/`；Git 收模組情境、`MODULE.md` 與共用設定，已追蹤輸出依授權[遷移](references/version-control.md)。
 
