@@ -2087,3 +2087,30 @@ test('stored preview exposes the exact reviewed path scope independently of feat
   }
   for (const invalid of [undefined, null, 'file', [''], [1]]) assert.throws(() => run(invalid), /paths/);
 });
+
+test('mixed preview selects Feature scenarios and engineering sources in one verified read', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-mixed-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'plan.json');
+  const selected = ['a', 'b'].map(feature => ({ feature, scenarios: [{ ids: ['A-1'] }, { ids: ['B-2'] }] }));
+  const bytes = JSON.stringify({ selected, bddStatus: 'BLOCKED', staticPassed: false, lint: [], unmatched: [],
+    blockers: ['stop'], engineeringChecks: [{ id: 'E1' }, { id: 'E2' }] });
+  fs.writeFileSync(file, bytes);
+  const args = ['--read-preview', file, '--sha256', createHash('sha256').update(bytes).digest('hex'),
+    '--feature', 'b', '--scenario', 'B-2', '--section', 'engineering-checks', '--check', 'E2'];
+  const reads = t.mock.method(fs, 'readFileSync');
+  const log = t.mock.method(console, 'log', () => {});
+  qualityPlan([...args, '--feature', 'a', '--scenario', 'A-1', '--section', 'blockers']);
+  assert.equal(reads.mock.callCount(), 1);
+  const got = JSON.parse(log.mock.calls[0].arguments[0]);
+  assert.deepEqual(got.selected, [{ feature: 'b', scenarios: [selected[1].scenarios[1]] },
+    { feature: 'a', scenarios: [selected[0].scenarios[0]] }]);
+  assert.deepEqual(got.engineeringChecks, [{ id: 'E2' }]);
+  assert.deepEqual(got.blockers, ['stop']);
+  assert.equal(got.bddStatus, 'BLOCKED');
+  qualityPlan(args);
+  assert.equal(JSON.parse(log.mock.calls[1].arguments[0]).selected.length, 1);
+  assert.throws(() => qualityPlan([...args, '--check', 'absent']), /absent/);
+  assert.throws(() => qualityPlan([...args, '--scenario', 'X-1']), /X-1/);
+  assert.equal(log.mock.callCount(), 2);
+});
