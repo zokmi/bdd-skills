@@ -301,6 +301,12 @@ test('dispatch validates dependency names and cycles while permitting a known la
   assert.deepEqual(JSON.parse(ordered.stdout).dispatchOrder,[['B'],['A']]);
   const ready = (...flags) => f.run('--ready-only','--brief',...flags,...records.flatMap(file => ['--assignment',file]));
   assert.deepEqual(JSON.parse(ready('--active-group','B').stdout).readyGroups,[]);
+  assert.deepEqual(JSON.parse(ready('--show-waiting','--active-group','B').stdout).waiting,
+    [{groupId:'A',running:['B'],pending:[]}]);
+  assert.deepEqual(JSON.parse(ready('--show-waiting').stdout).waiting,
+    [{groupId:'A',running:[],pending:['B']}]);
+  assert.deepEqual(JSON.parse(ready('--show-waiting','--completed-group','B').stdout).waiting,[]);
+  assert.match(f.run('--show-waiting','--assignment',records[0]).stderr,/requires --ready-only/);
   assert.deepEqual(JSON.parse(ready('--completed-group','B').stdout).readyGroups,['A']);
   assert.match(ready('--completed-group','A').stderr,/Unmet/);
   assert.match(ready('--active-group','B','--completed-group','B').stderr,/conflicting/);

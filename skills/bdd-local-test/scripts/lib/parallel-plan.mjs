@@ -493,15 +493,25 @@ function dispatchReady(records, values) {
   }
   for (const id of active) if (!ids.has(id)) throw new Error('Unknown active group');
   const readyGroups = [];
+  const waiting = values['show-waiting'] ? [] : null;
   let waitingCount = 0;
   for (const { groupId, dependsOn } of records) {
     const ready = dependsOn.every(id => completed.has(id));
     if (completed.has(groupId) || active.has(groupId)) {
       if (!ready) throw new Error('Unmet dependency for ' + groupId);
     } else if (ready) readyGroups.push(groupId);
-    else waitingCount++;
+    else {
+      waitingCount++;
+      if (waiting) {
+        const running = [], pending = [];
+        for (const id of new Set(dependsOn)) {
+          if (!completed.has(id)) (active.has(id) ? running : pending).push(id);
+        }
+        waiting.push({ groupId, running, pending });
+      }
+    }
   }
-  return { readyGroups, waitingCount };
+  return { readyGroups, waitingCount, ...(waiting && { waiting }) };
 }
 
 export function parallelPlan(args) {
@@ -509,7 +519,7 @@ export function parallelPlan(args) {
     const { values, tokens } = parseArgs({ args, tokens: true, options: {
       plan: { type: 'string' }, revision: { type: 'string' }, template: { type: 'string' }, report: { type: 'boolean' },
       templates: { type: 'string' }, 'output-dir': { type: 'string' }, assignment: { type: 'string', multiple: true }, output: { type: 'string' },
-      'ready-only': { type: 'boolean' }, 'completed-group': { type: 'string', multiple: true },
+      'show-waiting': { type: 'boolean' }, 'ready-only': { type: 'boolean' }, 'completed-group': { type: 'string', multiple: true },
       'active-group': { type: 'string', multiple: true },
       'dispatch-order': { type: 'boolean' }, brief: { type: 'boolean' }, 'relative-assignments': { type: 'boolean' },
     } });
@@ -522,6 +532,7 @@ export function parallelPlan(args) {
     if (!values.plan || [values.template, values.templates, values.report, values.assignment].filter(Boolean).length !== 1) {
       throw new Error('Expected --plan and one of --template, --templates, --report, or --assignment.');
     }
+    if (values['show-waiting'] && !values['ready-only']) throw new Error('--show-waiting requires --ready-only');
     if ((values['completed-group'] || values['active-group']) && !values['ready-only']) throw new Error('Group states require --ready-only');
     if (values['ready-only'] && (!values.assignment || values['dispatch-order'])) throw new Error('--ready-only requires --assignment without --dispatch-order');
     if (values['dispatch-order'] && !values.assignment && !values.templates) throw new Error('--dispatch-order requires --assignment or --templates');

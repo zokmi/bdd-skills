@@ -63,3 +63,5 @@ node "<skill 目錄>/scripts/bdd.mjs" parallel-plan --brief --plan "<本輪>/app
 批次建立 `--templates` 也可帶 `--dispatch-order`。排序只反映 dependsOn，不代表環境與測資已就緒。成功回執的 `groupIds` 與 `assignments` 或 `assignmentPaths` 同序，直接按組取檔。已取得順序無須為排序重跑預檢。
 
 中途重新預檢全組 `--assignment` 時，可用 `--ready-only` 並按實況重複指定 `--active-group B`、`--completed-group A`。僅將前置交付已核實的組列為完成。回傳可新派的 readyGroups 與仍等前置的 waitingCount，兩者均不含進行中與已完成組。狀態由呼叫端提供，不取代結果審核。
+
+需要查明等待原因才在 `--ready-only` 加 `--show-waiting`。每個等待組的 running 列已派前置，pending 列尚未回報啟動的前置。只列直接相依，已核實完成者省略。
