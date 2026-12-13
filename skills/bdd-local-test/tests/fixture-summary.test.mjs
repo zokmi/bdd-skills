@@ -1,4 +1,10 @@
 import test from 'node:test';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { fixtureSummary } from '../scripts/lib/fixture-summary.mjs';
 import assert from 'node:assert/strict';
 import { summarizeFixtures } from '../scripts/lib/fixture-summary.mjs';
 
@@ -41,4 +47,29 @@ test('a previous question or explicit instruction suppresses repeat prompts acro
   assert.throws(() => summary({ ...row, decision: 'yes' }), /Invalid decision/);
   assert.equal(summary().needsQuestion, false);
   assert.equal(summary({ ...row, state: 'rolled-back', decision: 'remove' }).excluded, 1);
+});
+
+test('brief inventory uses one read per path, keeps tenant counts and hides individual records', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-fixtures-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'stock.json');
+  fs.writeFileSync(file, '\uFEFF' + JSON.stringify(report(row, row, { ...row, id: '02' }, { ...row, tenant: 'b' })));
+  const reads = t.mock.method(fs, 'readFileSync');
+  const log = t.mock.method(console, 'log', () => {});
+  fixtureSummary(['--brief', '--file', file, '--file', path.relative('.', file)]);
+  assert.equal(reads.mock.callCount(), 1);
+  assert.deepEqual(JSON.parse(log.mock.calls[0].arguments[0]), {
+    runId: 'batch1', total: 3, excluded: 0, handled: 0, needsQuestion: true, pendingCount: 3,
+    groups: [{ target: 'db1', tenant: 't', type: 'order', count: 2 }, { target: 'db1', tenant: 'b', type: 'order', count: 1 }],
+  });
+  reads.mock.restore();
+  log.mock.restore();
+  const bad = path.join(dir, 'bad');
+  fs.writeFileSync(bad, 'sensitive-fixture');
+  const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
+  const run = spawnSync(process.execPath, [cli, 'fixture-summary', '--file', file, '--file', bad], { encoding: 'utf8' });
+  assert.equal(run.status, 2);
+  assert.equal(run.stdout, '');
+  assert.match(run.stderr, /#2/);
+  assert.doesNotMatch(run.stderr, /sensitive-fixture/);
 });
