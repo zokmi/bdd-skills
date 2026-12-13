@@ -1294,3 +1294,21 @@ test('verification-round expands a bound compact rerun receipt and rejects confl
   save({ ...receipt, roundSha256: createHash('sha256').update(JSON.stringify(invalid)).digest('hex') });
   await assert.rejects(run, /來源 commit SHA 無效：0/);
 });
+
+test('verification-round pins the complete round before projecting any part', t => {
+  const head = 'b'.repeat(40);
+  const round = { head, note:'initial', result:{passed:1} };
+  const read = t.mock.method(fs,'readFileSync',()=>Buffer.from(JSON.stringify({rounds:[round]})));
+  const log = t.mock.method(console,'log',()=>{});
+  const sha = createHash('sha256').update(JSON.stringify(round)).digest('hex').toUpperCase();
+  const get = (...args) => readVerificationRound(['--file','x','--head',head,'--index','0','--round-sha256',...args]);
+  assert.throws(()=>get('short'),/round-sha256/);
+  assert.throws(()=>get(sha,'--round-sha256',sha),/round-sha256/);
+  assert.equal(read.mock.callCount(),0);
+  get(sha,'--part','counts');
+  assert.equal(read.mock.callCount(),1);
+  round.note = 'changed';
+  assert.throws(()=>get(sha,'--part','counts'),/原輪次/);
+  assert.throws(()=>get(sha),/原輪次/);
+  assert.equal(log.mock.callCount(),1);
+});

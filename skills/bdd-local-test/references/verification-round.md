@@ -32,3 +32,5 @@ node "<skill 目錄>/scripts/bdd.mjs" verification-round --expand-rerun "<精簡
 
 - **完整同步表**　依原序輸出 `source`、`target`、`status`、`subject`。`commitMatches.missing` 列零起算索引，`patch`、`subject` 列 `[索引, 目標 SHA]`。其餘為 `same`，兩端均為原 SHA。重複 SHA 依位置保留。
 - **只查例外**　加 `--exceptions-only`，只回上述三類例外及各自在原清單的 `index`，保留原順序與標題。原輪索引、HEAD、雜湊不符，或例外索引重複、越界時，以退出碼 2 停止，重新取得對應紀錄。
+
+持有重跑回執 `roundSha256` 時，加 `--round-sha256 <原輪雜湊>`。先驗整輪才選讀明細，即使 HEAD 未變也能攔截內容異動。此值與整份 verification.json 的檔案雜湊不同。
