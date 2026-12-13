@@ -11,11 +11,11 @@ export function check(argsIn, runCompose = spawnSync) {
   const { values: v, tokens } = parseArgs({ args: argsIn, tokens: true, options: {
     file: { ...many, short: 'f' }, profile: many, 'env-file': many, 'project-directory': string,
     'project-name': { ...string, short: 'p' }, service: many, publish: many,
-    internal: { type: 'boolean' }, dependencies: { type: 'boolean' }, 'compose-bin': string, upstream: many, volume: many,
+    internal: { type: 'boolean' }, dependencies: { type: 'boolean' }, 'compose-bin': string, upstream: many, volume: many, image: many, 'expect-project': string,
   } });
   const single = new Set();
   for (const { name } of tokens) {
-    if (['file', 'service', 'internal', 'profile', 'env-file', 'publish', 'upstream', 'volume'].includes(name)) continue;
+    if (['file', 'service', 'internal', 'profile', 'env-file', 'publish', 'upstream', 'volume', 'image'].includes(name)) continue;
     if (single.has(name)) throw new Error('Repeated Compose option: --' + name);
     single.add(name);
   }
@@ -27,12 +27,20 @@ export function check(argsIn, runCompose = spawnSync) {
   let index = 0;
   for (const { name, value } of tokens) {
     if (name === 'service') current = groups[index++];
-    if (!['internal', 'publish', 'upstream', 'volume'].includes(name)) continue;
+    if (!['internal', 'publish', 'upstream', 'volume', 'image'].includes(name)) continue;
     if (!current) throw new Error('Place --service before its options in batch mode');
-    if (name === 'internal') {
+    if (name === 'image') {
+      if (current.image !== undefined || !value || /[\s\x00-\x1f]/.test(value)) throw new Error('Invalid or repeated image');
+      current.image = value;
+    } else if (name === 'internal') {
       if (current.internal) throw new Error('Repeated --internal');
       current.internal = true;
     } else (current[name] ??= []).push(value);
+  }
+  const project = v['expect-project'];
+  if (project !== undefined && (!/^[a-z0-9][a-z0-9_-]*$/.test(project) ||
+      (v['project-name'] !== undefined && project !== v['project-name']))) {
+    throw new Error('Invalid or conflicting expected project name');
   }
   const endpoints = new Set();
   for (const group of groups) group.upstreams = validate(group, endpoints);
@@ -59,6 +67,7 @@ export function check(argsIn, runCompose = spawnSync) {
   }
   catch { throw new Error('Compose did not return JSON'); }
   if (!record(config?.services)) throw new Error('Invalid Compose services map');
+  if (project !== undefined && config.name !== project) throw new Error('Unexpected Compose project');
   const results = groups.map(group => {
     try { return inspect(config, group); }
     catch (error) {
@@ -169,6 +178,7 @@ function inspect(config, v) {
       (service.network_mode !== undefined && typeof service.network_mode !== 'string')) {
     throw new Error('Invalid Compose service or port list');
   }
+  if (v.image !== undefined && service.image !== v.image) throw new Error('Unexpected Compose image');
   if (v.mounts.size) {
     if (!Array.isArray(service.volumes) || !record(config.volumes)) throw new Error('Missing named volumes');
     const seen = new Set();

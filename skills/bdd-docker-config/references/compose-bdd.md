@@ -37,3 +37,5 @@ node "<bdd-docker-config 目錄>/scripts/check-compose.mjs" -f compose.yaml -f c
 需要沿用具名資料卷時，在該服務加 `--volume orders-data=/var/lib/postgresql/data`。等號左側填已核實的實際卷名，右側填容器掛載路徑。即使 Compose 別名不變，也要比對專案名稱變更後的有效卷名。此檢查不查引擎，啟動前仍須核實既有卷存在與歸屬；bind mount 另核實宿主路徑。
 
 `--dependencies` 也檢查額外服務會發布的埠。主機網路、未限定 loopback 的發布或重複的 IP 與 TCP 埠須先處理。僅限容器內部開放的埠不算宿主衝突。
+
+多工作樹可用 `--expect-project bdd-a` 比對實際解析的專案名稱，不覆寫 Compose 選擇。需要指定映像時在對應服務加 `--image postgres:16`，逐字比對合併後的 image。執行中映像 ID 和實際版本仍須另驗。

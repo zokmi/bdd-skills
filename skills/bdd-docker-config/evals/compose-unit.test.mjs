@@ -108,3 +108,17 @@ test('resolve implicit project dependencies and ignore external container refere
     assert.throws(() => check(args, () => ok({ ui })), /Invalid/);
   }
 });
+
+test('verify effective project and image identity without changing the project or disclosing image details', () => {
+  const args = [...base, '--image', 'local:v1', '--expect-project', 'bdd-a', '--service', 'api', '--internal', '--image', 'api:v2'];
+  const run = (cmd, argv) => {
+    assert.ok(!argv.some(arg => arg.includes('project') || arg.includes('image')));
+    return { status: 0, stdout: JSON.stringify({ name: 'bdd-a', services: { ui: { image: 'local:v1' }, api: { image: 'api:v2' } } }) };
+  };
+  assert.equal(check(args, run).length, 2);
+  assert.throws(() => check(args.map(v => v === 'bdd-a' ? 'other' : v), run), /Unexpected Compose project/);
+  assert.throws(() => check([...args.slice(0, -1), 'private/image:wrong'], run), /^Error: api: Unexpected Compose image$/);
+  for (const extra of [['--image', 'again'], ['-p', 'other']]) {
+    assert.throws(() => check([...args, ...extra], () => assert.fail('spawned')), /Invalid/);
+  }
+});
