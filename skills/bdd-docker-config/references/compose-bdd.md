@@ -30,3 +30,5 @@ node "<bdd-docker-config 目錄>/scripts/check-compose.mjs" -f compose.yaml -f c
 已知上游由容器環境變數提供時，用 `--upstream` 逐項核對非敏感網址，勿帶密碼、查詢字串或 token。另在本機核對其他上游、volume、秘密來源、建置入口與健康檢查。預設 profile 未載入的服務不會出現在結果內，另驗會用到的 profile。保留檔案順序、profile、檢查結論與脫敏後的端點，禁止貼出插值後的完整 JSON。容器啟動後仍須核對實際路由與版本。
 
 相同設定的多個服務可在同一命令依序指定，例如 `--service portal --publish 127.0.0.19:15200:8080 --service api --internal`。每組從 `--service` 開始。只解析一次，按指定順序回傳陣列。任一組失敗時整批不輸出回執。
+
+啟動前加 `--dependencies`，回傳 `services` 與依有效 `depends_on` 遞迴找到的額外服務名稱 `additional`。核對這些服務是否已共用，再決定啟動範圍。清單不代表實際啟動或就緒，網路、掛載及其他隱含依賴仍按專案核對。

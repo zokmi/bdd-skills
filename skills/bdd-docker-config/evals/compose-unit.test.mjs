@@ -50,3 +50,17 @@ test('malformed Compose output never certifies an internal service or leaks diag
   const p = { host_ip: '127.0.0.1', published: ['80'], target: 80 };
   assert.throws(() => check(args, () => ok({ ui: { ports: [p] } })), /Published ports/);
 });
+
+test('dependency review lists only additional active services once without printing their config', () => {
+  const args = [...base, '--dependencies'];
+  const graph = { ui: { depends_on: { api: {}, cache: {}, metrics: { required: false } } },
+    api: { depends_on: { db: {}, cache: {} } }, db: { environment: { SECRET: 'hidden' } }, cache: {} };
+  const run = () => ok(graph);
+  const receipt = check(args, run);
+  assert.deepEqual(receipt.additional, ['api', 'cache', 'db']);
+  assert.ok(!JSON.stringify(receipt).includes('hidden'));
+  assert.deepEqual(check([...args, '--service', 'api', '--internal'], run).additional, ['cache', 'db']);
+  delete graph.db;
+  assert.throws(() => check(args, run), /Missing required/);
+  assert.throws(() => check(args, () => ok({ ui: { depends_on: [] } })), /Invalid depends_on/);
+});

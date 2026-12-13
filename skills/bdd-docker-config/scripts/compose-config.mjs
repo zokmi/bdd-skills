@@ -11,7 +11,7 @@ export function check(argsIn, runCompose = spawnSync) {
   const { values: v, tokens } = parseArgs({ args: argsIn, tokens: true, options: {
     file: { ...many, short: 'f' }, profile: many, 'env-file': many, 'project-directory': string,
     'project-name': { ...string, short: 'p' }, service: many, publish: many,
-    internal: { type: 'boolean' }, 'compose-bin': string, upstream: many,
+    internal: { type: 'boolean' }, dependencies: { type: 'boolean' }, 'compose-bin': string, upstream: many,
   } });
   const single = new Set();
   for (const { name } of tokens) {
@@ -66,6 +66,28 @@ export function check(argsIn, runCompose = spawnSync) {
       throw new Error(group.service + ': ' + error.message);
     }
   });
+  if (v.dependencies) {
+    const queue = new Set(v.service);
+    const additional = [];
+    for (const id of queue) {
+      const deps = config.services[id].depends_on;
+      if (deps === undefined) continue;
+      if (!record(deps)) throw new Error('Invalid depends_on for ' + id);
+      for (const [dependency, options] of Object.entries(deps)) {
+        if (!Object.hasOwn(config.services, dependency)) {
+          if (options?.required === false) continue;
+          throw new Error('Missing required dependency of ' + id);
+        }
+        if (!/^[a-zA-Z0-9._-]+$/.test(dependency) || !record(config.services[dependency])) {
+          throw new Error('Invalid dependency of ' + id);
+        }
+        if (queue.has(dependency)) continue;
+        queue.add(dependency);
+        additional.push(dependency);
+      }
+    }
+    return { services: results, additional };
+  }
   return groups.length === 1 ? results[0] : results;
 }
 
