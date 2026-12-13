@@ -2140,6 +2140,13 @@ test('preview counts remain plan-wide with a selected Feature and diagnostics', 
   read('--feature','a','--section','blockers');
   assert.deepEqual(JSON.parse(log.mock.calls[1].arguments[0]).counts,header.counts);
   assert.equal(reads.mock.callCount(),2);
+  read('--section','features','--section','requires-full-feature');
+  assert.deepEqual(JSON.parse(log.mock.calls[2].arguments[0]),{...header,features:['a'],requiresFullFeature:['a']});
+  read('--section','requires-full-feature');
+  assert.deepEqual(JSON.parse(log.mock.calls[3].arguments[0]),{...header,requiresFullFeature:['a']});
+  data.selected[0].feature = '';
+  assert.throws(()=>read(),/Feature/);
+  data.selected[0].feature = 'a';
   data.selected[0].scenarios = null;
   assert.throws(()=>read(),/計數來源/);
 });

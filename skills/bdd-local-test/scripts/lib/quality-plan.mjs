@@ -46,19 +46,6 @@ function compactPlan(plan) {
   return { ...plan, selected: plan.selected.map(f => compactFeature(f, compactRow, plan.reason)) };
 }
 
-function previewFeaturePaths(selected, section = 'features') {
-  const paths = section === 'features' ? { features: [], requiresFullFeature: [] } : { requiresFullFeature: [] };
-  for (const row of selected) {
-    if (typeof row?.feature !== 'string' || !row.feature.trim() ||
-        (row.requiresFullFeature !== undefined && typeof row.requiresFullFeature !== 'boolean')) {
-      throw new Error('無效的選測預覽檔：Feature 路徑或 requiresFullFeature 標記無效');
-    }
-    paths.features?.push(row.feature);
-    if (row.requiresFullFeature) paths.requiresFullFeature.push(row.feature);
-  }
-  return paths;
-}
-
 function preview(plan, output, brief) {
   const sha256 = savePlan(output, plan);
   const { head, level, bddStatus, reason, staticPassed, selected } = plan;
@@ -193,24 +180,38 @@ function readPreview(v, tokens) {
       (plan.blockers !== undefined && !Array.isArray(plan.blockers)) ||
       !['BLOCKED', 'SKIPPED', 'PENDING'].includes(plan.bddStatus)) throw new Error('無效的選測預覽檔');
   const details = {};
-  if (sections.has('counts')) {
+  const withCounts = sections.has('counts');
+  const withPaths = sections.has('features') || sections.has('requires-full-feature');
+  if (withCounts || withPaths) {
+    if (sections.has('features')) details.features = [];
+    if (withPaths) details.requiresFullFeature = [];
     let indexedScenarios = 0, unindexedScenarios = 0, requiresFullFeature = 0;
     for (const row of plan.selected) {
-      if (!Array.isArray(row?.scenarios) ||
-          (row.unindexedScenarios !== undefined && !Array.isArray(row.unindexedScenarios)) ||
+      if (typeof row?.feature !== 'string' || !row.feature.trim() ||
           (row.requiresFullFeature !== undefined && typeof row.requiresFullFeature !== 'boolean')) {
+        throw new Error('無效的選測預覽檔：Feature 路徑或 requiresFullFeature 標記無效');
+      }
+      details.features?.push(row.feature);
+      if (row.requiresFullFeature) {
+        requiresFullFeature++;
+        details.requiresFullFeature?.push(row.feature);
+      }
+      if (!withCounts) continue;
+      if (!Array.isArray(row.scenarios) ||
+          (row.unindexedScenarios !== undefined && !Array.isArray(row.unindexedScenarios))) {
         throw new Error('無效的選測預覽檔：情境計數來源');
       }
       indexedScenarios += row.scenarios.length;
       unindexedScenarios += row.unindexedScenarios?.length ?? 0;
-      if (row.requiresFullFeature) requiresFullFeature++;
     }
-    for (const key of ['paths', 'engineeringChecks']) {
-      if (plan[key] !== undefined && !Array.isArray(plan[key])) throw new Error('預覽檔計數來源須為陣列：' + key);
+    if (withCounts) {
+      for (const key of ['paths', 'engineeringChecks']) {
+        if (plan[key] !== undefined && !Array.isArray(plan[key])) throw new Error('預覽檔計數來源須為陣列：' + key);
+      }
+      details.counts = { features: plan.selected.length, indexedScenarios, unindexedScenarios, requiresFullFeature,
+        engineeringChecks: plan.engineeringChecks?.length ?? 0, paths: plan.paths?.length,
+        lint: plan.lint.length, blockers: plan.blockers?.length ?? 0, unmatched: plan.unmatched.length };
     }
-    details.counts = { features: plan.selected.length, indexedScenarios, unindexedScenarios, requiresFullFeature,
-      engineeringChecks: plan.engineeringChecks?.length ?? 0, paths: plan.paths?.length,
-      lint: plan.lint.length, blockers: plan.blockers?.length ?? 0, unmatched: plan.unmatched.length };
   }
   if (v.feature) {
     const selected = previewFeatures(plan.selected, v.feature, v.compact, filters);
@@ -218,8 +219,7 @@ function readPreview(v, tokens) {
     details.selected = v.feature.length === 1 ? [selected] : selected;
   }
   const { bddStatus, staticPassed, lint, unmatched, blockers = [] } = plan;
-  if (sections.has('features') || sections.has('requires-full-feature')) {
-    Object.assign(details, previewFeaturePaths(plan.selected, sections.has('features') ? 'features' : 'requires-full-feature'));
+  if (withPaths) {
     sections.delete('features');
     sections.delete('requires-full-feature');
     if (!sections.size) return details;
