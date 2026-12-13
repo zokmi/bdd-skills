@@ -667,7 +667,7 @@ test('brief checks retain the recorded outcome and return full diagnostics when 
   const verificationPath = path.join(output, 'verification.json');
   const verify = localVerification(t, repo, output);
   const check = (code, ...flags) => verify(code, '--check', ...flags);
-  const absent = run(2, '--check', '--brief');
+  const absent = await check(2, '--brief');
   assert.equal(absent.verdict, 'no-record');
   assert.ok(absent.reasons[0].includes(verificationPath));
   const logged = t.mock.method(console, 'log', () => {});
@@ -1025,8 +1025,8 @@ test('captured out-of-scope working changes still require a rerun after cleanup'
   assert.equal((await verify(1, '--check')).verdict, 'rerun');
 });
 
-test('same resolved commits skip empty Git ranges and keep working, staged and explicit scopes', t => {
-  const { repo, git, base, output, args, run } = fixture(t);
+test('same resolved commits skip empty Git ranges and keep working, staged and explicit scopes', async t => {
+  const { repo, git, base, output } = fixture(t);
   git('config', 'core.longpaths', 'true');
   fs.writeFileSync(path.join(repo, 'readme'), 'staged\n');
   git('add', 'readme');
@@ -1040,7 +1040,7 @@ test('same resolved commits skip empty Git ranges and keep working, staged and e
   }
   const commands = file => fs.readFileSync(file, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line))
     .filter(e => e.event === 'start').map(e => e.argv);
-  const record = traced(args('--record', '--base', 'HEAD', '--changed-scenarios', 'new.feature::OR-01'), trace);
+  const record = await localVerification(t, repo, output, trace)(0, '--record', '--base', 'HEAD', '--changed-scenarios', 'new.feature::OR-01');
   assert.deepEqual(record.commits, []);
   assert.deepEqual(record.scenarios[0].ids, ['OR-01']);
   assert.deepEqual(record.dirtyPaths, ['new.feature']);
@@ -1056,16 +1056,18 @@ test('same resolved commits skip empty Git ranges and keep working, staged and e
   assert.equal(previewQueries.filter(argv => argv.includes('HEAD^{commit}')).length, 1);
   assert.equal(previewQueries.filter(argv => argv.includes('--show-toplevel')).length, 1);
   const pinnedTrace = path.join(output, 'pinned.ndjson');
-  const explicit = traced(args('--record', '--head', base, '--base', base, '--commits', 'HEAD,' + base), pinnedTrace);
-  assert.ok(!commands(pinnedTrace).some(argv => argv.includes(base + '^{commit}')));
-  assert.ok(!commands(pinnedTrace).some(argv => argv.some(arg => arg.startsWith('--batch-check'))));
+  const explicit = await localVerification(t, repo, output, pinnedTrace)(0, '--record', '--head', base, '--base', base, '--commits', 'HEAD,' + base);
+  const pinnedQueries = commands(pinnedTrace);
+  assert.ok(pinnedQueries.length > 0);
+  assert.ok(!pinnedQueries.some(argv => argv.includes(base + '^{commit}')));
+  assert.ok(!pinnedQueries.some(argv => argv.some(arg => arg.startsWith('--batch-check'))));
   assert.deepEqual(explicit.commits.map(entry => entry.sha), [base, base]);
   assert.ok(Object.hasOwn(explicit.files, 'readme'));
   const missing = '1'.repeat(base.length);
   const legacy = { ...record, base: missing, head: missing };
   delete legacy.fileScope;
   fs.writeFileSync(path.join(output, 'verification.json'), JSON.stringify({ rounds: [legacy] }));
-  assert.ok(run(1, '--check').reasons.some(reason => reason.includes('無法重建舊驗證紀錄的受測範圍')));
+  assert.ok((await localVerification(t, repo, output)(1, '--check')).reasons.some(reason => reason.includes('無法重建舊驗證紀錄的受測範圍')));
 });
 
 test('quality-plan reads ordinary staged, working and untracked paths in one status without updating the index', t => {
