@@ -1331,3 +1331,9 @@ test('verification-round batches scoped IDs in source order and refuses partial 
   assert.throws(()=>query(...a,...b,'--scenario','C'),/b C/);
   assert.equal(log.mock.callCount(),1);
 });
+
+test('verification-round rejects ambiguous receipt inputs before file access', t => {
+  const read = t.mock.method(fs,'readFileSync',()=>assert.fail());
+  for (const key of ['file','index','head','expand-rerun']) assert.throws(()=>readVerificationRound(['--'+key,'a','--'+key+'=b']),/不可重複/);
+  assert.equal(read.mock.callCount(),0);
+});

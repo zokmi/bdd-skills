@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import { requireUniqueReceiptOptions } from './receipt-options.mjs';
 import { parseArgs } from 'node:util';
 
 const fullCommit = /^(?:[a-f\d]{40}|[a-f\d]{64})$/i;
@@ -103,13 +104,14 @@ async function expandRerun(file, exceptionsOnly) {
 
 export function readVerificationRound(args) {
   const string = { type: 'string' };
-  const { values, tokens } = parseArgs({ args, tokens: args.some(arg => arg.startsWith('--scenario')), options: {
+  const { values, tokens } = parseArgs({ args, tokens: true, options: {
     'round-sha256': { type: 'string', multiple: true }, file: string, index: string, head: string, part: { type: 'string', multiple: true },
     'feature-path': { type: 'string', multiple: true }, 'file-path': { type: 'string', multiple: true },
     scenario: { type: 'string', multiple: true },
     check: { type: 'string', multiple: true }, path: { type: 'string', multiple: true }, commit: { type: 'string', multiple: true },
     'expand-rerun': string, 'exceptions-only': { type: 'boolean' },
   } });
+  requireUniqueReceiptOptions(tokens, ["file","head","index","expand-rerun"]);
   if (values['expand-rerun'] !== undefined) {
     if (Object.keys(values).some(key => !['expand-rerun', 'exceptions-only'].includes(key))) {
       throw new Error('--expand-rerun 須單獨使用或搭配 --exceptions-only');

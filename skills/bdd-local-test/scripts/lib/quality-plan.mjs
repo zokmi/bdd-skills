@@ -1,3 +1,4 @@
+import { requireUniqueReceiptOptions } from './receipt-options.mjs';
 import { parseArgs } from 'node:util';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -260,7 +261,7 @@ function readPreview(v, tokens) {
 }
 
 export function qualityPlan(args) {
-  const { values: v, tokens } = parseArgs({ args, tokens: args.some(arg => arg.startsWith('--scenario')), options: {
+  const { values: v, tokens } = parseArgs({ args, tokens: true, options: {
     repo: string, base: string, 'previous-verification': string, 'review-risk': string, 'issue-scope': string,
     output: string, 'run-id': string, 'engineering-checks': string, compact: boolean, 'preview-output': string, brief: boolean,
     'read-preview': string, sha256: string, feature: { type: 'string', multiple: true }, section: { type: 'string', multiple: true }, check: { type: 'string', multiple: true }, 'group-unmatched': boolean,
@@ -268,6 +269,7 @@ export function qualityPlan(args) {
     'review-reason': string, 'static-passed': boolean, 'impact-complete': boolean, issue: string, full: boolean,
     'impact-scenario': { type: 'string', multiple: true }, 'batch-path': { type: 'string', multiple: true },
   } });
+  requireUniqueReceiptOptions(tokens, ["read-preview","sha256"]);
   const previewFile = v['preview-output'];
   if (v['group-unmatched'] && (!v['read-preview'] || (v.feature && !v.section) || (v.section && !v.section.some(section => section === 'engineering' || section === 'unmatched')))) {
     throw new Error('--group-unmatched 須搭配 --read-preview 的診斷查詢或 --section engineering／unmatched');
