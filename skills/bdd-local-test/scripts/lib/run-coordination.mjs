@@ -1,3 +1,4 @@
+import { claimTiming, timestamp } from './run-insights.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -172,7 +173,10 @@ function transition(action, values, loadRun) {
   }
 
   const event = { action, claimId: id ?? randomUUID() };
-  if (action === 'release') {
+  if (action === 'first-operation') {
+    if (!Number.isFinite(timestamp(values.at))) throw Error('Invalid operation timestamp');
+    event.firstAt = new Date(timestamp(values.at)).toISOString();
+  } else if (action === 'release') {
     Object.assign(event, confirmRelease(claim));
   } else if (action === 'resolve-write') {
     Object.assign(event, resolveWrite(claim));
@@ -196,7 +200,7 @@ function transition(action, values, loadRun) {
       if (row.status !== 'ready') throw Error('Not ready: ' + row.reason);
       if (action === 'claim') {
         if (values['assignment-sha256'] !== row.assignmentSha256) throw Error('Stale assignment receipt');
-        Object.assign(event, { runId, groupId: group, attempt: row.attempt,
+        Object.assign(event, claimTiming(context.snapshot, assignment), { runId, groupId: group, attempt: row.attempt,
           planHash: report.approvedPlanSha256, assignmentHash: row.assignmentSha256, locks,
           root, folder: path.relative(root, path.dirname(file)) });
       }
@@ -221,9 +225,10 @@ export function coordinate(action, args, loadRun) {
     console.log(JSON.stringify(initRegistry()));
     return 0;
   }
-  const actions = ['claim', 'start', 'begin-write', 'resolve-write', 'interrupt', 'release', 'finish'];
+  const actions = ['claim', 'start', 'first-operation', 'begin-write', 'resolve-write', 'interrupt', 'release', 'finish'];
   if (!actions.includes(action)) throw Error('Expected status, next, resume --preview, init or ' + actions.join(', '));
   const fields = ['dir', 'run-id', 'group', action === 'claim' ? 'assignment-sha256' : 'claim-id'];
+  if (action === 'first-operation') fields.push('at');
   if (action === 'begin-write') fields.push('resource', 'operation');
   const { values, tokens } = parseArgs({ args, tokens: true,
     options: Object.fromEntries(fields.map(k => [k, { type: 'string' }])) });

@@ -1,3 +1,5 @@
+import { readRegistry } from './run-registry.mjs';
+import { timestamp, summarize, timings, reportLine } from './run-insights.mjs';
 import { coordinate, overlay, recovery } from './run-coordination.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -55,15 +57,6 @@ function discover(root) {
   return entries;
 }
 
-function timestamp(value) {
-  if (typeof value !== 'string' ||
-      !/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(value)) return NaN;
-  const date = value.slice(0, 10);
-  const midnight = Date.parse(date);
-  if (!Number.isFinite(midnight) || new Date(midnight).toISOString().slice(0, 10) !== date) return NaN;
-  return Date.parse(value);
-}
-
 function readSnapshot(file, plan, now, context) {
   if (!stat(file)) return { reason: 'missing-observation' };
   if (!stat(file).isFile()) throw Error('Expected a regular run-state.json');
@@ -85,7 +78,7 @@ function readSnapshot(file, plan, now, context) {
         !row.readyResources.every(id => typeof id === 'string'))) throw Error('Invalid readyResources');
     groups.set(row.groupId, row);
   }
-  return { groups, expires };
+  return { groups, expires, observed, approvedAt: state.approvedAt };
 }
 
 function firstItem(group) {
@@ -266,31 +259,50 @@ function loadRun(dir, runId, runningGroup) {
   return { ...context, root, report, entries, snapshot };
 }
 
-export function inspectRun(dir, runId) {
+function inspectContext(dir, runId) {
   const context = loadRun(dir, runId);
   const { report } = context;
   const { groups } = report;
   if (context.coordination !== undefined) {
-    overlay(context);
+    context.registry = readRegistry(context.coordination?.registryId);
+    overlay(context, context.registry);
     report.coordinationEnabled = context.coordination.version === 1 && context.coordination.allParticipants === true;
   }
   const counts = {};
   for (const row of groups) counts[row.status] = (counts[row.status] ?? 0) + 1;
-  return { ...report, counts };
+  report.counts = counts;
+  return context;
+}
+
+export function inspectRun(dir, runId) {
+  return inspectContext(dir, runId).report;
 }
 
 export function runQuery([action, ...args]) {
-  if (!['status', 'next', 'resume'].includes(action)) return coordinate(action, args, loadRun);
+  if (!['status', 'next', 'resume', 'timing', 'summary', 'report'].includes(action)) return coordinate(action, args, loadRun);
   const string = { type: 'string' };
   const { values, tokens } = parseArgs({ args, tokens: true, options: {
-    dir: string, 'run-id': string, group: string, preview: { type: 'boolean' }, brief: { type: 'boolean' },
+    dir: string, 'run-id': string, group: string, role: string, preview: { type: 'boolean' }, brief: { type: 'boolean' },
   } });
-  requireUniqueReceiptOptions(tokens, ['dir', 'run-id', 'group', 'brief', 'preview']);
+  requireUniqueReceiptOptions(tokens, ['dir', 'run-id', 'group', 'brief', 'preview', 'role']);
   if ((action === 'resume') !== Boolean(values.preview) || !values.dir?.trim() || !values['run-id']?.trim() ||
-      (values.group !== undefined && !values.group.trim()) || (action !== 'status' && values.brief)) {
-    throw Error('run resume --preview | run status --dir DIR --run-id ID [--brief] [--group ID] | run next --dir DIR --run-id ID [--group ID]');
+      (values.group !== undefined && !values.group.trim()) || (!['status', 'timing'].includes(action) && values.brief) ||
+      (action !== 'summary' && values.role !== undefined) ||
+      (['report', 'timing'].includes(action) && values.group !== undefined)) {
+    throw Error('run timing [--brief] | run report | run summary --role coordinator|worker [--group ID] | run resume --preview | run status --dir DIR --run-id ID [--brief] [--group ID] | run next --dir DIR --run-id ID [--group ID]');
   }
-  const { groups, ...header } = inspectRun(values.dir, values['run-id']);
+  const context = inspectContext(values.dir, values['run-id']);
+  const { groups, ...header } = context.report;
+  if (action === 'summary') {
+    console.log(JSON.stringify(summarize(context, values.role, values.group, recovery)));
+    return header.issue ? 1 : 0;
+  }
+  if (action === 'timing' || action === 'report') {
+    const timing = timings(context);
+    if (values.brief) delete timing.attempts;
+    console.log(action === 'report' ? reportLine(timing) : JSON.stringify(timing));
+    return header.issue ? 1 : 0;
+  }
   const selected = values.group ? groups.filter(g => g.groupId === values.group) : groups;
   if (!selected.length) throw Error('Unknown group: ' + values.group);
   const first = selected.find(g => g.status === 'ready');

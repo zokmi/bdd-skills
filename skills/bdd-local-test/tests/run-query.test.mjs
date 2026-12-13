@@ -65,21 +65,25 @@ function fixture(t) {
     });
     write(snapshot, state);
   }
-  function complete() {
-    const a = assignments[1], s = a.scenarios[0];
+  function complete(i = 1, description = 'Order created') {
+    const a = assignments[i], s = a.scenarios[0];
     const result = contractExample('result');
     Object.assign(result, { groupId: a.groupId, approvedPlanSha256: approvedPlan.sha256,
       resourceStates: a.resources.map(({ id }) => ({ id, released: true })) });
+    result.execution.uiUrl = a.environment.uiUrl;
+    result.execution.apiUrl = a.environment.apiUrl;
+    result.scenarios[0].expected = ['Product visible', 'One order created', 'Buyer can read the order'][i];
+    result.scenarios[0].actual = description;
     result.artifacts.masking = null;
-    Object.assign(result.scenarios[0], { id: s.id, feature, evidence: ['REPORT.md#or-02'] });
-    fs.writeFileSync(path.join(a.outputDir, 'REPORT.md'), '## OR-02\nOrder created\n');
+    Object.assign(result.scenarios[0], { id: s.id, feature, evidence: ['REPORT.md#' + s.id.toLowerCase()] });
+    fs.writeFileSync(path.join(a.outputDir, 'REPORT.md'), '## ' + s.id + '\n' + description + '\n');
     write(path.join(a.outputDir, 'verification.json'), { rounds: [{
       repo: { name: path.basename(repo), url: '' }, head, revision, dirtyPaths: [],
       scenarios: [{ path: feature, ids: [s.id], role: s.kind }],
       result: { passed: 1, failed: 0, blocked: 0, notRun: 0 },
     }] });
     const resultSha256 = write(path.join(folder(a), 'result.json'), result);
-    Object.assign(state.groups[1], { resultSha256, activity: 'completed', released: true });
+    Object.assign(state.groups[i], { resultSha256, activity: 'completed', released: true });
     save();
   }
   save();
@@ -466,3 +470,97 @@ test('M2 changes to shared targets and damage to the latest event stop handoff',
   write(latest, envelope);
   assert.throws(f.inspect, /checksum/);
 });
+
+test('M3 measures actual operations, independent waits, frozen observations and report output', t => {
+  const f = coordinated(t);
+  const base = Date.parse(f.state.observedAt);
+  f.state.approvedAt = new Date(base - 6000).toISOString();
+  f.state.groups[0].prerequisites = [{ id: 'api', at: new Date(base - 1000).toISOString() }, { id: 'product', at: f.state.observedAt }];
+  f.state.groups[1].prerequisites = [{ id: 'order', at: new Date(base - 5000).toISOString() }];
+  f.save();
+  const begin = i => {
+    const { claimId } = f.call('claim', i);
+    f.call('start', i, '--claim-id', claimId);
+    return at => f.call('first-operation', i, '--claim-id', claimId, '--at', at);
+  };
+  const product = begin(0);
+  assert.throws(() => product(f.state.observedAt), /unique first/);
+  assert.throws(() => product('not-a-date'), /timestamp/);
+  const first = new Date().toISOString();
+  product(first);
+  assert.throws(() => product(first), /unique first/);
+  const create = begin(1);
+  const second = new Date().toISOString();
+  create(second);
+  delete f.state.groups[1].prerequisites;
+  f.save();
+  const sequence = f.registry().sequence;
+  const timing = JSON.parse(f.run('timing', '--brief').stdout);
+  assert.equal(timing.attempts, undefined);
+  assert.equal(timing.firstMs, Date.parse(first) - base + 6000);
+  assert.equal(timing.first.scenarioId, 'OR-01');
+  assert.equal(timing.first.lastPrerequisite, 'product');
+  assert.equal(timing.longest.groupId, 'create');
+  assert.equal(timing.longest.waitMs, Date.parse(second) - base + 5000);
+  assert.equal(timing.pending, 1);
+  assert.match(f.run('report').stdout, /OR-01.*OR-02.*待定 1/);
+  assert.equal(f.registry().sequence, sequence);
+});
+
+test('M3 limits summary scope, rejects ambiguous roles and never estimates missing time', t => {
+  const f = coordinated(t);
+  const worker = f.run('summary', '--role', 'worker', '--group', 'product');
+  assert.equal(JSON.parse(worker.stdout).action, 'check-and-claim');
+  assert.deepEqual(JSON.parse(worker.stdout).items, ['OR-01']);
+  assert.doesNotMatch(worker.stdout, /OR-02|credentialRef|apiUrl|outputDir|claimId|registryId/);
+  const main = JSON.parse(f.run('summary', '--role', 'coordinator').stdout);
+  assert.equal(main.firstReady, 'product');
+  assert.equal(main.gaps[0].reason, 'dependency');
+  assert.equal(f.run('summary', '--role', 'worker').status, 2);
+  assert.equal(f.run('summary', '--role', 'coordinator', '--group', 'create').status, 2);
+  f.state.groups[0].prerequisites = [{ id: 'future', at: f.state.validUntil }];
+  f.save();
+  assert.throws(() => f.call('claim', 0), /prerequisite/);
+  const { claimId } = f.call('claim', 1);
+  f.call('start', 1, '--claim-id', claimId);
+  assert.equal(JSON.parse(f.run('timing').stdout).first, null);
+  f.call('first-operation', 1, '--claim-id', claimId, '--at', new Date().toISOString());
+  const timing = JSON.parse(f.run('timing').stdout);
+  assert.equal(timing.firstMs, null);
+  assert.equal(timing.longest, null);
+  assert.equal(timing.missing, 1);
+  assert.match(f.run('report').stdout, /未量測/);
+});
+
+test('M3 isolates timing history by plan and revision and distinguishes engineering-only runs', async () => {
+  const { timings, reportLine } = await import('../scripts/lib/run-insights.mjs');
+  const groupId = 'product';
+  const assignment = { scenarios: [{ id: 'OR-01' }] };
+  const context = {
+    root: '/run', snapshot: {}, entries: new Map([[groupId, { assignment }]]),
+    report: { runId: 'run', approvedPlanSha256: 'plan', groups: [{ groupId, attempt: 2, assignmentSha256: 'new', status: 'ready' }] },
+    registry: { claims: new Map() },
+  };
+  const claim = { root: '/run', runId: 'run', planHash: 'plan', groupId, attempt: 1, scenarioId: 'OR-01',
+    approvedAt: '2026-12-13T08:00:00Z', readyAt: '2026-12-13T08:00:03Z', firstAt: '2026-12-13T08:00:08Z',
+    lastPrerequisite: 'product-P', phase: 'finish' };
+  context.registry.claims.set('previous', claim);
+  context.registry.claims.set('drift', { ...claim, attempt: 2, assignmentHash: 'old' });
+  context.registry.claims.set('unrelated', { ...claim, planHash: 'other' });
+  const data = timings(context);
+  assert.equal(data.firstMs, 8000);
+  assert.equal(data.measured, 1);
+  assert.equal(data.attempts.length, 2);
+  assert.equal(data.attempts[1].state, 'pending');
+  context.report.issue = 'review-required';
+  assert.match(reportLine(timings(context)), /需重審/);
+  delete context.report.issue;
+  context.registry.claims.clear();
+  assignment.scenarios = [];
+  assert.match(reportLine(timings(context)), /純工程/);
+});
+
+if (process.env.BDD_M3_LIVE === '1') {
+  const { liveRun } = await import('./run-live.mjs');
+  test('M3 live API, named browser and Claude Code handoff', { timeout: 180000 }, t => liveRun(t, coordinated(t), cli, write));
+}

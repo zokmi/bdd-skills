@@ -78,6 +78,13 @@ function replay(claims, writes, event) {
   if (!claim || !active(claim)) throw Error('Unknown or closed claim');
   claim.lastEventAt = event.at;
   switch (action) {
+    case 'first-operation':
+      if (claim.phase !== 'start' || claim.firstAt || !claim.scenarioId ||
+          !(Date.parse(claim.startedAt) <= Date.parse(event.firstAt) && Date.parse(event.firstAt) <= Date.parse(event.at))) {
+        throw Error('Expected a unique first operation after start and before recording');
+      }
+      claim.firstAt = event.firstAt;
+      break;
     case 'begin-write':
       if (claim.phase !== 'start' || claim.pending || writes.has(operation) || claim.operations.has(operation)) {
         throw Error('Operation already recorded or not started');
@@ -100,6 +107,7 @@ function replay(claims, writes, event) {
       if (!allowed[action].includes(claim.phase) || (claim.pending && action !== 'interrupt')) {
         throw Error('Invalid transition or unresolved write');
       }
+      if (action === 'start') claim.startedAt = event.at;
       claim.phase = action;
       claim.resultHash = event.resultHash;
       break;

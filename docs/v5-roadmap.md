@@ -1,6 +1,6 @@
 # BDD Skills v5.0 新功能規劃
 
-2026-12-13 草案，基準為 v4.24.2。M1 [唯讀查詢](../skills/bdd-local-test/references/run-query.md)及 M2 [本機並行調度與中斷恢復](../skills/bdd-local-test/references/run-coordination.md)已提供選用實作。M3 實測、切換和效能指標仍待驗證。
+2026-12-13 草案，基準為 v4.24.2。M1 [唯讀查詢](../skills/bdd-local-test/references/run-query.md)及 M2 [本機並行調度與中斷恢復](../skills/bdd-local-test/references/run-coordination.md)已提供選用實作。M3 [耗時、角色摘要與報告](../skills/bdd-local-test/references/run-insights.md)已接入，正式切換、跨平台 CI 與效能目標仍待驗證。
 
 ## 使用者要得到的答案
 
@@ -63,3 +63,21 @@
 - 暖啟動從本輪核准確認到首個正式操作的中位數目標降低 30%，冷啟動 P95 增幅不超過 5%。按原始時間戳驗證 A 開始早於 B 完成。不得把無關建單耗時算進 A。
 - 相容服務重啟、越權寫入、重複建立、重複詢問及錯誤沿用均為零。缺少可驗證時刻或關鍵權限時不判定達標。
 - 沿用 [提示詞檢查](../tools/check-prompts.mjs) 並新增跨客戶端接手案例，統計指引與 CLI 回執兩部分。相同未完成項目的接手輸入 token 中位數目標降低 20%。模型帳單另列，不能以文件分詞取代。
+
+## M3 本機整合驗證
+
+使用 Node 24、Git、Playwright CLI、Chrome 與 Claude Code 的本機工具。設 BDD_M3_LIVE=1 後執行 `node --test --test-name-pattern "M3 live" skills/bdd-local-test/tests/run-query.test.mjs`，完成後取消環境變數。測試在暫存目錄內建立專用 SQLite 資料庫及迴圈位址 HTTP 服務，具名瀏覽器查商品、建單提交後斷線，再用 Claude Code MCP 核對本機 CLI 的接手預覽。回查訂單、驗證買家讀取與報告後關閉本次資源。此案例驗證本機工具互通，未涵蓋外部業務系統或兩個模型的決策。
+
+另設 `BDD_M3_DESKTOP=1` 可在測試印出暫存根目錄與 runId 後，從 Codex 桌面工作階段設定 BDD_RUN_REGISTRY_DIR 指向該目錄下的 registry，在 90 秒內將同一輪 `run resume --preview` 的 JSON 輸出以 UTF-8（無 BOM）存入該目錄的 desktop-preview.json。測試核對兩端完整回執，清理目錄後取消測試用環境變數。
+
+2026-12-13 Windows 本機驗證（Node 24.22.1、Playwright CLI 0.1.25、Claude Code 2.1.339）。具名工作階段 `bdd-6f8b0880`，以下為同輪 UTC 紀錄。
+
+| 事件 | 時刻 |
+|---|---|
+| 核准確認 | 15:55:26.070 |
+| 首次建單請求 | 15:55:26.997 |
+| 商品查詢 | 15:56:19.382 |
+| 訂單提交後斷線 | 15:56:20.519 |
+| 回查並解除依賴後，買家讀取 | 15:56:57.675 |
+
+Codex 桌面端與 Claude Code 本機 MCP 讀取的接手預覽一致，建單為 verify-write。資料庫僅一筆訂單。三組都有操作時刻，核准至首案 0.927 秒，商品組就緒後等待 53.217 秒，包含瀏覽器啟動。單輪資料只用於檢查計算與順序，未驗證正式環境或效能改善幅度。

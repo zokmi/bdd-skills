@@ -22,6 +22,7 @@ codex plugin add bdd-skills@zokmi-bdd-skills
 
 批次派工可用[唯讀查詢](skills/bdd-local-test/references/run-query.md)的 `run status` 查看本輪進度，或用 `run next` 查看首個可執行項目。查詢不占用資源或啟動服務。
 多代理共用資源時可選用[本機並行調度與中斷恢復](skills/bdd-local-test/references/run-coordination.md)。
+用[耗時分析、角色摘要與報告](skills/bdd-local-test/references/run-insights.md)追查首案和就緒後最長等待。
 
 ## 前置需求
 

@@ -41,3 +41,5 @@
 `resume --preview --dir <派工根目錄> --run-id <本輪 ID> [--group <組別>]` 唯讀列出 action。retain 保留已核實結果，review-plan 重審版本，restore-prerequisite 補前置，verify-write 查原寫入，contact-owner 核對原負責者，check-result-and-release 查原件。確認原執行者仍在工作時不得接管。
 
 無法正常完成時由主代理 `interrupt`，不會解鎖。核實原程序停止、保存原 attempt 的 result.json，並於同層放置符合 [resource-release 契約](../schemas/resource-release.schema.json)的 resource-release.json。requestId 填 claimId，savedResult 相對本組 outputDir，兩檔都須逐項確認資源已釋放。先結清待查操作，再 `release`。若需重試，保留舊檔、重新核准適用範圍，建立較大 attempt 重新取得執行權。無法核實時保留占用，逾時不自動解鎖。
+
+需角色摘要、耗時或報告時，依[M3 記錄時刻](run-insights.md)在 claim 前補必要前置，正式操作後登記 first-operation。
