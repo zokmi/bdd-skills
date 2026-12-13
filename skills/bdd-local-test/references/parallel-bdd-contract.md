@@ -57,3 +57,5 @@ node "<skill 目錄>/scripts/bdd.mjs" parallel-plan --brief --plan "<本輪>/app
 ## Schema 與唯讀彙整
 
 [彙整指令、Schema 及結果判讀](parallel-summary.md#schema-與唯讀彙整)
+
+全組預檢加 `--dispatch-order` 時，通過才附 `dispatchOrder`。第一層可先派，後續組只等各自必要的前置完成，不用等同層全部結束。

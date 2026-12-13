@@ -304,8 +304,11 @@ function readTemplate(plan, groups, file) {
 
 // A single template can depend on an approved group dispatched later. Check the
 // available edges now; the complete preflight can see cycles across templates.
-function checkDependencies(groups, records, issues) {
-  if (!records.some(record => record.dependsOn.length)) return;
+function checkDependencies(groups, records, issues, order) {
+  if (!records.some(record => record.dependsOn.length)) {
+    if (order) order.push(records.map(record => record.groupId));
+    return;
+  }
   const remaining = new Map(records.map(record => [record.groupId, 0]));
   const dependents = new Map();
   for (const { groupId, dependsOn } of records) {
@@ -320,7 +323,13 @@ function checkDependencies(groups, records, issues) {
   }
   const ready = [];
   for (const [id, count] of remaining) if (count === 0) ready.push(id);
-  for (const id of ready) {
+  let end = 0;
+  for (let i = 0; i < ready.length; i++) {
+    if (order && i === end) {
+      end = ready.length;
+      order.push(ready.slice(i, end));
+    }
+    const id = ready[i];
     remaining.delete(id);
     for (const child of dependents.get(id) ?? []) {
       const count = remaining.get(child) - 1;
@@ -474,7 +483,7 @@ export function parallelPlan(args) {
     const { values } = parseArgs({ args, options: {
       plan: { type: 'string' }, revision: { type: 'string' }, template: { type: 'string' }, report: { type: 'boolean' },
       templates: { type: 'string' }, 'output-dir': { type: 'string' }, assignment: { type: 'string', multiple: true }, output: { type: 'string' },
-      brief: { type: 'boolean' }, 'relative-assignments': { type: 'boolean' },
+      'dispatch-order': { type: 'boolean' }, brief: { type: 'boolean' }, 'relative-assignments': { type: 'boolean' },
     } });
     if (values.revision !== undefined) {
       if (!values.revision || Object.keys(values).length !== 1) throw new Error('Use --revision <checkout root> on its own.');
@@ -484,6 +493,7 @@ export function parallelPlan(args) {
     if (!values.plan || [values.template, values.templates, values.report, values.assignment].filter(Boolean).length !== 1) {
       throw new Error('Expected --plan and one of --template, --templates, --report, or --assignment.');
     }
+    if (values['dispatch-order'] && !values.assignment) throw new Error('--dispatch-order requires --assignment');
     if (values.brief && !values.assignment) throw new Error('--brief requires --assignment.');
     if (values['relative-assignments'] && !values.templates) throw new Error('--relative-assignments requires --templates.');
     if (values.output !== undefined && (!values.output || !(values.template || values.report))) {
@@ -527,10 +537,12 @@ export function parallelPlan(args) {
         push(issue) { if (!this.length) this.firstIssue = issue; this.length++; },
       } : [];
       compareApprovedPlan(plan, records, issues);
-      checkDependencies(new Set(plan.groups.map(group => group.groupId)), records, issues);
+      const order = values['dispatch-order'] ? [] : null;
+      checkDependencies(new Set(plan.groups.map(group => group.groupId)), records, issues, order);
       liveRevisionIssues(plan.groups, records, true, issues);
       checkPlanBeforePublication(plan);
       const details = values.brief ? { issueCount: issues.length, firstIssue: issues.firstIssue } : { issues };
+      if (order && !issues.length) details.dispatchOrder = order;
       console.log(JSON.stringify({ runId: plan.runId, approvedPlan: plan.reference, ...details }));
       if (issues.length) return 1;
     }
