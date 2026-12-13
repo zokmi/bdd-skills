@@ -1312,3 +1312,21 @@ test('verification-round pins the complete round before projecting any part', t 
   assert.throws(()=>get(sha),/原輪次/);
   assert.equal(log.mock.callCount(),1);
 });
+
+test('verification-round batches scoped IDs in source order and refuses partial matches', t => {
+  const head = 'a'.repeat(40);
+  const scenarios = [{path:'a',ids:['A']},{path:'b',ids:['A']},{path:'b',ids:['B']},{path:'a',ids:['A','B']}];
+  const read = t.mock.method(fs,'readFileSync',()=>Buffer.from(JSON.stringify({rounds:[{ head,scenarios }]})));
+  const log = t.mock.method(console,'log',()=>{});
+  const query = (...args) => readVerificationRound(['--file','x','--index','0','--head',head,'--part','scenarios', ...args]);
+  const a = ['--feature-path','a','--scenario','A'];
+  const b = ['--feature-path','b','--scenario','B'];
+  assert.throws(()=>query(...a,'--feature-path','b'),/scenario/);
+  assert.throws(()=>query('--scenario','B',...a,...b),/scenario/);
+  assert.equal(read.mock.callCount(),0);
+  query(...b,...a,...b);
+  assert.deepEqual(JSON.parse(log.mock.calls[0].arguments[0]).scenarios,[scenarios[0],scenarios[2],scenarios[3]]);
+  assert.equal(read.mock.callCount(),1);
+  assert.throws(()=>query(...a,...b,'--scenario','C'),/b C/);
+  assert.equal(log.mock.callCount(),1);
+});
