@@ -304,8 +304,11 @@ function readTemplate(plan, groups, file) {
 
 // A single template can depend on an approved group dispatched later. Check the
 // available edges now; the complete preflight can see cycles across templates.
-function checkDependencies(groups, records, issues) {
-  if (!records.some(record => record.dependsOn.length)) return;
+function checkDependencies(groups, records, issues, order) {
+  if (!records.some(record => record.dependsOn.length)) {
+    if (order) order.push(records.map(record => record.groupId));
+    return;
+  }
   const remaining = new Map(records.map(record => [record.groupId, 0]));
   const dependents = new Map();
   for (const { groupId, dependsOn } of records) {
@@ -320,7 +323,13 @@ function checkDependencies(groups, records, issues) {
   }
   const ready = [];
   for (const [id, count] of remaining) if (count === 0) ready.push(id);
-  for (const id of ready) {
+  let end = 0;
+  for (let i = 0; i < ready.length; i++) {
+    if (order && i === end) {
+      end = ready.length;
+      order.push(ready.slice(i, end));
+    }
+    const id = ready[i];
     remaining.delete(id);
     for (const child of dependents.get(id) ?? []) {
       const count = remaining.get(child) - 1;
@@ -331,13 +340,13 @@ function checkDependencies(groups, records, issues) {
   if (remaining.size) issues.push('Assignment groups blocked by a dependency cycle: ' + [...remaining.keys()].join(', '));
 }
 
-function generateAssignments(plan, files, complete) {
+function generateAssignments(plan, files, complete, order) {
   const groups = new Map(plan.groups.map(group => [group.groupId, group]));
   const records = files.map(file => readTemplate(plan, groups, file));
   const issues = complete ? compareApprovedPlan(plan, records) : [];
   const group = !complete && groups.get(records[0].groupId);
   if (!complete) compareGroup(plan, group, records[0], issues);
-  checkDependencies(groups, records, issues);
+  checkDependencies(groups, records, issues, order);
   if (!issues.length) {
     if (complete) liveRevisionIssues(plan.groups, [], false, issues);
     else liveRevisionIssues(plan.scope === 'batch' ? plan.groups : [group], records, true, issues);
@@ -355,14 +364,15 @@ export function checkPlanBeforePublication(plan) {
 }
 
 
-function publishAssignments(plan, manifest, outputDir, relativeAssignments) {
+function publishAssignments(plan, manifest, outputDir, relativeAssignments, withOrder) {
   const templates = parseContractJson(fs.readFileSync(manifest), manifest);
   if (!Array.isArray(templates) || !templates.length || templates.some(file => typeof file !== 'string' || !file.trim())) {
     throw new Error('Expected a nonempty JSON array of template file paths');
   }
   const files = templates.map(file => path.resolve(path.dirname(manifest), file));
   if (new Set(files).size !== files.length) throw new Error('Unexpected or duplicate assignment group: repeated template file');
-  const records = generateAssignments(plan, files, true);
+  const order = withOrder ? [] : null;
+  const records = generateAssignments(plan, files, true, order);
   const destination = path.resolve(outputDir);
   const groupsDir = path.join(destination, 'groups');
   // Reserve a new parent first. POSIX rename alone may replace an existing empty directory.
@@ -406,6 +416,10 @@ function publishAssignments(plan, manifest, outputDir, relativeAssignments) {
     checkPlanBeforePublication(plan);
     fs.renameSync(staged, groupsDir);
     const receipt = { runId: plan.runId, approvedPlan: plan.reference };
+    if (order) {
+      receipt.dispatchOrder = order;
+      receipt.groupIds = records.map(record => record.groupId);
+    }
     if (relativeAssignments) return { ...receipt, groupsDir, assignmentPaths: paths };
     return { ...receipt, assignments: paths.map(file => path.join(groupsDir, file)) };
   } catch (error) {
@@ -469,12 +483,34 @@ function report(plan, output) {
     groupCount: plan.groups.length, scenarioCount, assertionCount, engineeringCheckCount }));
 }
 
+function dispatchReady(records, values) {
+  const completed = new Set(values['completed-group']);
+  const active = new Set(values['active-group']);
+  const ids = new Set(records.map(record => record.groupId));
+  for (const id of completed) {
+    if (!ids.has(id) || active.has(id)) throw new Error('Unknown or conflicting completed group');
+  }
+  for (const id of active) if (!ids.has(id)) throw new Error('Unknown active group');
+  const readyGroups = [];
+  let waitingCount = 0;
+  for (const { groupId, dependsOn } of records) {
+    const ready = dependsOn.every(id => completed.has(id));
+    if (completed.has(groupId) || active.has(groupId)) {
+      if (!ready) throw new Error('Unmet dependency for ' + groupId);
+    } else if (ready) readyGroups.push(groupId);
+    else waitingCount++;
+  }
+  return { readyGroups, waitingCount };
+}
+
 export function parallelPlan(args) {
   try {
     const { values } = parseArgs({ args, options: {
       plan: { type: 'string' }, revision: { type: 'string' }, template: { type: 'string' }, report: { type: 'boolean' },
       templates: { type: 'string' }, 'output-dir': { type: 'string' }, assignment: { type: 'string', multiple: true }, output: { type: 'string' },
-      brief: { type: 'boolean' }, 'relative-assignments': { type: 'boolean' },
+      'ready-only': { type: 'boolean' }, 'completed-group': { type: 'string', multiple: true },
+      'active-group': { type: 'string', multiple: true },
+      'dispatch-order': { type: 'boolean' }, brief: { type: 'boolean' }, 'relative-assignments': { type: 'boolean' },
     } });
     if (values.revision !== undefined) {
       if (!values.revision || Object.keys(values).length !== 1) throw new Error('Use --revision <checkout root> on its own.');
@@ -484,6 +520,9 @@ export function parallelPlan(args) {
     if (!values.plan || [values.template, values.templates, values.report, values.assignment].filter(Boolean).length !== 1) {
       throw new Error('Expected --plan and one of --template, --templates, --report, or --assignment.');
     }
+    if ((values['completed-group'] || values['active-group']) && !values['ready-only']) throw new Error('Group states require --ready-only');
+    if (values['ready-only'] && (!values.assignment || values['dispatch-order'])) throw new Error('--ready-only requires --assignment without --dispatch-order');
+    if (values['dispatch-order'] && !values.assignment && !values.templates) throw new Error('--dispatch-order requires --assignment or --templates');
     if (values.brief && !values.assignment) throw new Error('--brief requires --assignment.');
     if (values['relative-assignments'] && !values.templates) throw new Error('--relative-assignments requires --templates.');
     if (values.output !== undefined && (!values.output || !(values.template || values.report))) {
@@ -514,7 +553,7 @@ export function parallelPlan(args) {
       if (destination) writeNewFile(destination.file, json + '\n', 0o600, destination.staged);
       else console.log(json);
     } else if (values.templates) {
-      console.log(JSON.stringify(publishAssignments(plan, values.templates, values['output-dir'], values['relative-assignments'])));
+      console.log(JSON.stringify(publishAssignments(plan, values.templates, values['output-dir'], values['relative-assignments'], values['dispatch-order'])));
     } else if (values.report) {
       if (values.output) preflightNewOutput(plan.groups.map(group => group.repo), values.output, '--output');
       const issues = liveRevisionIssues(plan.groups);
@@ -527,10 +566,13 @@ export function parallelPlan(args) {
         push(issue) { if (!this.length) this.firstIssue = issue; this.length++; },
       } : [];
       compareApprovedPlan(plan, records, issues);
-      checkDependencies(new Set(plan.groups.map(group => group.groupId)), records, issues);
+      const order = values['dispatch-order'] ? [] : null;
+      checkDependencies(new Set(plan.groups.map(group => group.groupId)), records, issues, order);
       liveRevisionIssues(plan.groups, records, true, issues);
       checkPlanBeforePublication(plan);
       const details = values.brief ? { issueCount: issues.length, firstIssue: issues.firstIssue } : { issues };
+      if (values['ready-only'] && !issues.length) Object.assign(details, dispatchReady(records, values));
+      if (order && !issues.length) details.dispatchOrder = order;
       console.log(JSON.stringify({ runId: plan.runId, approvedPlan: plan.reference, ...details }));
       if (issues.length) return 1;
     }

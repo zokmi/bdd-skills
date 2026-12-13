@@ -36,7 +36,7 @@
 - **單組**　先建該組 attempt 目錄。`--output` 以同目錄硬連結發布完整新檔並保留既有檔。不支援硬連結時省略 `--output`，將 stdout 的派工 JSON 存入新 attempt，同樣做派工前核對。
 
 ```sh
-node "<skill 目錄>/scripts/bdd.mjs" parallel-plan --plan "<本輪>/approved-plan.json" --templates "<本輪>/templates.json" --output-dir "<本輪>/dispatch-R1"
+node "<skill 目錄>/scripts/bdd.mjs" parallel-plan --plan "<本輪>/approved-plan.json" --templates "<本輪>/templates.json" --dispatch-order --output-dir "<本輪>/dispatch-R1"
 node "<skill 目錄>/scripts/bdd.mjs" parallel-plan --plan "<本輪>/approved-plan.json" --template "<組>/template.json" --output "<組>/coordination/attempt-1/assignment.json"
 ```
 
@@ -57,3 +57,9 @@ node "<skill 目錄>/scripts/bdd.mjs" parallel-plan --brief --plan "<本輪>/app
 ## Schema 與唯讀彙整
 
 [彙整指令、Schema 及結果判讀](parallel-summary.md#schema-與唯讀彙整)
+
+全組預檢加 `--dispatch-order` 時，通過才附 `dispatchOrder`。第一層可先派，後續組只等各自必要的前置完成，不用等同層全部結束。
+
+批次建立 `--templates` 也可帶 `--dispatch-order`。排序只反映 dependsOn，不代表環境與測資已就緒。成功回執的 `groupIds` 與 `assignments` 或 `assignmentPaths` 同序，直接按組取檔。已取得順序無須為排序重跑預檢。
+
+中途重新預檢全組 `--assignment` 時，可用 `--ready-only` 並按實況重複指定 `--active-group B`、`--completed-group A`。僅將前置交付已核實的組列為完成。回傳可新派的 readyGroups 與仍等前置的 waitingCount，兩者均不含進行中與已完成組。狀態由呼叫端提供，不取代結果審核。

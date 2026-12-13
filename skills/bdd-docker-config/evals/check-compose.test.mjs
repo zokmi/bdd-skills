@@ -60,6 +60,8 @@ test('resolve actual Compose overlays and reject stale or extra publications wit
     const reuse = inspect([...full, '--service', 'api', '--internal', '--startup-order',
       '--ready-service', 'db', '--wait-conditions'], () => raw);
     assert.deepEqual(reuse.pendingOrder, [['api']]);
+    assert.deepEqual(inspect([...full, '--service', 'api', '--internal', '--startup-order',
+      '--ready-service', 'db', '--wait-conditions', '--pending-only'], () => raw), { pendingOrder: [['api']], waitConditions: [] });
     assert.equal(reuse.waitConditions[0].dependency, 'db');
     const dbArgs = [...full, '--service', 'db', '--internal'];
     const storage = 'orders-data=/var/lib/postgresql/data';
@@ -80,6 +82,16 @@ test('resolve actual Compose overlays and reject stale or extra publications wit
     assert.equal(effective.services.portal.environment.API_ORIGIN, 'http://catalog-shared-api:5000');
     assert.equal(effective.volumes['orders-data'].name, 'orders-data');
   }
+  fs.writeFileSync(override, [
+    'services:', '  seed:', '    image: example.invalid/seed:1',
+    '  query:', '    image: example.invalid/query:1',
+    '    depends_on:', '      seed:', '        condition: service_completed_successfully',
+  ].join('\n'));
+  const args = ['-f', override, '--internal', '--startup-order', '--pending-only', '--wait-conditions'];
+  assert.deepEqual(check(0, 'query', ...args, '--completed-service', 'seed'), {
+    pendingOrder: [['query']], waitConditions: [],
+  });
+  assert.match(check(2, 'query', ...args, '--ready-service', 'seed'), /completion/);
   fs.writeFileSync(override, 'services: [' + secret);
   assert.match(check(2, 'portal', ...flags, '--publish', binding), /Compose config failed/);
 });

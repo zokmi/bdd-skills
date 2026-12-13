@@ -11,17 +11,25 @@ export function check(argsIn, runCompose = spawnSync) {
   const { values: v, tokens } = parseArgs({ args: argsIn, tokens: true, options: {
     file: { ...many, short: 'f' }, profile: many, 'env-file': many, 'project-directory': string,
     'project-name': { ...string, short: 'p' }, service: many, publish: many,
-    internal: { type: 'boolean' }, dependencies: { type: 'boolean' }, 'startup-order': { type: 'boolean' }, 'ready-service': many, 'wait-conditions': { type: 'boolean' }, 'compose-bin': string, upstream: many, volume: many, 'volume-ro': many, 'volume-rw': many, image: many, 'expect-project': string,
+    internal: { type: 'boolean' }, dependencies: { type: 'boolean' }, 'startup-order': { type: 'boolean' }, 'pending-only': { type: 'boolean' }, 'ready-service': many, 'completed-service': many, 'wait-conditions': { type: 'boolean' }, 'compose-bin': string, upstream: many, volume: many, 'volume-ro': many, 'volume-rw': many, image: many, 'expect-project': string,
   } });
   const single = new Set();
   for (const { name } of tokens) {
-    if (['file', 'service', 'ready-service', 'internal', 'profile', 'env-file', 'publish', 'upstream', 'volume', 'volume-ro', 'volume-rw', 'image'].includes(name)) continue;
+    if (['file', 'service', 'ready-service', 'completed-service', 'internal', 'profile', 'env-file', 'publish', 'upstream', 'volume', 'volume-ro', 'volume-rw', 'image'].includes(name)) continue;
     if (single.has(name)) throw new Error('Repeated Compose option: --' + name);
     single.add(name);
   }
   if (v['compose-bin'] !== undefined && !v['compose-bin'].trim()) throw new Error('Missing Compose executable');
   if (!v.file?.length || !v.service?.length) throw new Error('Specify -f and --service');
+  const pendingOnly = v['pending-only'];
+  if (pendingOnly && !v['startup-order']) throw new Error('--pending-only requires --startup-order');
   const ready = new Set(v['ready-service']);
+  const completed = new Set(v['completed-service']);
+  for (const id of completed) {
+    if (!v['startup-order'] || !id.trim() || ready.has(id) || v.service.includes(id)) {
+      throw new Error('--completed-service requires --startup-order and a separate completed dependency');
+    }
+  }
   if (ready.size && (!v['startup-order'] || v['ready-service'].some(id => !id.trim()))) {
     throw new Error('--ready-service requires --startup-order and a service name');
   }
@@ -90,6 +98,7 @@ export function check(argsIn, runCompose = spawnSync) {
   if (v.dependencies || v['startup-order'] || v['wait-conditions']) {
     const waitConditions = v['wait-conditions'] ? [] : null;
     const graph = v['startup-order'] && new Map();
+    const checkedHealth = new Set();
     const queue = new Set(v.service);
     const additional = [];
     for (const id of queue) {
@@ -103,23 +112,30 @@ export function check(argsIn, runCompose = spawnSync) {
         if (!/^[a-zA-Z0-9._-]+$/.test(dependency) || !record(config.services[dependency])) {
           throw new Error('Invalid dependency of ' + id);
         }
+        if (completed.has(dependency) && condition !== 'service_completed_successfully') {
+          throw new Error('Completion cannot replace a running dependency for ' + dependency);
+        }
         if (condition === 'service_completed_successfully' && ready.has(dependency)) {
           throw new Error('Readiness cannot replace successful completion for ' + dependency);
         }
-        if (condition === 'service_healthy') {
+        if (condition === 'service_healthy' && !checkedHealth.has(dependency)) {
           const health = config.services[dependency].healthcheck;
           // No explicit check may mean one inherited from the image.
           if (health !== undefined && (!record(health) || health.disable === true ||
               (health.disable !== undefined && typeof health.disable !== 'boolean') ||
               (health.test !== undefined && (!Array.isArray(health.test) ||
-                !['CMD', 'CMD-SHELL'].includes(health.test[0]) || !health.test[1]?.trim?.())))) {
+                !['CMD', 'CMD-SHELL'].includes(health.test[0]) || typeof health.test[1] !== 'string' || !health.test[1].trim() ||
+                health.test.some(arg => typeof arg !== 'string') || (health.test[0] === 'CMD-SHELL' && health.test.length !== 2))))) {
             throw new Error(id + ': invalid or disabled healthcheck on ' + dependency);
           }
+          checkedHealth.add(dependency);
         }
-        // Explicit depends_on precedes implicit links to the same service.
-        if (waits && !waits.has(dependency)) waits.set(dependency, {
-          service: id, dependency, condition: condition ?? 'service_started', optional,
-        });
+        if (waits) {
+          const prior = waits.get(dependency);
+          // A required namespace or volume reference strengthens an optional edge.
+          if (prior) prior.optional &&= optional;
+          else waits.set(dependency, { service: id, dependency, condition: condition ?? 'service_started', optional });
+        }
         if (graph) graph.get(id).add(dependency);
         if (queue.has(dependency)) continue;
         queue.add(dependency);
@@ -138,7 +154,8 @@ export function check(argsIn, runCompose = spawnSync) {
       }
     }
     let pending;
-    if (ready.size) {
+    if (ready.size || completed.size) {
+      for (const id of completed) if (!queue.has(id)) throw new Error('Completed service outside requested graph');
       for (const id of ready) if (!queue.has(id)) throw new Error('Ready service outside requested graph');
       // Traverse from requested roots, stopping only at verified reuse boundaries.
       const remaining = new Map();
@@ -147,20 +164,30 @@ export function check(argsIn, runCompose = spawnSync) {
         if (ready.has(id)) continue;
         const deps = new Set();
         for (const dep of graph.get(id)) {
-          if (ready.has(dep)) continue;
+          if (ready.has(dep) || completed.has(dep)) continue;
           deps.add(dep);
           needed.add(dep);
         }
         remaining.set(id, deps);
       }
-      pending = { reused: [...ready], pendingOrder: startupOrder(remaining) };
+      if (pendingOnly && waitConditions) {
+        let count = 0;
+        for (const row of waitConditions) {
+          if (remaining.has(row.service) && remaining.has(row.dependency)) waitConditions[count++] = row;
+        }
+        waitConditions.length = count;
+      }
+      pending = { reused: [...ready], ...(completed.size && { completed: [...completed] }), pendingOrder: startupOrder(remaining) };
     }
-    return { services: results, additional, ...pending, ...(waitConditions && { waitConditions }), ...(graph && { startupOrder: startupOrder(graph) }) };
+    const order = graph && startupOrder(graph, !pendingOnly || !pending);
+    const waits = waitConditions && { waitConditions };
+    if (pendingOnly) return { pendingOrder: pending?.pendingOrder ?? order, ...waits };
+    return { services: results, additional, ...pending, ...waits, ...(graph && { startupOrder: order }) };
   }
   return groups.length === 1 ? results[0] : results;
 }
 
-function startupOrder(graph) {
+function startupOrder(graph, collect = true) {
   const consumers = new Map();
   let ready = [];
   for (const [id, deps] of graph) {
@@ -172,7 +199,7 @@ function startupOrder(graph) {
   }
   const layers = [];
   while (ready.length) {
-    layers.push(ready);
+    if (collect) layers.push(ready);
     const next = [];
     for (const id of ready) {
       graph.delete(id);

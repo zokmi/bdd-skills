@@ -179,6 +179,23 @@ test('parallel summary checks masking hashes and verification rounds, deduplicat
     scenarios: [{ path: rows[0].feature, ids: rows.map(row => row.id), role: 'regression' }],
     result: { passed: 0, failed: 1, blocked: 1, notRun: 1 } }] });
   fs.writeFileSync(path.join(secondOutput, 'REPORT.md'), 'Observed failures');
+  const limited = runParallelCommand(t,parallelSummary,['--output-dir',path.join(temp,'paged'),
+    '--assignment',assignment,'--assignment',secondFile,'--limit','1']);
+  assert.equal(limited.status,0,limited.stderr);
+  const receipt = JSON.parse(limited.stdout);
+  assert.equal(receipt.omitted,3);
+  assert.equal(receipt.sha256,createHash('sha256').update(fs.readFileSync(receipt.summaryPath)).digest('hex'));
+  const read = (...opts) => runParallelCommand(t,parallelSummary,['--read-summary',receipt.summaryPath,'--sha256',receipt.sha256,...opts]);
+  for (const status of ['blocked','not-run','failed']) {
+    const result = read('--status',status,'--limit','1');
+    assert.equal(result.status,0,result.stderr);
+    const page = JSON.parse(result.stdout);
+    assert.deepEqual(page.counts,receipt.counts);
+    assert.equal(page.nonPassing[0].items[0].status,status);
+  }
+  assert.equal(read('--status','passed').status,2);
+  assert.equal(read('--status','blocked','--offset','1').status,2);
+  assert.equal(JSON.parse(read('--status','failed','--offset','1').stdout).nonPassing[0].groupId,'second');
   run('capped-brief', 0, ['--brief', '--assignment', secondFile], { briefFields: {
     nonPassing: [failedGroup, { groupId: 'second', result: secondResultPath,
       items: [{ ...rows[0], status: 'blocked' }, { ...rows[1], status: 'not-run' }] }],
@@ -1142,4 +1159,55 @@ test('report-only evidence requires section contents and collects referenced loc
     assert.deepEqual([...reportEvidence('\uFEFF## Proof' + separator + 'Observed.').populated], ['proof']);
   }
   assert.throws(() => reportEvidence('## IC-01\n![screen](data:image/png;base64,AA==)'), /遮罩/);
+});
+
+test('brief summary limits cross scenario and engineering boundaries without reading skipped details', () => {
+  const summary = { counts:{failed:2,blocked:1,'not-run':0},issues:[],
+    scenarios:[{status:'failed',get id(){throw Error('skipped');}},{status:'passed'}],
+    engineeringChecks:[{groupId:'g',id:'B',status:'blocked'},{groupId:'g',id:'C',status:'failed'}],
+    groups:[{groupId:'g',result:'r'}] };
+  const page = briefSummary(summary,'.',false,{offset:1,limit:1});
+  assert.equal(page.nonPassing[0].items[0].id,'B');
+  assert.equal(page.omitted,1);
+  assert.equal(page.offset,1);
+  assert.throws(()=>briefSummary(summary,'.',false,{offset:3}),/Offset/);
+});
+
+test('brief summary pages bind the exact saved bytes and avoid writing or adopting results again', t => {
+  const data = {contractVersion:1,runId:'R', eligibleForReview:false, issues:[], groups:[{groupId:'g',result:'r'}],
+    counts:{failed:2,passed:0,blocked:0,'not-run':0}, scenarios:['A','B'].map(id=>({id,status:'failed',groupId:'g',feature:'a'}))};
+  const bytes = Buffer.from(JSON.stringify(data)+'\r\n');
+  const sha = createHash('sha256').update(bytes).digest('hex');
+  const reads = t.mock.method(fs,'readFileSync',()=>bytes);
+  const log = t.mock.method(console,'log',()=>{});
+  t.mock.method(console,'error',()=>{});
+  const page = (...args)=>parallelSummary(['--read-summary','original.json','--sha256',sha,...args]);
+  for (const flags of [['--offset','-1'],['--limit','0'],['--output-dir','out'],['--sha256',sha]]) assert.equal(page(...flags),2);
+  assert.equal(reads.mock.callCount(),0);
+  assert.equal(page('--limit','1','--offset','1'),0);
+  assert.equal(JSON.parse(log.mock.calls[0].arguments[0]).nonPassing[0].items[0].id,'B');
+  bytes[0]=0;
+  assert.equal(page(),2);
+  assert.equal(log.mock.callCount(),1);
+});
+
+test('brief summary pages adoption issues first and rejects inconsistent totals', t => {
+  const data = {contractVersion:1,runId:'R',eligibleForReview:false,issues:['a','b','c'],groups:[],scenarios:[],
+    counts:{failed:0,blocked:0,passed:0,'not-run':0}};
+  t.mock.method(fs,'readFileSync',()=>Buffer.from(JSON.stringify(data)));
+  const log = t.mock.method(console,'log',()=>{});
+  t.mock.method(console,'error',()=>{});
+  const read = () => parallelSummary(['--read-summary','s','--sha256',createHash('sha256').update(JSON.stringify(data)).digest('hex'),
+    '--offset','1','--limit','1']);
+  assert.equal(read(),1);
+  const page=JSON.parse(log.mock.calls[0].arguments[0]);
+  assert.deepEqual(page.issues,['b']);
+  assert.equal(page.omitted,1);
+  assert.ok(!('firstIssue' in page));
+  data.counts.failed=1;
+  assert.equal(read(),2);
+  data.counts.failed=0;
+  data.eligibleForReview=true;
+  assert.equal(read(),2);
+  assert.equal(log.mock.callCount(),1);
 });

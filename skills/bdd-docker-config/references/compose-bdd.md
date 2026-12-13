@@ -53,3 +53,7 @@ node "<bdd-docker-config 目錄>/scripts/check-compose.mjs" -f compose.yaml -f c
 需逐服務判斷何時放行時加 `--wait-conditions`，依 `waitConditions` 核對已啟動、健康或成功結束及是否可選。未啟用的可選服務略過。服務已啟動仍須核對業務端點。
 
 確認本輪同版實例與所有必要健康條件後，可在 `--startup-order` 重複加 `--ready-service db`。保留完整檢查及排序，`pendingOrder` 只列剩餘啟動批次。此為規劃資訊，不代替執行中探測或成功結束證據，也不改寫 Compose 行為。
+
+同版、同環境的一次性前置有成功退出證據且產物仍有效時，可搭配 `--startup-order --completed-service seed`。僅適用於所有引用都要求成功結束的相依，不適用於執行中服務或本次指定的啟動目標。只調整待辦清單，不會改寫 Compose。
+
+只派發剩餘工作時加 `--startup-order --pending-only`。仍驗整張圖，只回傳 pendingOrder；有 `--wait-conditions` 時僅列待辦之間的條件。空清單代表沒有待啟動服務，仍須核實業務就緒。

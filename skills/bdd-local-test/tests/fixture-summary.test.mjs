@@ -178,3 +178,51 @@ test('counts-only omits all fixture identities and preserves decisions and reaso
     breakdown: { excluded: { unverified: 1 }, handled: { asked: 1 } },
   });
 });
+
+test('streaming counts agree with grouped counts after late decisions, duplicate decisions and vetoes', t => {
+  let docs;
+  t.mock.method(fs,'readFileSync',()=>Buffer.from(JSON.stringify(docs.shift())));
+  const log = t.mock.method(console,'log',()=>{});
+  const patches = [{},{owner:'b'},{decision:'asked'},{decision:'remove'},{state:'removed'},{origin:'borrowed'}];
+  for (const a of patches) for (const b of patches) {
+    docs = [report({...row,...a}, {...row,id:'other'}),report({...row,...b},{...row,...b})];
+    const {groups,...expected} = summarizeFixtures(docs,true);
+    fixtureSummary(['--counts-only','--file','a','--file','b']);
+    assert.deepEqual(JSON.parse(log.mock.calls.at(-1).arguments[0]),expected);
+  }
+});
+
+test('terminal borrowed veto wins once, regardless of conflicting earlier evidence', () => {
+  const a = { ...row, decision:'keep' }, b = { ...row, origin:'existing' };
+  const c = { ...row, state:'in-use' };
+  for (const list of [[a,b,b,c],[b,c,a,b],[a,c,b,b]]) {
+    const result = summarizeFixtures([report(...list,{...b,id:'two'})],true,'batch1',true);
+    assert.equal(result.total,2);
+    assert.equal(result.excluded,2);
+    assert.deepEqual(result.breakdown,{excluded:{notCreated:2},handled:{}});
+    assert.throws(()=>summarizeFixtures([report(...list,{...a,decision:'typo'})],true,'batch1',true), /decision/);
+  }
+});
+
+test('reuse validated keys only and still check every mutable field after a veto', () => {
+  for (const patch of [{id:1},{id:' 01'},{origin:'bad'},{state:'bad'},{decision:'bad'}]) {
+    assert.throws(()=>summary({...row,origin:'borrowed'},{...row,...patch}), /index 1/);
+  }
+  for (const proof of [undefined,'',' bad']) {
+    const docs = [report({...row,proof},{...row,proof},row)];
+    assert.equal(summarizeFixtures(docs,true,undefined,true).breakdown.excluded.unverified,1);
+  }
+});
+
+test('borrowed inventory skips proof reads and isolates alternating targets', () => {
+  const borrowed = {...row, origin:'borrowed', get proof() { throw Error('unneeded proof'); }};
+  const docs = [report(borrowed, {...row,target:'db2'}, {...row,tenant:'two'}, borrowed)];
+  for (const explain of [true,false]) {
+    const result = summarizeFixtures(docs,true,undefined,explain);
+    assert.deepEqual(result.groups.map(g=>[g.target,g.tenant]),[['db2','t'],['db1','two']]);
+    assert.equal(result.excluded,1);
+  }
+  for (const item of [{...row,target:undefined},{...row,origin:'typo'},{...row,state:'typo'}]) {
+    assert.throws(()=>summary(item),/Invalid/);
+  }
+});

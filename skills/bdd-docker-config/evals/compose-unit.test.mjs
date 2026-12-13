@@ -203,3 +203,41 @@ test('reuse cuts only exclusive subtrees without bypassing full validation', () 
   db.network_mode = 'host';
   assert.throws(() => check(args, run), /host networking/);
 });
+
+test('implicit requirements strengthen optional health edges without losing the condition', () => {
+  const run = test => check([...base,'--wait-conditions'], () => ok({
+    ui: { depends_on: { cache: { required: false, condition:'service_healthy' } }, ipc:'service:cache', links:['cache:c'] },
+    cache: { healthcheck:{ test } },
+  }));
+  assert.deepEqual(run(['CMD','probe','--ready']).waitConditions,
+    [{service:'ui',dependency:'cache',condition:'service_healthy',optional:false}]);
+  for (const bad of [['CMD',42],['CMD','probe',null],['CMD-SHELL','probe','extra']]) {
+    assert.throws(()=>run(bad), /healthcheck/);
+  }
+});
+
+test('only verified completion edges can skip one-shot work', () => {
+  const args = [...base,'--startup-order','--completed-service','seed'];
+  const run = () => ok({ ui:{ depends_on:{seed:{condition:'service_completed_successfully'}} }, seed:{links:['db']}, db:{} });
+  const result = check([...args,'--completed-service','seed'],run);
+  assert.deepEqual(result.pendingOrder,[['ui']]);
+  assert.deepEqual(result.completed,['seed']);
+  assert.deepEqual(result.startupOrder,[['db'],['seed'],['ui']]);
+  assert.throws(()=>check([...args,'--ready-service','seed'],run),/separate/);
+  assert.throws(()=>check([...args,'--completed-service','missing'],run),/outside/);
+  assert.throws(()=>check(args,()=>ok({ui:{links:['seed']},seed:{}})),/running/);
+  assert.throws(()=>check([...args,'--service','seed','--internal'],run),/separate/);
+});
+
+test('pending view retains full validation but emits only actionable waits', () => {
+  const args = [...base,'--startup-order','--wait-conditions','--pending-only'];
+  const graph = {ui:{links:['api','db']},api:{links:['db']},db:{}};
+  const run = () => ok(graph);
+  assert.deepEqual(check(args,run).pendingOrder,[['db'],['api'],['ui']]);
+  assert.deepEqual(check([...args,'--ready-service','db'],run), {pendingOrder:[['api'],['ui']],
+    waitConditions:[{service:'ui',dependency:'api',condition:'service_started',optional:false}]});
+  assert.deepEqual(check([...args,'--ready-service','ui'],run),{pendingOrder:[],waitConditions:[]});
+  graph.db.links=['api'];
+  assert.throws(()=>check([...args,'--ready-service','ui'],run),/cycle/);
+  assert.throws(()=>check([...base,'--pending-only'],run),/startup-order/);
+});

@@ -290,14 +290,27 @@ test('dispatch validates dependency names and cycles while permitting a known la
   assert.match(f.run(...args).stderr, /dependency cycle/);
   assert.equal(fs.existsSync(dest), false);
   writeJson(b, second);
-  const good = f.run(...args);
+  const good = f.run(...args,'--dispatch-order');
   assert.equal(good.status, 0, good.stderr);
-  const records = JSON.parse(good.stdout).assignments;
+  const { assignments: records, groupIds, dispatchOrder } = JSON.parse(good.stdout);
+  assert.deepEqual(groupIds,['A','B']);
+  assert.deepEqual(dispatchOrder,[['B'],['A']]);
+  const dispatch = () => f.run('--dispatch-order','--brief',...records.flatMap(file => ['--assignment',file]));
+  const ordered = dispatch();
+  assert.equal(ordered.status,0,ordered.stderr);
+  assert.deepEqual(JSON.parse(ordered.stdout).dispatchOrder,[['B'],['A']]);
+  const ready = (...flags) => f.run('--ready-only','--brief',...flags,...records.flatMap(file => ['--assignment',file]));
+  assert.deepEqual(JSON.parse(ready('--active-group','B').stdout).readyGroups,[]);
+  assert.deepEqual(JSON.parse(ready('--completed-group','B').stdout).readyGroups,['A']);
+  assert.match(ready('--completed-group','A').stderr,/Unmet/);
+  assert.match(ready('--active-group','B','--completed-group','B').stderr,/conflicting/);
+  assert.match(ready('--active-group','absent').stderr,/Unknown/);
   const secondRecord = JSON.parse(fs.readFileSync(records[1]));
   writeJson(records[1], { ...secondRecord, dependsOn: ['A'] });
   const preflight = f.run('--brief', ...records.flatMap(file => ['--assignment', file]));
   assert.equal(preflight.status, 1);
   assert.match(JSON.parse(preflight.stdout).firstIssue, /dependency cycle/);
+  assert.equal(JSON.parse(dispatch().stdout).dispatchOrder, undefined);
 });
 
 test('multi-template publication checks final names as well as staging visibility', t => {

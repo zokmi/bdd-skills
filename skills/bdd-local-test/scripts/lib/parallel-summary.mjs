@@ -537,22 +537,27 @@ function writeSummary(dir, summary) {
   return json;
 }
 
-export function briefSummary(summary, dir, allNonPassing) {
+export function briefSummary(summary, dir, allNonPassing, { offset = 0, limit: size = 3, status: filter } = {}) {
   const { runId, eligibleForReview, counts, issues } = summary;
   const brief = {
     runId, eligibleForReview, counts, issueCount: issues.length, firstIssue: issues[0], summaryPath: path.join(dir, 'summary.json'),
   };
-  const total = counts.failed + counts.blocked + counts['not-run'];
+  const total = filter ? counts[filter] : counts.failed + counts.blocked + counts['not-run'];
+  if (filter) brief.status = filter;
   if (issues.length || !total) return brief;
 
-  const limit = allNonPassing ? total : Math.min(total, 3);
+  if (offset >= total) throw new Error('Offset outside non-passing results');
+  const limit = allNonPassing ? total : Math.min(total - offset, size);
+  if (offset) brief.offset = offset;
   const groups = new Map();
   brief.nonPassing = [];
-  if (total > limit) brief.omitted = total - limit;
+  if (total > limit + offset) brief.omitted = total - limit - offset;
+  let skip = offset;
   let shown = 0;
   for (const rows of [summary.scenarios, summary.engineeringChecks ?? []]) {
     for (const row of rows) {
-      if (row.status === 'passed') continue;
+      if (row.status === 'passed' || (filter && row.status !== filter)) continue;
+      if (skip) { skip--; continue; }
       const { groupId, kind, feature, path: sourcePath, id, status } = row;
       let group = groups.get(groupId);
       if (!group) {
@@ -578,12 +583,74 @@ export function briefSummary(summary, dir, allNonPassing) {
   return brief;
 }
 
+function pageNumber(values, name, minimum) {
+  if (!values) return;
+  const n = Number(values[0]);
+  if (values.length !== 1 || !Number.isSafeInteger(n) || n < minimum || String(n) !== values[0]) {
+    throw new Error('Invalid --' + name);
+  }
+  return n;
+}
+
 export function parallelSummary(args) {
   try {
     const { values } = parseArgs({ args, options: {
       assignment: { type: 'string', multiple: true, default: [] }, plan: { type: 'string' }, 'output-dir': { type: 'string' },
-      brief: { type: 'boolean' }, 'all-non-passing': { type: 'boolean' },
+      'read-summary': { type: 'string', multiple: true }, sha256: { type: 'string', multiple: true },
+      status: { type: 'string', multiple: true }, offset: { type: 'string', multiple: true },
+      limit: { type: 'string', multiple: true }, brief: { type: 'boolean' }, 'all-non-passing': { type: 'boolean' },
     } });
+    const limit = pageNumber(values.limit, 'limit', 1);
+    if (limit && values['all-non-passing']) throw new Error('--limit conflicts with --all-non-passing');
+    if (values['read-summary'] || values.sha256 || values.offset || values.status) {
+      const status = values.status?.[0];
+      if (values.status && (values.status.length !== 1 || !['failed','blocked','not-run'].includes(status))) {
+        throw new Error('--status requires failed, blocked or not-run');
+      }
+      const offset = pageNumber(values.offset, 'offset', 0);
+      const files = values['read-summary'];
+      if (files?.length !== 1 || !files[0].trim() || values.sha256?.length !== 1 ||
+          !/^[a-f0-9]{64}$/i.test(values.sha256[0]) || values.assignment.length ||
+          values.plan !== undefined || values['output-dir'] !== undefined || values['all-non-passing']) {
+        throw new Error('Use --read-summary with --sha256 and optional --offset or --limit only');
+      }
+      const file = path.resolve(files[0]);
+      const bytes = fs.readFileSync(file);
+      const sha256 = createHash('sha256').update(bytes).digest('hex');
+      if (sha256 !== values.sha256[0].toLowerCase()) throw new Error('Summary SHA-256 mismatch');
+      const data = JSON.parse(new TextDecoder('utf8', { fatal: true }).decode(bytes));
+      if (!Array.isArray(data?.issues) || !Array.isArray(data.groups) || !Array.isArray(data.scenarios) ||
+          typeof data.eligibleForReview !== 'boolean' || typeof data.runId !== 'string' ||
+          !Object.keys(statusFields).every(k => Number.isSafeInteger(data.counts?.[k]) && data.counts[k] >= 0)) {
+        throw new Error('Invalid summary');
+      }
+      if (data.contractVersion !== 1 || (data.engineeringChecks !== undefined && !Array.isArray(data.engineeringChecks)) ||
+          data.issues.some(issue => typeof issue !== 'string')) throw new Error('Invalid summary version or rows');
+      const actual = counts();
+      for (const rows of [data.scenarios, data.engineeringChecks ?? []]) {
+        for (const row of rows) {
+          if (typeof row?.status !== 'string' || !Object.hasOwn(actual, row.status)) throw new Error('Invalid summary status');
+          actual[row.status]++;
+        }
+      }
+      const total = data.scenarios.length + (data.engineeringChecks?.length ?? 0);
+      if (!isDeepStrictEqual(data.counts, actual) ||
+          data.eligibleForReview !== (total > 0 && !data.issues.length && actual.passed === total)) {
+        throw new Error('Inconsistent summary counts or eligibility');
+      }
+      if (status && data.issues.length) throw new Error('Resolve adoption issues before filtering by status');
+      const start = offset ?? 0;
+      if (start && start >= (status ? actual[status] : data.issues.length || total - actual.passed)) throw new Error('Offset outside summary');
+      const page = briefSummary(data, path.dirname(file), false, { offset, limit, status });
+      if (data.issues.length) {
+        delete page.firstIssue;
+        page.issues = data.issues.slice(start, start + (limit ?? 3));
+        page.offset = start;
+        page.omitted = data.issues.length - start - page.issues.length;
+      }
+      console.log(JSON.stringify({ ...page, summaryPath: file, sha256 }));
+      return data.issues.length ? 1 : 0;
+    }
     if ((!values.assignment.length && !values.plan) || values.assignment.some(file => !file) || values.plan === '' || !values['output-dir']) {
       throw new Error('Expected --assignment or --plan, and --output-dir.');
     }
@@ -591,8 +658,12 @@ export function parallelSummary(args) {
     if (fs.lstatSync(dir, { throwIfNoEntry: false })) throw new Error('OutputDir must be a new directory; existing summaries are never overwritten.');
     const summary = summarize(values.assignment, dir, values.plan);
     const json = writeSummary(dir, summary);
-    const compact = values.brief || values['all-non-passing'];
-    console.log(compact ? JSON.stringify(briefSummary(summary, dir, values['all-non-passing'])) : json);
+    const compact = limit || values.brief || values['all-non-passing'];
+    if (compact) {
+      const receipt = briefSummary(summary, dir, values['all-non-passing'], { limit });
+      if (limit) receipt.sha256 = createHash('sha256').update(json).update(EOL).digest('hex');
+      console.log(JSON.stringify(receipt));
+    } else console.log(json);
     return summary.issues.length ? 1 : 0;
   } catch (err) {
     console.error(err.message);

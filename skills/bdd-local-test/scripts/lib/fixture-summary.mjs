@@ -24,11 +24,14 @@ export function summarizeFixtures(reports, brief = false, expectedRun, explain =
 
 function summarize(reports, { brief, expectedRun, explain, conflictsOnly, countsOnly }) {
   const conflicts = conflictsOnly ? [] : null;
-  const entries = [];
+  const tally = countsOnly && !explain;
+  const entries = tally || conflictsOnly ? null : [];
+  let counted = 0, decided = 0;
   const veto = { excluded: true };
+  let borrowed = 0;
   let skipped = 0;
   const targets = new Map();
-  let scope;
+  let scope, lastTarget, tenants;
   let runId = expectedRun, source = 0;
   for (const report of reports) {
     source++;
@@ -37,13 +40,18 @@ function summarize(reports, { brief, expectedRun, explain, conflictsOnly, counts
     if (runId !== report.runId) throw new Error('Mixed fixture runs at report #' + source);
     for (let index = 0; index < report.items.length; index++) {
       const row = report.items[index];
-      const { target, tenant, type, id, origin, state, owner, proof, decision } = row ?? {};
-      if (!valid(id) || !origins.has(origin) || !states.has(state)) {
+      const { target, tenant, type, id, origin, state, decision } = row ?? {};
+      const createdHere = origin === 'created';
+      if ((!createdHere && origin !== 'borrowed' && !origins.has(origin)) || (state !== 'ready' && !states.has(state))) {
         throw new Error('Invalid fixture item at index ' + index + ' in report #' + source);
       }
-      if (decision !== undefined && !decisions.has(decision)) throw new Error('Invalid decision at index ' + index + ' in report #' + source);
+      const flag = decision === undefined ? 0 : decisions.get(decision);
+      if (flag === undefined) throw new Error('Invalid decision at index ' + index + ' in report #' + source);
       if (!scope || scope.target !== target || scope.tenant !== tenant || scope.type !== type) {
-        let tenants = targets.get(target);
+        if (lastTarget !== target) {
+          tenants = targets.get(target);
+          lastTarget = target;
+        }
         let types = tenants?.get(tenant);
         scope = types?.get(type);
         if (!scope) {
@@ -54,10 +62,29 @@ function summarize(reports, { brief, expectedRun, explain, conflictsOnly, counts
           types.set(type, scope);
         }
       }
+      // Every stored key has passed exact string validation. Even vetoed rows
+      // still validate their own origin, state and decision above.
       let entry = scope.items.get(id);
-      if (entry?.excluded && !explain) continue;
-      const flag = decision === undefined ? 0 : decisions.get(decision);
-      const eligible = origin === 'created' && state === 'ready' && valid(owner) && valid(proof);
+      if (!entry && !valid(id)) throw new Error('Invalid fixture item at index ' + index + ' in report #' + source);
+      if (entry === veto || (entry?.excluded && !explain)) continue;
+      if (!conflictsOnly && !createdHere && (!entry || explain)) {
+        // This is the highest-priority veto. No later evidence can change it.
+        scope.items.set(id, veto);
+        if (!entry) {
+          if (explain) borrowed++;
+          skipped++;
+        } else {
+          entry.excluded = true;
+          entry.reason = 5;
+          entry.owner = entry.proof = undefined;
+        }
+        continue;
+      }
+      const created = createdHere && state === 'ready';
+      const { owner, proof } = row;
+      const sameProof = created && entry && !conflictsOnly && !entry.excluded &&
+        entry.owner === owner && entry.proof === proof;
+      const eligible = created && (sameProof || (valid(owner) && valid(proof)));
       if (!conflictsOnly && !explain && !eligible && !entry) {
         // An initial veto is final, but later occurrences must still be validated.
         scope.items.set(id, veto);
@@ -71,8 +98,24 @@ function summarize(reports, { brief, expectedRun, explain, conflictsOnly, counts
         if (flag) compareSource(conflicts, entry, 'decision', source, index, flag);
         continue;
       }
+      if (tally) {
+        if (!entry) {
+          counted++;
+          if (flag) decided++;
+          scope.items.set(id, { owner, proof, handled: flag });
+        } else if (!sameProof) {
+          if (entry.handled) decided--;
+          counted--;
+          skipped++;
+          scope.items.set(id, veto);
+        } else if (flag && !entry.handled) {
+          decided++;
+          entry.handled = flag;
+        }
+        continue;
+      }
       if (entry) {
-        if (!eligible || entry.owner !== owner || entry.proof !== proof) {
+        if (!sameProof) {
           entry.excluded = true;
           entry.owner = entry.proof = undefined;
         }
@@ -84,7 +127,7 @@ function summarize(reports, { brief, expectedRun, explain, conflictsOnly, counts
       }
       if (explain && entry.excluded) {
         // Prefer an explicit veto over a mismatch in proof, independent of group order.
-        const reason = origin !== 'created' ? 5 : state === 'in-use' ? 4 :
+        const reason = state === 'in-use' ? 4 :
           state === 'removed' || state === 'rolled-back' ? 3 : !eligible ? 2 : 1;
         entry.reason = Math.max(entry.reason ?? 0, reason);
       }
@@ -92,10 +135,13 @@ function summarize(reports, { brief, expectedRun, explain, conflictsOnly, counts
   }
   if (!source) throw new Error('No fixture reports');
   if (conflictsOnly) return { runId, conflicts };
+  if (tally) return { runId, total: counted + skipped, excluded: skipped, handled: decided,
+    needsQuestion: counted > decided, pendingCount: counted - decided };
   const pending = brief || countsOnly ? null : [];
   const groups = brief ? [] : null;
   const reasons = ['unused', 'conflict', 'unverified', 'gone', 'inUse', 'notCreated'];
   const breakdown = explain ? { excluded: {}, handled: {} } : null;
+  if (borrowed) breakdown.excluded.notCreated = borrowed;
   let excluded = skipped, handled = 0;
   for (const item of entries) {
     if (item.excluded || item.handled) {

@@ -2140,6 +2140,19 @@ test('preview counts remain plan-wide with a selected Feature and diagnostics', 
   read('--feature','a','--section','blockers');
   assert.deepEqual(JSON.parse(log.mock.calls[1].arguments[0]).counts,header.counts);
   assert.equal(reads.mock.callCount(),2);
+  read('--section','features','--section','requires-full-feature');
+  assert.deepEqual(JSON.parse(log.mock.calls[2].arguments[0]),{...header,features:['a'],requiresFullFeature:['a']});
+  read('--section','requires-full-feature');
+  assert.deepEqual(JSON.parse(log.mock.calls[3].arguments[0]),{...header,requiresFullFeature:['a']});
+  data.selected[0].feature = '';
+  assert.throws(()=>read(),/Feature/);
+  data.selected[0].feature = 'a';
   data.selected[0].scenarios = null;
   assert.throws(()=>read(),/計數來源/);
+});
+
+test('preview rejects duplicate receipt options before reading even when identical', t => {
+  const read = t.mock.method(fs,'readFileSync',()=>assert.fail());
+  for (const key of ['read-preview','sha256']) assert.throws(()=>qualityPlan(['--'+key,'x','--'+key+'=x']),/不可重複/);
+  assert.equal(read.mock.callCount(),0);
 });

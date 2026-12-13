@@ -10,7 +10,7 @@
 
 需要 Node.js 與 Git。[assignment](../schemas/assignment.schema.json)、[result](../schemas/result.schema.json)、[resource-release](../schemas/resource-release.schema.json) 為自包含 draft 2020-12 Schema。[核准清單 Schema](../schemas/approved-plan.schema.json) 共用派工情境欄位，`parallel-plan`、`parallel-summary` 使用內附驗證器。
 
-每組只傳採用的 attempt。工具讀核准清單、派工檔、同目錄的 `result.json` 及引用的紀錄與證據。`--output-dir` 須為新目錄且與各組輸出互不包含。所有模式都寫完整 `summary.json` 與 `SUMMARY.md`。
+每組只傳採用的 attempt。工具讀核准清單、派工檔、同目錄的 `result.json` 及引用的紀錄與證據。`--output-dir` 須為新目錄且與各組輸出互不包含。建立彙總時寫入完整 `summary.json` 與 `SUMMARY.md`。選讀既有原件只帶路徑、雜湊與查詢選項，不指定輸出目錄。
 
 ```sh
 node "<skill 目錄>/scripts/bdd.mjs" parallel-summary --brief --plan "<本輪>/approved-plan.json" --assignment "<A組輸出>/coordination/attempt-1/assignment.json" --assignment "<B組輸出>/coordination/attempt-1/assignment.json" --output-dir "<本輪輸出>/summary-R1"
@@ -39,3 +39,13 @@ node $cli parallel-summary --brief --plan $plan @assignmentArgs --output-dir ./s
 ```sh
 node --test "<skill 目錄>/tests/parallel-contracts.test.mjs" "<skill 目錄>/tests/parallel-summary.test.mjs"
 ```
+
+## 分頁讀取既有彙總
+
+只需前幾筆未通過項目時，可用 `--limit 5` 代替 `--brief` 的預設三筆。先列情境再列工程項目，略過已通過項目。不可同時要求 `--all-non-passing`。
+
+建立時指定 `--limit` 可一併取得 summary.json 的 sha256。後續用 `parallel-summary --read-summary <summaryPath> --sha256 <sha256> --offset 3 --limit 3` 唯讀下一頁。offset 從零起算，只計未通過列。此查詢不重驗現況，原件變更時停止。
+
+有採認問題時，`--read-summary` 的 offset 與 limit 改以問題列計算，回傳 issues、omitted 並維持退出碼 1。先解決採認問題，不把這份結果當作已通過。讀取時核對格式、各狀態筆數及可審核標記。
+
+沒有採認問題時，加 `--status failed`、`--status blocked` 或 `--status not-run` 精準取回一種狀態。offset 與 omitted 僅計該狀態，counts 保留全案數量。

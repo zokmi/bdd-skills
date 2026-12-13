@@ -577,7 +577,8 @@ test('recorded worktrees retain rollback, untracked and scenario deltas across s
 test('records concurrent rounds without losing BOM-prefixed legacy data or top-level fields', async t => {
   const { repo, output, run, base, args, git } = fixture(t);
   const file = path.join(output, 'verification.json');
-  assert.equal(run(2, '--check').verdict, 'no-record');
+  const verify = localVerification(t, repo, output);
+  assert.equal((await verify(2, '--check')).verdict, 'no-record');
   fs.writeFileSync(file, '\uFEFF' + JSON.stringify({ source: 'legacy', rounds: [{ note: 'preserve' }] }));
   const notes = ['one', 'two', 'three'];
   const outputs = await Promise.all(notes.map((note, i) => runAsync(process.execPath,
@@ -604,7 +605,7 @@ test('records concurrent rounds without losing BOM-prefixed legacy data or top-l
   }
   delete doc.rounds.at(-1).scenarios;
   fs.writeFileSync(file, JSON.stringify(doc));
-  assert.equal(run(0, '--check').verdict, 'current');
+  assert.equal((await verify(0, '--check')).verdict, 'current');
   const malformed = '{"rounds":{}}';
   fs.writeFileSync(file, malformed);
   fs.writeFileSync(path.join(repo, 'new.js'), 'a different candidate');
@@ -645,7 +646,7 @@ test('brief checks retain the recorded outcome and return full diagnostics when 
   git('commit', '-qm', 'first change');
   fs.writeFileSync(source, 'second');
   git('commit', '-qam', 'second change');
-  const round = run(0, '--record', '--base', base, '--passed', '2', '--failed', '1');
+  const round = await verify(0, '--record', '--base', base, '--passed', '2', '--failed', '1');
   const selected = ['--index', '0', '--head', round.head.toUpperCase()];
   for (const args of [['--record', ...selected], ['--check', '--index', '0'], ['--check', '--index', '01', '--head', round.head],
     ['--check', '--index', '1', '--head', round.head], ['--check', '--index', '0', '--head', base]]) {
@@ -655,7 +656,7 @@ test('brief checks retain the recorded outcome and return full diagnostics when 
   const corrected = { ...round, result: { ...round.result, passed: 3, failed: 0 } };
   const history = JSON.stringify({ rounds: [round, corrected] });
   fs.writeFileSync(verificationPath, history);
-  const first = run(0, '--check', '--brief', ...selected);
+  const first = await check(0, '--brief', ...selected);
   assert.equal(first.roundIndex, 0);
   assert.equal(first.verificationPath, verificationPath);
   assert.equal(first.recorded.result.failed, 1);
@@ -788,7 +789,7 @@ test('records scoped scenario IDs and tracks dirty, new and changed features fro
   git('commit', '-qm', 'features');
   const record = ['--record', '--base', base, '--changed-scenarios', first,
     '--regression-scenarios', second + '::OR-05', '--passed', '3'];
-  const initial = run(0, ...record);
+  const initial = await verify(0, ...record);
   const [firstBlob, secondBlob] = git('rev-parse', 'HEAD:' + first, 'HEAD:' + second).split(/\r?\n/);
   assert.deepEqual(initial.scenarios, [
     { path: first, role: 'changed', ids: ['OR-01', 'OR-02'], blob: firstBlob },
@@ -971,16 +972,17 @@ test('historical record batches unique Feature blobs and preserves scenario role
   }
 });
 
-test('captured out-of-scope working changes still require a rerun after cleanup', t => {
-  const { repo, base, run } = fixture(t);
+test('captured out-of-scope working changes still require a rerun after cleanup', async t => {
+  const { repo, base, output } = fixture(t);
+  const verify = localVerification(t, repo, output);
   const extra = path.join(repo, 'local-settings.json');
   fs.writeFileSync(extra, '{}');
-  const round = run(0, '--record', '--capture-revision', '--base', base);
+  const round = await verify(0, '--record', '--capture-revision', '--base', base);
   assert.equal(round.revision.head, base);
   assert.match(round.revision.dirtySha256, /^[a-f0-9]{64}$/);
   assert.deepEqual(round.dirtyPaths, []);
   fs.unlinkSync(extra);
-  assert.equal(run(1, '--check').verdict, 'rerun');
+  assert.equal((await verify(1, '--check')).verdict, 'rerun');
 });
 
 test('same resolved commits skip empty Git ranges and keep working, staged and explicit scopes', t => {
@@ -1166,7 +1168,7 @@ test('verification records named engineering checks without feature files and ke
 });
 
 test('engineering assignment binds selected source paths to this checkout even with an empty commit range', async t => {
-  const { output, repo, git, run, args, base } = fixture(t);
+  const { output, repo, git, args, base } = fixture(t);
   const verify = localVerification(t, repo, output);
   const assignment = contractExample('assignment');
   const check = (id, file) => ({ id, path: file, action: 'Inspect source', expected: 'Matches config', evidence: 'Log' });
@@ -1183,22 +1185,20 @@ test('engineering assignment binds selected source paths to this checkout even w
   save();
   const flags = ['--record', '--base', head, '--engineering-check', 'OLD', '--engineering-check', 'CFG',
     '--engineering-assignment', file, '--passed', '2'];
-  function tracedRecord(label, expectedRootQueries) {
+  async function tracedRecord(label, expectedRootQueries) {
     const trace = path.join(output, label + '.jsonl');
-    const text = execFileSync(process.execPath, args(...flags), {
-      cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_TRACE2_EVENT: trace },
-    });
+    const recorded = await localVerification(t, repo, output, trace)(0, ...flags);
     const commands = fs.readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
       .filter(event => event.event === 'start').map(event => event.argv);
     const roots = commands.filter(argv => argv.at(-2) === 'rev-parse' && argv.at(-1) === '--show-toplevel');
     assert.equal(roots.length, expectedRootQueries, JSON.stringify(roots));
-    return JSON.parse(text);
+    return recorded;
   }
-  const round = tracedRecord('root', 0);
+  const round = await tracedRecord('root', 0);
   assert.deepEqual(round.engineeringSources, [{ id: 'OLD', path: 'readme' }, { id: 'CFG', path: 'config.yml' }]);
   assert.deepEqual(round.files, { readme: null, 'config.yml': configBlob });
   assert.deepEqual(round.fileModes, { readme: null, 'config.yml': '100644' });
-  assert.equal(run(0, '--check').verdict, 'current');
+  assert.equal((await verify(0, '--check')).verdict, 'current');
   fs.writeFileSync(path.join(repo, 'other.yml'), 'unselected');
   git('add', 'other.yml');
   git('commit', '-qm', 'change unselected');
@@ -1215,7 +1215,7 @@ test('engineering assignment binds selected source paths to this checkout even w
   fs.mkdirSync(nested);
   assignment.target.workDir = nested;
   save();
-  assert.deepEqual(tracedRecord('nested', 1).dirtyPaths, ['config.yml']);
+  assert.deepEqual((await tracedRecord('nested', 1)).dirtyPaths, ['config.yml']);
   git('restore', '--', 'config.yml');
   assert.equal((await verify(1, '--check')).verdict, 'rerun');
   const recordFile = path.join(output, 'verification.json');
@@ -1330,4 +1330,10 @@ test('verification-round batches scoped IDs in source order and refuses partial 
   assert.equal(read.mock.callCount(),1);
   assert.throws(()=>query(...a,...b,'--scenario','C'),/b C/);
   assert.equal(log.mock.callCount(),1);
+});
+
+test('verification-round rejects ambiguous receipt inputs before file access', t => {
+  const read = t.mock.method(fs,'readFileSync',()=>assert.fail());
+  for (const key of ['file','index','head','expand-rerun']) assert.throws(()=>readVerificationRound(['--'+key,'a','--'+key+'=b']),/不可重複/);
+  assert.equal(read.mock.callCount(),0);
 });
