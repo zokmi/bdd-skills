@@ -11,7 +11,7 @@ export function check(argsIn, runCompose = spawnSync) {
   const { values: v, tokens } = parseArgs({ args: argsIn, tokens: true, options: {
     file: { ...many, short: 'f' }, profile: many, 'env-file': many, 'project-directory': string,
     'project-name': { ...string, short: 'p' }, service: many, publish: many,
-    internal: { type: 'boolean' }, dependencies: { type: 'boolean' }, 'startup-order': { type: 'boolean' }, 'compose-bin': string, upstream: many, volume: many, 'volume-ro': many, 'volume-rw': many, image: many, 'expect-project': string,
+    internal: { type: 'boolean' }, dependencies: { type: 'boolean' }, 'startup-order': { type: 'boolean' }, 'wait-conditions': { type: 'boolean' }, 'compose-bin': string, upstream: many, volume: many, 'volume-ro': many, 'volume-rw': many, image: many, 'expect-project': string,
   } });
   const single = new Set();
   for (const { name } of tokens) {
@@ -83,12 +83,14 @@ export function check(argsIn, runCompose = spawnSync) {
       throw new Error(group.service + ': ' + error.message);
     }
   });
-  if (v.dependencies || v['startup-order']) {
+  if (v.dependencies || v['startup-order'] || v['wait-conditions']) {
+    const waitConditions = v['wait-conditions'] ? [] : null;
     const graph = v['startup-order'] && new Map();
     const queue = new Set(v.service);
     const additional = [];
     for (const id of queue) {
       if (graph) graph.set(id, new Set());
+      const waits = waitConditions && new Map();
       for (const [dependency, optional, condition] of dependencies(config.services[id], id)) {
         if (!Object.hasOwn(config.services, dependency)) {
           if (optional) continue;
@@ -107,11 +109,16 @@ export function check(argsIn, runCompose = spawnSync) {
             throw new Error(id + ': invalid or disabled healthcheck on ' + dependency);
           }
         }
+        // Explicit depends_on precedes implicit links to the same service.
+        if (waits && !waits.has(dependency)) waits.set(dependency, {
+          service: id, dependency, condition: condition ?? 'service_started', optional,
+        });
         if (graph) graph.get(id).add(dependency);
         if (queue.has(dependency)) continue;
         queue.add(dependency);
         additional.push(dependency);
       }
+      if (waits) for (const wait of waits.values()) waitConditions.push(wait);
     }
     for (const id of additional) {
       reserveName(id);
@@ -123,7 +130,7 @@ export function check(argsIn, runCompose = spawnSync) {
         endpoints.add(endpoint);
       }
     }
-    return { services: results, additional, ...(graph && { startupOrder: startupOrder(graph) }) };
+    return { services: results, additional, ...(waitConditions && { waitConditions }), ...(graph && { startupOrder: startupOrder(graph) }) };
   }
   return groups.length === 1 ? results[0] : results;
 }
