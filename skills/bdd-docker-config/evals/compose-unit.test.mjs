@@ -17,3 +17,23 @@ test('reject invalid and conflicting parameters without starting Docker', () => 
   ]) assert.throws(() => check(args, run), /Repeated|Missing|Conflicting|Invalid/);
   assert.equal(calls, 0);
 });
+
+test('one config per batch with independent bindings, atomic failures and ordered receipts', () => {
+  let calls = 0;
+  const run = (cmd, args) => {
+    calls++;
+    assert.deepEqual(args, ['compose', '--file=compose.yml', '--file=add.yml', 'config', '--format', 'json']);
+    return ok({ api: {}, ui: { ports: [{ host_ip: '127.0.0.2', published: '80', target: 8080 }] } });
+  };
+  const bind = ['--publish', '127.0.0.2:80:8080'];
+  const ui = [...flags, '-f', 'add.yml', ...bind];
+  const batch = [...ui, '--service', 'api', '--internal'];
+  assert.deepEqual(check(batch, run).map(row => row.service), ['ui', 'api']);
+  assert.equal(calls, 1);
+  assert.throws(() => check([...batch, '--service', 'unknown', '--internal'], run), /unknown: Service missing/);
+  assert.throws(() => check([...batch, '--service', 'api'], run), /Repeated service/);
+  assert.throws(() => check([...ui, '--service', 'api', ...bind], run), /Repeated host/);
+  assert.throws(() => check(['--internal', ...batch], run), /before/);
+  assert.equal(calls, 2);
+  assert.equal(check(['--internal', ...flags, '-f', 'add.yml'].map(arg => arg === 'ui' ? 'api' : arg), run).service, 'api');
+});

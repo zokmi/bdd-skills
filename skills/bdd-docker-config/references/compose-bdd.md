@@ -28,3 +28,5 @@ node "<bdd-docker-config 目錄>/scripts/check-compose.mjs" -f compose.yaml -f c
 `--publish` 用本輪 loopback IP、有效宿主埠與容器埠，含多個 TCP 映射時逐一列出。無發布埠的內部服務改用 `--internal`。工具只呼叫 `docker compose config --format json`，獨立版可指定可信的 `--compose-bin` 執行檔。成功只印服務與對應埠。退出碼 2 時排除解析、服務、額外綁定或不支援的網路模式等問題後再驗。
 
 已知上游由容器環境變數提供時，用 `--upstream` 逐項核對非敏感網址，勿帶密碼、查詢字串或 token。另在本機核對其他上游、volume、秘密來源、建置入口與健康檢查。預設 profile 未載入的服務不會出現在結果內，另驗會用到的 profile。保留檔案順序、profile、檢查結論與脫敏後的端點，禁止貼出插值後的完整 JSON。容器啟動後仍須核對實際路由與版本。
+
+相同設定的多個服務可在同一命令依序指定，例如 `--service portal --publish 127.0.0.19:15200:8080 --service api --internal`。每組從 `--service` 開始。只解析一次，按指定順序回傳陣列。任一組失敗時整批不輸出回執。

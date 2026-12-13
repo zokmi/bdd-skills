@@ -10,38 +10,32 @@ const port = value => /^[1-9]\d{0,4}$/.test(value) && Number(value) <= 65535;
 export function check(argsIn, runCompose = spawnSync) {
   const { values: v, tokens } = parseArgs({ args: argsIn, tokens: true, options: {
     file: { ...many, short: 'f' }, profile: many, 'env-file': many, 'project-directory': string,
-    'project-name': { ...string, short: 'p' }, service: string, publish: many,
+    'project-name': { ...string, short: 'p' }, service: many, publish: many,
     internal: { type: 'boolean' }, 'compose-bin': string, upstream: many,
   } });
   const single = new Set();
   for (const { name } of tokens) {
-    if (['file', 'profile', 'env-file', 'publish', 'upstream'].includes(name)) continue;
+    if (['file', 'service', 'internal', 'profile', 'env-file', 'publish', 'upstream'].includes(name)) continue;
     if (single.has(name)) throw new Error('Repeated Compose option: --' + name);
     single.add(name);
   }
   if (v['compose-bin'] !== undefined && !v['compose-bin'].trim()) throw new Error('Missing Compose executable');
-  if (!v.file?.length || !/^[a-zA-Z0-9._-]+$/.test(v.service ?? '') || !!v.publish === !!v.internal) {
-    throw new Error('Specify -f, --service and either --publish IP:HOST:TARGET or --internal');
+  if (!v.file?.length || !v.service?.length) throw new Error('Specify -f and --service');
+  const groups = v.service.map(service => ({ service }));
+  if (new Set(v.service).size !== groups.length) throw new Error('Repeated service');
+  let current = groups.length === 1 ? groups[0] : undefined;
+  let index = 0;
+  for (const { name, value } of tokens) {
+    if (name === 'service') current = groups[index++];
+    if (!['internal', 'publish', 'upstream'].includes(name)) continue;
+    if (!current) throw new Error('Place --service before its options in batch mode');
+    if (name === 'internal') {
+      if (current.internal) throw new Error('Repeated --internal');
+      current.internal = true;
+    } else (current[name] ??= []).push(value);
   }
   const endpoints = new Set();
-  for (const spec of v.publish ?? []) {
-    const [ip, host, target, ...extra] = spec.split(':');
-    if (extra.length || !isIPv4(ip) || !ip.startsWith('127.') || !port(host) || !port(target)) {
-      throw new Error('Expected an IPv4 loopback binding with two valid ports');
-    }
-    const endpoint = ip + ':' + host;
-    if (endpoints.has(endpoint)) throw new Error('Repeated host endpoint');
-    endpoints.add(endpoint);
-  }
-  const upstreams = new Map();
-  for (const input of v.upstream ?? []) {
-    const split = input.indexOf('=');
-    const name = input.slice(0, split), value = input.slice(split + 1);
-    if (split < 1 || !/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(name) || !/^https?:\/\//.test(value) ||
-        /[@?#\s\\]/.test(value) || !URL.canParse(value)) throw new Error('Invalid upstream URL or name');
-    if (upstreams.has(name) && upstreams.get(name) !== value) throw new Error('Conflicting upstream values');
-    upstreams.set(name, value);
-  }
+  for (const group of groups) group.upstreams = validate(group, endpoints);
   const args = v['compose-bin'] ? [] : ['compose'];
   for (const key of ['project-directory', 'project-name', 'env-file', 'file', 'profile']) {
     for (const value of [v[key]].flat()) {
@@ -61,9 +55,45 @@ export function check(argsIn, runCompose = spawnSync) {
   let config;
   try { config = JSON.parse(run.stdout); }
   catch { throw new Error('Compose did not return JSON'); }
+  const results = groups.map(group => {
+    try { return inspect(config, group); }
+    catch (error) {
+      if (groups.length === 1) throw error;
+      throw new Error(group.service + ': ' + error.message);
+    }
+  });
+  return groups.length === 1 ? results[0] : results;
+}
+
+function validate(v, endpoints) {
+  if (!/^[a-zA-Z0-9._-]+$/.test(v.service ?? '') || !!v.publish === !!v.internal) {
+    throw new Error('Specify -f, --service and either --publish IP:HOST:TARGET or --internal');
+  }
+  for (const spec of v.publish ?? []) {
+    const [ip, host, target, ...extra] = spec.split(':');
+    if (extra.length || !isIPv4(ip) || !ip.startsWith('127.') || !port(host) || !port(target)) {
+      throw new Error('Expected an IPv4 loopback binding with two valid ports');
+    }
+    const endpoint = ip + ':' + host;
+    if (endpoints.has(endpoint)) throw new Error('Repeated host endpoint');
+    endpoints.add(endpoint);
+  }
+  const upstreams = new Map();
+  for (const input of v.upstream ?? []) {
+    const split = input.indexOf('=');
+    const name = input.slice(0, split), value = input.slice(split + 1);
+    if (split < 1 || !/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(name) || !/^https?:\/\//.test(value) ||
+        /[@?#\s\\]/.test(value) || !URL.canParse(value)) throw new Error('Invalid upstream URL or name');
+    if (upstreams.has(name) && upstreams.get(name) !== value) throw new Error('Conflicting upstream values');
+    upstreams.set(name, value);
+  }
+  return upstreams;
+}
+
+function inspect(config, v) {
   const service = Object.hasOwn(config?.services ?? {}, v.service) && config.services[v.service];
   if (!service) throw new Error('Service missing from effective Compose configuration. Check files and profiles.');
-  for (const [name, value] of upstreams) {
+  for (const [name, value] of v.upstreams) {
     if (service.environment?.[name] !== value) throw new Error('Expected upstream does not match the service environment');
   }
   if (service.network_mode === 'host' || service.network_mode?.match(/^(container|service):/)) {
