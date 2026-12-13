@@ -140,3 +140,13 @@ test('conflicts-only locates contradictory evidence and decisions without disclo
   assert.deepEqual(JSON.parse(log.mock.calls[0].arguments[0]), { runId: 'batch1', conflicts:
     ['evidence','decision'].map(kind => ({ kind, first: { report: 1, index: 0 }, other: { report: 2, index: 1 } })) });
 });
+
+test('report conflicts in discovery order even across scopes and retire each source independently', () => {
+  const busy = { ...row, state: 'in-use' };
+  const b = { ...row, tenant: 'other' };
+  const docs = [report(busy, row, b, { ...b, proof: 'b' }, { ...row, owner: 'x' },
+    { ...busy, decision: 'asked' }, { ...row, decision: 'keep' }, { ...row, decision: 'remove' })];
+  const result = summarizeFixtures(docs, false, 'batch1', false, true);
+  assert.deepEqual(result.conflicts.map(c => [c.kind, c.first.index, c.other.index]),
+    [['evidence', 2, 3], ['evidence', 1, 4], ['decision', 5, 6]]);
+});

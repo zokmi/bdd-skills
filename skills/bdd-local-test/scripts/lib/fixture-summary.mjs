@@ -7,6 +7,17 @@ const decisions = new Map([['keep', 1], ['remove', 2], ['asked', 4]]);
 const origins = new Set(['created', 'existing', 'borrowed', 'unknown']);
 const states = new Set(['ready', 'in-use', 'removed', 'rolled-back', 'unknown']);
 
+// An absent key has no source yet. Null retires the key after its first conflict.
+function compareSource(conflicts, entry, kind, report, index, value, proof) {
+  const first = entry[kind];
+  if (first === undefined) {
+    entry[kind] = { report, index, value, proof };
+  } else if (first && (first.value !== value || first.proof !== proof)) {
+    conflicts.push({ kind, first: { report: first.report, index: first.index }, other: { report, index } });
+    entry[kind] = null;
+  }
+}
+
 export function summarizeFixtures(reports, brief = false, expectedRun, explain = false, conflictsOnly = false) {
   const conflicts = conflictsOnly ? [] : null;
   const entries = [];
@@ -42,17 +53,10 @@ export function summarizeFixtures(reports, brief = false, expectedRun, explain =
       const flag = decision === undefined ? 0 : decisions.get(decision);
       const eligible = origin === 'created' && state === 'ready' && valid(owner) && valid(proof);
       if (conflictsOnly) {
-        const at = { report: source, index };
-        const previous = entry?.origin;
-        if (previous) {
-          if (eligible && previous.created && !previous.evidenceConflict &&
-              (previous.created.owner !== owner || previous.created.proof !== proof)) previous.evidenceConflict = at;
-          if (flag && previous.decision && previous.decision.flag !== flag && !previous.decisionConflict) previous.decisionConflict = at;
-        }
-        const origin = previous ?? {};
-        if (eligible) origin.created ??= { at, owner, proof };
-        if (flag) origin.decision ??= { at, flag };
-        if (!entry) scope.items.set(id, { origin });
+        if (!eligible && !flag) continue;
+        if (!entry) scope.items.set(id, entry = {});
+        if (eligible) compareSource(conflicts, entry, 'evidence', source, index, owner, proof);
+        if (flag) compareSource(conflicts, entry, 'decision', source, index, flag);
         continue;
       }
       if (entry) {
@@ -72,15 +76,7 @@ export function summarizeFixtures(reports, brief = false, expectedRun, explain =
     }
   }
   if (!source) throw new Error('No fixture reports');
-  if (conflictsOnly) {
-    for (const tenants of targets.values()) for (const types of tenants.values()) for (const scope of types.values()) {
-      for (const { origin } of scope.items.values()) {
-        if (origin.evidenceConflict) conflicts.push({ kind: 'evidence', first: origin.created.at, other: origin.evidenceConflict });
-        if (origin.decisionConflict) conflicts.push({ kind: 'decision', first: origin.decision.at, other: origin.decisionConflict });
-      }
-    }
-    return { runId, conflicts };
-  }
+  if (conflictsOnly) return { runId, conflicts };
   const pending = brief ? null : [];
   const groups = brief ? [] : null;
   const reasons = ['unused', 'conflict', 'unverified', 'gone', 'inUse', 'notCreated'];
