@@ -43,3 +43,5 @@ node "<bdd-docker-config 目錄>/scripts/check-compose.mjs" -f compose.yaml -f c
 使用 `--dependencies` 時逐條核對等待條件。若要求 `service_healthy` 卻明確停用或寫錯健康檢查，先修正再啟動。未設定可能沿用映像，仍須確認執行中的就緒狀態。
 
 本機啟動須至少一個副本。多副本共用固定主機埠或容器名、相依服務在隔離或借用網路上發布埠時，先調整服務配置。
+
+需要規劃首案啟動時用 `--startup-order`，包含相依檢查，另列 `startupOrder`。各層可並行，共用服務只列一次。依實際就緒或完成條件放行下游，保留 Compose 自身排程，不逐層重啟。循環相依會停止輸出。

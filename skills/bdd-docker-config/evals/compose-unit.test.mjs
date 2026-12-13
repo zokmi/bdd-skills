@@ -146,3 +146,16 @@ test('reject inactive services and duplicate bindings before local scaling', () 
   for (const network_mode of ['none','container:other']) assert.throws(() => dep({ network_mode, ports }), /cannot publish/);
   assert.deepEqual(dep({ scale: 2 }).additional, ['db']);
 });
+
+test('layer shared services once and fail closed on cycles without changing ordinary receipts', () => {
+  const graph = { ui: { depends_on: { api: {}, cache: {}, opt: { required: false } }, links: ['api'] },
+    api: { depends_on: { db: {}, cache: {} } }, db: {}, cache: {} };
+  const run = () => ok(graph);
+  const order = () => check([...base, '--startup-order'], run).startupOrder;
+  assert.deepEqual(order(), [['cache','db'], ['api'], ['ui']]);
+  assert.ok(!('startupOrder' in check([...base, '--dependencies'], run)));
+  graph.db.ipc = 'service:api';
+  assert.throws(order, /cycle/);
+  graph.db.ipc = 'service:db';
+  assert.throws(order, /cycle/);
+});

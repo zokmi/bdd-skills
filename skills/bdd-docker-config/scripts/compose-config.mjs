@@ -11,7 +11,7 @@ export function check(argsIn, runCompose = spawnSync) {
   const { values: v, tokens } = parseArgs({ args: argsIn, tokens: true, options: {
     file: { ...many, short: 'f' }, profile: many, 'env-file': many, 'project-directory': string,
     'project-name': { ...string, short: 'p' }, service: many, publish: many,
-    internal: { type: 'boolean' }, dependencies: { type: 'boolean' }, 'compose-bin': string, upstream: many, volume: many, image: many, 'expect-project': string,
+    internal: { type: 'boolean' }, dependencies: { type: 'boolean' }, 'startup-order': { type: 'boolean' }, 'compose-bin': string, upstream: many, volume: many, image: many, 'expect-project': string,
   } });
   const single = new Set();
   for (const { name } of tokens) {
@@ -75,10 +75,12 @@ export function check(argsIn, runCompose = spawnSync) {
       throw new Error(group.service + ': ' + error.message);
     }
   });
-  if (v.dependencies) {
+  if (v.dependencies || v['startup-order']) {
+    const graph = v['startup-order'] && new Map();
     const queue = new Set(v.service);
     const additional = [];
     for (const id of queue) {
+      if (graph) graph.set(id, new Set());
       for (const [dependency, optional, condition] of dependencies(config.services[id], id)) {
         if (!Object.hasOwn(config.services, dependency)) {
           if (optional) continue;
@@ -97,6 +99,7 @@ export function check(argsIn, runCompose = spawnSync) {
             throw new Error(id + ': invalid or disabled healthcheck on ' + dependency);
           }
         }
+        if (graph) graph.get(id).add(dependency);
         if (queue.has(dependency)) continue;
         queue.add(dependency);
         additional.push(dependency);
@@ -111,9 +114,37 @@ export function check(argsIn, runCompose = spawnSync) {
         endpoints.add(endpoint);
       }
     }
-    return { services: results, additional };
+    return { services: results, additional, ...(graph && { startupOrder: startupOrder(graph) }) };
   }
   return groups.length === 1 ? results[0] : results;
+}
+
+function startupOrder(graph) {
+  const consumers = new Map();
+  let ready = [];
+  for (const [id, deps] of graph) {
+    if (!deps.size) ready.push(id);
+    for (const dep of deps) {
+      if (!consumers.has(dep)) consumers.set(dep, []);
+      consumers.get(dep).push(id);
+    }
+  }
+  const layers = [];
+  while (ready.length) {
+    layers.push(ready);
+    const next = [];
+    for (const id of ready) {
+      graph.delete(id);
+      for (const service of consumers.get(id) ?? []) {
+        const deps = graph.get(service);
+        deps.delete(id);
+        if (!deps.size) next.push(service);
+      }
+    }
+    ready = next;
+  }
+  if (graph.size) throw new Error('Dependency cycle blocks ' + graph.keys().next().value);
+  return layers;
 }
 
 // Include references even when the renderer does not synthesize depends_on.
