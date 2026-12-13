@@ -605,6 +605,27 @@ test('brief checks retain the recorded outcome and return full diagnostics when 
   fs.writeFileSync(source, 'second');
   git('commit', '-qam', 'second change');
   const round = run(0, '--record', '--base', base, '--passed', '2', '--failed', '1');
+  const selected = ['--index', '0', '--head', round.head.toUpperCase()];
+  for (const args of [['--record', ...selected], ['--check', '--index', '0'], ['--check', '--index', '01', '--head', round.head],
+    ['--check', '--index', '1', '--head', round.head], ['--check', '--index', '0', '--head', base]]) {
+    await assert.rejects(verificationCommand(['--dir', output, ...args]), /index|HEAD/i);
+  }
+  const original = fs.readFileSync(verificationPath);
+  const corrected = { ...round, result: { ...round.result, passed: 3, failed: 0 } };
+  const history = JSON.stringify({ rounds: [round, corrected] });
+  fs.writeFileSync(verificationPath, history);
+  const first = run(0, '--check', '--brief', ...selected);
+  assert.equal(first.roundIndex, 0);
+  assert.equal(first.verificationPath, verificationPath);
+  assert.equal(first.recorded.result.failed, 1);
+  assert.equal((await check(0, '--brief')).recorded.result.failed, 0);
+  fs.appendFileSync(source, 'temp');
+  const prior = await check(1, '--compact-rerun', ...selected);
+  assert.equal(prior.roundIndex, 0);
+  assert.equal(prior.roundSha256, createHash('sha256').update(JSON.stringify(round)).digest('hex'));
+  assert.equal(fs.readFileSync(verificationPath, 'utf8'), history);
+  fs.writeFileSync(verificationPath, original);
+  fs.writeFileSync(source, 'second');
   for (const verdict of ['current', 'still-valid']) {
     if (verdict === 'still-valid') git('commit', '--allow-empty', '-qm', 'later commit');
     const full = await check(0);

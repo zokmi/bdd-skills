@@ -2,7 +2,7 @@
 
 接續有 verification.json 的驗收、查舊報告或 cherry-pick／merge／跨 repo 同步後，在**目標 repo** 執行，`--dir` 可指向來源 repo 報告。此處的 `<skill 目錄>` 是插件內的 `skills/bdd-local-test`。僅合併 develop 依[合併檢核](develop-merge.md)。
 
-下列命令比對最後一輪。若指定較早輪次，依[指定輪次比對](../../bdd-verification-check/SKILL.md)用原索引與完整 HEAD 取出該輪；相同 HEAD 可有多次結果。
+預設比對最後一輪。指定輪次加 `--index <零起算索引> --head <完整受測 SHA>`，同 HEAD 的各輪以索引區別。只加 `--head` 時核對最後一輪。版本或索引不符以退出碼 2 停止。
 
 ```bash
 node "<skill 目錄>/scripts/bdd.mjs" verification --check --brief-rerun --dir "<輸出資料夾>"

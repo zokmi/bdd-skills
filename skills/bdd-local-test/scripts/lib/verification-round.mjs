@@ -29,6 +29,24 @@ export function readVerificationDocument(file) {
   return doc;
 }
 
+export function parseVerificationIndex(rawIndex, head) {
+  if (!fullCommit.test(head)) throw new Error('受測 HEAD 須為完整 Git SHA');
+  const index = Number(rawIndex);
+  if (!Number.isSafeInteger(index) || index < 0 || String(index) !== rawIndex) {
+    throw new Error('roundIndex 無效');
+  }
+  return index;
+}
+
+export function verifiedRound(rounds, index, head) {
+  if (index < 0 || index >= rounds.length) throw new Error('roundIndex 無效');
+  const recorded = rounds[index]?.head;
+  if (typeof recorded !== 'string' || recorded.toLowerCase() !== head.toLowerCase()) {
+    throw new Error('受測 HEAD 與回執不符');
+  }
+  return rounds[index];
+}
+
 async function expandRerun(file, exceptionsOnly) {
   const receipt = readJson(file);
   if (!receipt || typeof receipt !== 'object') throw new Error('需要 --compact-rerun 的 rerun 回執');
@@ -98,17 +116,13 @@ export function readVerificationRound(args) {
     throw new Error('--commit 須指定完整 SHA 並搭配 --part commits 或 commit-subjects');
   }
   if (!values.file || !values.head) throw new Error('請以 --file 與 --head 指定回執的驗證紀錄及受測 HEAD');
-  if (!fullCommit.test(values.head)) throw new Error('受測 HEAD 須為完整 Git SHA');
   if (values.part !== undefined && values.part !== 'round' && !Object.hasOwn(parts, values.part)) {
     throw new Error('--part 須為 round、result、counts、snapshot、commits、commit-subjects、scenarios、files 或 engineering');
   }
-  const index = Number(values.index);
-  if (!Number.isSafeInteger(index) || index < 0 || String(index) !== values.index) throw new Error('roundIndex 無效');
+  const index = parseVerificationIndex(values.index, values.head);
   const doc = readVerificationDocument(values.file);
   if (!doc) throw new Error('找不到驗證紀錄：' + values.file);
-  if (index >= doc.rounds.length) throw new Error('roundIndex 無效');
-  const round = doc.rounds[index];
-  if (typeof round?.head !== 'string' || round.head.toLowerCase() !== values.head.toLowerCase()) throw new Error('受測 HEAD 與回執不符');
+  const round = verifiedRound(doc.rounds, index, values.head);
   if (values.part === undefined || values.part === 'round') {
     console.log(JSON.stringify(round));
     return 0;

@@ -10,7 +10,7 @@ import { commit, repoRoot } from './git-changes.mjs';
 import { checkScenarioIds, readDeclaredScenarioIds } from './module-index.mjs';
 import { checkoutMetadata, git, repoIdentity, sameRemoteUrl, treeEntriesAt, dirtyPaths, selectedCommitPaths, testedChanges, commitInfo, mapCommits, reachableCommits } from './verification-git.mjs';
 import { captureWorktreeSnapshot, pinWorktreeSnapshot } from './worktree-snapshot.mjs';
-import { readVerificationDocument } from './verification-round.mjs';
+import { parseVerificationIndex, readVerificationDocument, verifiedRound } from './verification-round.mjs';
 export { readVerificationRound } from './verification-round.mjs';
 
 // Cooperating writers append under the same lock. Rename publishes the complete
@@ -380,11 +380,12 @@ export async function verificationCommand(args) {
   const flag = { type: 'boolean' };
   const { values: v } = parseArgs({ args, options: {
     dir: str, record: flag, check: flag, brief: flag, 'brief-rerun': flag, 'compact-rerun': flag, 'capture-revision': flag,
-    issue: str, base: str, commits: list, head: str, passed: str, failed: str,
+    issue: str, base: str, commits: list, head: str, index: str, passed: str, failed: str,
     blocked: str, 'not-run': str, note: str, 'changed-scenarios': list, 'regression-scenarios': list,
     'engineering-check': list, 'engineering-assignment': str, 'search-depth': str,
   } });
   if (!v.dir || Boolean(v.record) === Boolean(v.check)) throw new Error('請指定 --dir，並擇一指定 --record 或 --check');
+  if (v.index !== undefined && (!v.check || !v.head)) throw new Error('--index 須搭配 --check 與完整受測 --head');
   if (v['brief-rerun'] && !v.check) throw new Error('--brief-rerun 適用於 --check');
   if (v['compact-rerun'] && !v.check) throw new Error('--compact-rerun 適用於 --check');
   if (v.issue !== undefined && (!v.record || !/^\d+$/.test(v.issue))) throw new Error('--issue 須與 --record 一起指定數字單號');
@@ -401,18 +402,24 @@ export async function verificationCommand(args) {
     console.log(JSON.stringify(await record(file, v)));
     return 0;
   }
+  const selected = v.index === undefined ? undefined : parseVerificationIndex(v.index, v.head);
   const doc = readVerificationDocument(file);
   if (!doc) {
     console.log(JSON.stringify({ verdict: 'no-record', reasons: ['找不到 ' + file + '，視為從未記錄，須重新驗證'] }));
     return 2;
   }
   const depth = intOption(v['search-depth'] ?? '3000', 'search-depth');
-  const round = doc.rounds.at(-1);
+  const index = selected ?? doc.rounds.length - 1;
+  const round = v.head === undefined ? doc.rounds[index] : verifiedRound(doc.rounds, index, v.head);
   const brief = v.brief || v['brief-rerun'] || v['compact-rerun'];
   const result = await check(round, depth, brief);
   const output = brief && result.commits
-    ? briefCheck(result, v['brief-rerun'], file, doc.rounds.length - 1, v['compact-rerun'] ? round : undefined)
+    ? briefCheck(result, v['brief-rerun'], file, index, v['compact-rerun'] ? round : undefined)
     : result;
+  if (v.index !== undefined) {
+    output.verificationPath = path.resolve(file);
+    output.roundIndex = index;
+  }
   console.log(JSON.stringify(output));
   return result.verdict === 'rerun' ? 1 : 0;
 }
