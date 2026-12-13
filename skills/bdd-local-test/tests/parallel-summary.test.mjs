@@ -1143,3 +1143,15 @@ test('report-only evidence requires section contents and collects referenced loc
   }
   assert.throws(() => reportEvidence('## IC-01\n![screen](data:image/png;base64,AA==)'), /遮罩/);
 });
+
+test('brief summary limits cross scenario and engineering boundaries without reading skipped details', () => {
+  const summary = { counts:{failed:2,blocked:1,'not-run':0},issues:[],
+    scenarios:[{status:'failed',get id(){throw Error('skipped');}},{status:'passed'}],
+    engineeringChecks:[{groupId:'g',id:'B',status:'blocked'},{groupId:'g',id:'C',status:'failed'}],
+    groups:[{groupId:'g',result:'r'}] };
+  const page = briefSummary(summary,'.',false,{offset:1,limit:1});
+  assert.equal(page.nonPassing[0].items[0].id,'B');
+  assert.equal(page.omitted,1);
+  assert.equal(page.offset,1);
+  assert.throws(()=>briefSummary(summary,'.',false,{offset:3}),/Offset/);
+});

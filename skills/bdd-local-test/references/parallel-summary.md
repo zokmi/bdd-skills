@@ -39,3 +39,5 @@ node $cli parallel-summary --brief --plan $plan @assignmentArgs --output-dir ./s
 ```sh
 node --test "<skill 目錄>/tests/parallel-contracts.test.mjs" "<skill 目錄>/tests/parallel-summary.test.mjs"
 ```
+
+只需前幾筆未通過項目時，可用 `--limit 5` 代替 `--brief` 的預設三筆。先列情境再列工程項目，略過已通過項目。不可同時要求 `--all-non-passing`。

@@ -537,7 +537,7 @@ function writeSummary(dir, summary) {
   return json;
 }
 
-export function briefSummary(summary, dir, allNonPassing) {
+export function briefSummary(summary, dir, allNonPassing, { offset = 0, limit: size = 3 } = {}) {
   const { runId, eligibleForReview, counts, issues } = summary;
   const brief = {
     runId, eligibleForReview, counts, issueCount: issues.length, firstIssue: issues[0], summaryPath: path.join(dir, 'summary.json'),
@@ -545,14 +545,18 @@ export function briefSummary(summary, dir, allNonPassing) {
   const total = counts.failed + counts.blocked + counts['not-run'];
   if (issues.length || !total) return brief;
 
-  const limit = allNonPassing ? total : Math.min(total, 3);
+  if (offset >= total) throw new Error('Offset outside non-passing results');
+  const limit = allNonPassing ? total : Math.min(total - offset, size);
+  if (offset) brief.offset = offset;
   const groups = new Map();
   brief.nonPassing = [];
-  if (total > limit) brief.omitted = total - limit;
+  if (total > limit + offset) brief.omitted = total - limit - offset;
+  let skip = offset;
   let shown = 0;
   for (const rows of [summary.scenarios, summary.engineeringChecks ?? []]) {
     for (const row of rows) {
       if (row.status === 'passed') continue;
+      if (skip) { skip--; continue; }
       const { groupId, kind, feature, path: sourcePath, id, status } = row;
       let group = groups.get(groupId);
       if (!group) {
@@ -578,12 +582,23 @@ export function briefSummary(summary, dir, allNonPassing) {
   return brief;
 }
 
+function pageNumber(values, name, minimum) {
+  if (!values) return;
+  const n = Number(values[0]);
+  if (values.length !== 1 || !Number.isSafeInteger(n) || n < minimum || String(n) !== values[0]) {
+    throw new Error('Invalid --' + name);
+  }
+  return n;
+}
+
 export function parallelSummary(args) {
   try {
     const { values } = parseArgs({ args, options: {
       assignment: { type: 'string', multiple: true, default: [] }, plan: { type: 'string' }, 'output-dir': { type: 'string' },
-      brief: { type: 'boolean' }, 'all-non-passing': { type: 'boolean' },
+      limit: { type: 'string', multiple: true }, brief: { type: 'boolean' }, 'all-non-passing': { type: 'boolean' },
     } });
+    const limit = pageNumber(values.limit, 'limit', 1);
+    if (limit && values['all-non-passing']) throw new Error('--limit conflicts with --all-non-passing');
     if ((!values.assignment.length && !values.plan) || values.assignment.some(file => !file) || values.plan === '' || !values['output-dir']) {
       throw new Error('Expected --assignment or --plan, and --output-dir.');
     }
@@ -591,8 +606,8 @@ export function parallelSummary(args) {
     if (fs.lstatSync(dir, { throwIfNoEntry: false })) throw new Error('OutputDir must be a new directory; existing summaries are never overwritten.');
     const summary = summarize(values.assignment, dir, values.plan);
     const json = writeSummary(dir, summary);
-    const compact = values.brief || values['all-non-passing'];
-    console.log(compact ? JSON.stringify(briefSummary(summary, dir, values['all-non-passing'])) : json);
+    const compact = limit || values.brief || values['all-non-passing'];
+    console.log(compact ? JSON.stringify(briefSummary(summary, dir, values['all-non-passing'], { limit })) : json);
     return summary.issues.length ? 1 : 0;
   } catch (err) {
     console.error(err.message);
