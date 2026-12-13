@@ -20,7 +20,7 @@ node "<skill 目錄>/scripts/bdd.mjs" verification-round --file "<verificationPa
 
 同輪查多項時重複指定 `--part`，只讀一次原件並合併欄位。例如 `--part counts --part scenarios --path 訂單.feature --part engineering --check DB-01` 一次核對計數、指定情境與工程來源，也能併查提交。任一篩選落空時整批不輸出。
 
-`round` 單獨使用，`commits` 與 `commit-subjects` 擇一。用 `--path` 時只選 `files` 或 `scenarios` 其中一種。篩選 `files` 並加選 `result` 時，共用的 `dirtyPaths` 只列指定檔案。
+`round` 單獨使用，`commits` 與 `commit-subjects` 擇一。同時篩選兩類路徑可用 `--part scenarios --feature-path 訂單.feature --scenario ORD-02 --part files --file-path tool.sh`，兩個路徑選項各可重複，未篩選的投影保留全部資料。不可混用 `--path`。用 `--path` 時只選 `files` 或 `scenarios` 其中一種。篩選 `files` 並加選 `result` 時，共用的 `dirtyPaths` 只列指定檔案。
 
 ## 還原精簡比對
 

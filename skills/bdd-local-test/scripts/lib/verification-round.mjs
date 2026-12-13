@@ -99,6 +99,7 @@ export function readVerificationRound(args) {
   const string = { type: 'string' };
   const { values } = parseArgs({ args, options: {
     file: string, index: string, head: string, part: { type: 'string', multiple: true },
+    'feature-path': { type: 'string', multiple: true }, 'file-path': { type: 'string', multiple: true },
     scenario: { type: 'string', multiple: true },
     check: { type: 'string', multiple: true }, path: { type: 'string', multiple: true }, commit: { type: 'string', multiple: true },
     'expand-rerun': string, 'exceptions-only': { type: 'boolean' },
@@ -123,9 +124,18 @@ export function readVerificationRound(args) {
   if (values.path && selectedParts.has('files') === selectedParts.has('scenarios')) {
     throw new Error('--path 須搭配 --part files 或 scenarios，兩者擇一');
   }
+  function pathsFor(part, key) {
+    const explicit = values[key];
+    if (explicit && (!selectedParts.has(part) || values.path || explicit.some(name => !name.trim()))) {
+      throw new Error('--' + key + ' 須指定非空路徑並搭配 --part ' + part + '，不可與 --path 混用');
+    }
+    const paths = explicit ?? (selectedParts.has(part) && values.path);
+    return paths ? new Set(paths) : null;
+  }
+  const featurePaths = pathsFor('scenarios', 'feature-path');
+  const filePaths = pathsFor('files', 'file-path');
   const ids = values.scenario && new Set(values.scenario);
-  if (ids && (!selectedParts.has('scenarios') || new Set(values.path).size !== 1 ||
-      !values.path[0].trim() || values.scenario.some(id => !id.trim()))) {
+  if (ids && (featurePaths?.size !== 1 || ![...featurePaths][0].trim() || values.scenario.some(id => !id.trim()))) {
     throw new Error('--scenario 須搭配 --part scenarios、單一 Feature 路徑及非空 ID');
   }
   if (values.commit && ((!selectedParts.has('commits') && !subjectsOnly) ||
@@ -170,8 +180,8 @@ export function readVerificationRound(args) {
     }
     if (round.engineeringSources) result.engineeringSources = round.engineeringSources.filter(row => selected.has(row.id));
   }
-  if (values.path && selectedParts.has('scenarios')) {
-    const paths = new Set(values.path);
+  if (featurePaths) {
+    const paths = featurePaths;
     const found = new Set();
     const missing = ids && new Set(ids);
     result.scenarios = (round.scenarios ?? []).filter(row => {
@@ -192,12 +202,13 @@ export function readVerificationRound(args) {
     for (const name of paths) {
       if (!found.has(name)) throw new Error('驗證輪次未記錄情境路徑：' + name);
     }
-    if (missing?.size) throw new Error('驗證輪次 ' + index + ' 未記錄情境：' + values.path[0] + ' ' + [...missing].join('、'));
-  } else if (values.path) {
+    if (missing?.size) throw new Error('驗證輪次 ' + index + ' 未記錄情境：' + [...featurePaths][0] + ' ' + [...missing].join('、'));
+  }
+  if (filePaths) {
     for (const entries of [round.files, round.fileModes]) {
       if (entries != null && (typeof entries !== 'object' || Array.isArray(entries))) throw new Error('驗證輪次的檔案版本須為路徑對照表');
     }
-    const paths = new Set(values.path);
+    const paths = filePaths;
     const files = Object.create(null);
     const modes = round.fileModes ? Object.create(null) : null;
     for (const name of paths) {
