@@ -51,3 +51,5 @@ node "<bdd-docker-config 目錄>/scripts/check-compose.mjs" -f compose.yaml -f c
 指定服務間會核對固定容器名，開啟相依檢查時也涵蓋間接相依。若與其他專案的執行中容器撞名，仍需另查引擎。
 
 需逐服務判斷何時放行時加 `--wait-conditions`，依 `waitConditions` 核對已啟動、健康或成功結束及是否可選。未啟用的可選服務略過。服務已啟動仍須核對業務端點。
+
+確認本輪同版實例與所有必要健康條件後，可在 `--startup-order` 重複加 `--ready-service db`。保留完整檢查及排序，`pendingOrder` 只列剩餘啟動批次。此為規劃資訊，不代替執行中探測或成功結束證據，也不改寫 Compose 行為。

@@ -188,3 +188,18 @@ test('report each active wait once with its effective condition', () => {
     ['ui','metrics','service_started',true], ['seed','db','service_started',false]]);
   assert.equal(check([...base, '--startup-order'], run).waitConditions, undefined);
 });
+
+test('reuse cuts only exclusive subtrees without bypassing full validation', () => {
+  const db = {};
+  const run = () => ok({ ui: { links: ['api','other'] }, api: { links: ['db','cache'] },
+    other: { links: ['cache'] }, cache: {}, db });
+  const args = [...base,'--startup-order','--ready-service','api'];
+  const result = check([...args,'--ready-service','api'], run);
+  assert.deepEqual(result.pendingOrder, [['cache'],['other'],['ui']]);
+  assert.deepEqual(result.reused, ['api']);
+  assert.deepEqual(check([...args,'--ready-service','ui'], run).pendingOrder, []);
+  assert.throws(() => check([...args,'--ready-service','typo'], run), /outside/);
+  assert.throws(() => check(args, () => ok({ ui: { depends_on: { api: { condition: 'service_completed_successfully' } } }, api: {} })), /completion/);
+  db.network_mode = 'host';
+  assert.throws(() => check(args, run), /host networking/);
+});
