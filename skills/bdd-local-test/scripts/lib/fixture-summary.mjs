@@ -31,7 +31,7 @@ function summarize(reports, { brief, expectedRun, explain, conflictsOnly, counts
   let borrowed = 0;
   let skipped = 0;
   const targets = new Map();
-  let scope;
+  let scope, lastTarget, tenants;
   let runId = expectedRun, source = 0;
   for (const report of reports) {
     source++;
@@ -40,14 +40,18 @@ function summarize(reports, { brief, expectedRun, explain, conflictsOnly, counts
     if (runId !== report.runId) throw new Error('Mixed fixture runs at report #' + source);
     for (let index = 0; index < report.items.length; index++) {
       const row = report.items[index];
-      const { target, tenant, type, id, origin, state, owner, proof, decision } = row ?? {};
-      if (!origins.has(origin) || !states.has(state)) {
+      const { target, tenant, type, id, origin, state, decision } = row ?? {};
+      const createdHere = origin === 'created';
+      if ((!createdHere && origin !== 'borrowed' && !origins.has(origin)) || (state !== 'ready' && !states.has(state))) {
         throw new Error('Invalid fixture item at index ' + index + ' in report #' + source);
       }
       const flag = decision === undefined ? 0 : decisions.get(decision);
       if (flag === undefined) throw new Error('Invalid decision at index ' + index + ' in report #' + source);
       if (!scope || scope.target !== target || scope.tenant !== tenant || scope.type !== type) {
-        let tenants = targets.get(target);
+        if (lastTarget !== target) {
+          tenants = targets.get(target);
+          lastTarget = target;
+        }
         let types = tenants?.get(tenant);
         scope = types?.get(type);
         if (!scope) {
@@ -63,11 +67,11 @@ function summarize(reports, { brief, expectedRun, explain, conflictsOnly, counts
       let entry = scope.items.get(id);
       if (!entry && !valid(id)) throw new Error('Invalid fixture item at index ' + index + ' in report #' + source);
       if (entry === veto || (entry?.excluded && !explain)) continue;
-      if (!conflictsOnly && explain && origin !== 'created') {
+      if (!conflictsOnly && !createdHere && (!entry || explain)) {
         // This is the highest-priority veto. No later evidence can change it.
         scope.items.set(id, veto);
         if (!entry) {
-          borrowed++;
+          if (explain) borrowed++;
           skipped++;
         } else {
           entry.excluded = true;
@@ -76,7 +80,8 @@ function summarize(reports, { brief, expectedRun, explain, conflictsOnly, counts
         }
         continue;
       }
-      const created = origin === 'created' && state === 'ready';
+      const created = createdHere && state === 'ready';
+      const { owner, proof } = row;
       const sameProof = created && entry && !conflictsOnly && !entry.excluded &&
         entry.owner === owner && entry.proof === proof;
       const eligible = created && (sameProof || (valid(owner) && valid(proof)));

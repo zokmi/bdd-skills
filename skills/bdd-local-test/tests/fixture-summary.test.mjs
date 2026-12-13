@@ -213,3 +213,16 @@ test('reuse validated keys only and still check every mutable field after a veto
     assert.equal(summarizeFixtures(docs,true,undefined,true).breakdown.excluded.unverified,1);
   }
 });
+
+test('borrowed inventory skips proof reads and isolates alternating targets', () => {
+  const borrowed = {...row, origin:'borrowed', get proof() { throw Error('unneeded proof'); }};
+  const docs = [report(borrowed, {...row,target:'db2'}, {...row,tenant:'two'}, borrowed)];
+  for (const explain of [true,false]) {
+    const result = summarizeFixtures(docs,true,undefined,explain);
+    assert.deepEqual(result.groups.map(g=>[g.target,g.tenant]),[['db2','t'],['db1','two']]);
+    assert.equal(result.excluded,1);
+  }
+  for (const item of [{...row,target:undefined},{...row,origin:'typo'},{...row,state:'typo'}]) {
+    assert.throws(()=>summary(item),/Invalid/);
+  }
+});
