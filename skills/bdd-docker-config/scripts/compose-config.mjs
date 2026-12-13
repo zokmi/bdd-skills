@@ -79,13 +79,23 @@ export function check(argsIn, runCompose = spawnSync) {
     const queue = new Set(v.service);
     const additional = [];
     for (const id of queue) {
-      for (const [dependency, optional] of dependencies(config.services[id], id)) {
+      for (const [dependency, optional, condition] of dependencies(config.services[id], id)) {
         if (!Object.hasOwn(config.services, dependency)) {
           if (optional) continue;
           throw new Error('Missing required dependency of ' + id);
         }
         if (!/^[a-zA-Z0-9._-]+$/.test(dependency) || !record(config.services[dependency])) {
           throw new Error('Invalid dependency of ' + id);
+        }
+        if (condition === 'service_healthy') {
+          const health = config.services[dependency].healthcheck;
+          // No explicit check may mean one inherited from the image.
+          if (health !== undefined && (!record(health) || health.disable === true ||
+              (health.disable !== undefined && typeof health.disable !== 'boolean') ||
+              (health.test !== undefined && (!Array.isArray(health.test) ||
+                !['CMD', 'CMD-SHELL'].includes(health.test[0]) || !health.test[1]?.trim?.())))) {
+            throw new Error(id + ': invalid or disabled healthcheck on ' + dependency);
+          }
         }
         if (queue.has(dependency)) continue;
         queue.add(dependency);
@@ -114,7 +124,10 @@ function* dependencies(service, id) {
       if (!record(options) || (options.required !== undefined && typeof options.required !== 'boolean')) {
         throw new Error('Invalid dependency options for ' + id);
       }
-      yield [name, options.required === false];
+      if (options.condition !== undefined && !['service_started', 'service_healthy', 'service_completed_successfully'].includes(options.condition)) {
+        throw new Error('Invalid dependency condition for ' + id);
+      }
+      yield [name, options.required === false, options.condition];
     }
   }
   for (const field of ['network_mode', 'ipc', 'pid']) {

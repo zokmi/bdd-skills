@@ -122,3 +122,15 @@ test('verify effective project and image identity without changing the project o
     assert.throws(() => check([...args, ...extra], () => assert.fail('spawned')), /Invalid/);
   }
 });
+
+test('validate health gates per edge even when a dependency was visited earlier', () => {
+  const probe = (healthcheck, condition = 'service_healthy') => check([...base, '--dependencies'], () => ok({
+    ui: { depends_on: { db: {}, api: {} } }, api: { depends_on: { db: { condition } } }, db: { healthcheck },
+  }));
+  for (const h of [null, { disable: true }, { test: ['NONE'] }, { test: ['CMD'] }, { test: ['CMD-SHELL', ' '] }]) {
+    assert.throws(() => probe(h), /api: .*healthcheck on db/);
+  }
+  assert.throws(() => probe({}, 'typo'), /condition/);
+  for (const h of [undefined, { test: ['CMD', 'ready'] }]) assert.deepEqual(probe(h).additional, ['db','api']);
+  assert.ok(probe({ disable: true }, 'service_started'));
+});
