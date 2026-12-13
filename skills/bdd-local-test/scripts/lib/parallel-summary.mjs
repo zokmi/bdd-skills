@@ -20,11 +20,17 @@ const counts = () => ({ passed: 0, failed: 0, blocked: 0, 'not-run': 0 });
 const key = (...parts) => JSON.stringify(parts.map(s => s.toLowerCase()));
 const label = s => s.feature + '|' + s.id;
 
-function checkoutIdentity(target) {
-  const output = git(target, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], [0, 129]);
+function checkoutIdentity(target, { head, workDir }, seed) {
+  const args = ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'];
+  const probe = seed && fullCommitId.test(head);
+  if (probe) args.push('--revs-only', head + '^{commit}', '--');
+  const output = git(target, args, [0, 128, 129]);
   const paths = output?.split(process.platform === 'win32' ? /\r?\n/ : '\n');
-  if (paths?.length === 3 && paths[2] === '' && path.isAbsolute(paths[0]) && path.isAbsolute(paths[1])) {
-    return { repo: path.resolve(paths[0]), repoId: approvedRepoKey(paths[1]) };
+  if (paths?.length === (probe ? 4 : 3) && paths.at(-1) === '' &&
+      path.isAbsolute(paths[0]) && path.isAbsolute(paths[1]) && (!probe || paths[2] === head)) {
+    const repo = path.resolve(paths[0]);
+    if (probe) seed(workDir, repo, head);
+    return { repo, repoId: approvedRepoKey(paths[1]) };
   }
   // rev-parse writes unquoted lines. Query separately for paths containing
   // newlines or Git versions that do not recognize --path-format.
@@ -65,6 +71,13 @@ function summaryGitQueries() {
     return value;
   }
   return {
+    seed(dir, repo, sha) {
+      // Discovery already peeled this commit. A different workDir must still
+      // prove its own checkout, and shared observations are re-read below.
+      try {
+        if (sameDirectory(dir, repo)) pair = { dir, repo, sha, matches: true };
+      } catch { /* Retain the workDir diagnostic for a missing directory. */ }
+    },
     workDir: (dir, repo, sha) => lookup(['workDir', dir], () => matchesCheckout(dir, repo, sha) ? repo : repoRoot(dir)),
     head: (repo, sha, dir) => lookup(['commit', repo, sha], () => matchesCheckout(dir, repo, sha) ? sha : commit(repo, sha)),
     identity: repo => lookup(['repo identity', repo], () => repoIdentity(repo)),
@@ -128,9 +141,9 @@ function verificationRound(root, a, r, repo, approvedRevision, queries) {
   return round;
 }
 
-function engineeringResults(assigned, submitted, round, checkEvidence, total) {
+function engineeringResults(assigned, submitted, round, total) {
   const recorded = round.engineeringChecks ?? [];
-  if (!round.engineeringCoverage) throw new Error('Incomplete engineering source coverage. Record with --engineering-assignment.');
+  if (!hasEngineeringCoverage(round)) throw new Error('Incomplete engineering source coverage. Record with --engineering-assignment.');
   if (!assigned.length && !submitted.length && !recorded.length) return null;
   const planned = new Map(assigned.map(check => [check.id, check]));
   if (recorded.length !== planned.size ||
@@ -145,7 +158,6 @@ function engineeringResults(assigned, submitted, round, checkEvidence, total) {
     if (check.expected !== null && check.expected !== item.expected) {
       throw new Error('Engineering result differs from approved expectation: ' + check.id);
     }
-    for (const ref of check.evidence) checkEvidence(ref, check.status === 'passed');
     results.set(check.id, check);
     total[check.status]++;
   }
@@ -176,12 +188,8 @@ function historicalFeatureReader(submissions) {
   for (const { prepared, approved, bound } of submissions) {
     if (!bound || !approved.revision || !prepared || prepared.error ||
         !prepared.complete) continue;
-    const { paths } = revision(prepared.repo, prepared.round.head);
-    const seen = new Set();
-    for (const s of prepared.result.scenarios) {
-      const id = scenarioKey(s);
-      if (seen.has(id) || !prepared.recorded.has(s)) break;
-      seen.add(id);
+    const { paths } = revision(prepared.repo, prepared.head);
+    for (const [id, s] of prepared.index.scenarios) {
       if (approved.rows.has(id)) paths.add(s.feature);
     }
   }
@@ -260,8 +268,7 @@ function recordedScenarios(round, submitted) {
   return recorded;
 }
 
-function checkResults(a, { root, result: r, repo, round, recorded }, historicalFeatures) {
-  const { check: checkEvidence, recheck } = groupEvidenceChecker(root);
+function indexResults(a, r, round, recorded) {
   const results = new Map();
   const total = counts();
   for (const s of r.scenarios) {
@@ -269,18 +276,28 @@ function checkResults(a, { root, result: r, repo, round, recorded }, historicalF
     if (results.has(key)) throw new Error('Duplicate result scenario: ' + label(s));
     results.set(key, s);
     if (!recorded.has(s)) throw new Error('Scenario absent from verification round: ' + label(s));
-    if (historicalFeatures) {
-      checkScenarioIds(historicalFeatures(repo, round.head, s.feature, recorded.get(s)), [s.id], s.feature);
-    }
-    for (const reference of s.evidence) checkEvidence(reference, s.status === 'passed');
     total[s.status]++;
   }
-  const engineering = engineeringResults(a.engineeringChecks ?? [], r.engineeringChecks ?? [], round, checkEvidence, total);
+  const engineering = engineeringResults(a.engineeringChecks ?? [], r.engineeringChecks ?? [], round, total);
   for (const [status, field] of Object.entries(statusFields)) {
     if (round.result[field] !== total[status]) throw new Error('Verification count mismatch: ' + status);
   }
-  recheck();
   return { scenarios: results, engineering };
+}
+
+function checkResults({ root, result, repo, head, recorded, index }, historicalFeatures) {
+  const { check, recheck } = groupEvidenceChecker(root);
+  for (const s of result.scenarios) {
+    if (historicalFeatures) {
+      checkScenarioIds(historicalFeatures(repo, head, s.feature, recorded.get(s)), [s.id], s.feature);
+    }
+    for (const reference of s.evidence) check(reference, s.status === 'passed');
+  }
+  for (const item of result.engineeringChecks ?? []) {
+    for (const reference of item.evidence) check(reference, item.status === 'passed');
+  }
+  recheck();
+  return index;
 }
 
 function checkSubmissionState(assignment, result) {
@@ -301,7 +318,7 @@ function prepareGroupResults(root, a, group, issues, versions, { repo, repoId },
   const resultPath = path.join(path.dirname(group.assignment), 'result.json');
   let result;
   try {
-    result = readContract(artifact(root, path.relative(root, resultPath)), 'result');
+    result = readContract(artifact(root, path.relative(root, resultPath), true), 'result');
     for (const field of ['runId', 'groupId', 'attempt']) {
       if (result[field] !== a[field]) throw new Error('Result identity mismatch: ' + field);
     }
@@ -322,14 +339,14 @@ function prepareGroupResults(root, a, group, issues, versions, { repo, repoId },
     if (!versions.has(candidate)) versions.set(candidate, new Set());
     if (result.execution.serviceVersion) versions.get(candidate).add(result.execution.serviceVersion);
     checkSubmissionState(a, result);
+    // Reject inconsistent counts and coverage before adding paths to a shared
+    // historical read or opening evidence. Keep only the validated row index.
+    prepared.head = round.head;
+    prepared.recorded = recordedScenarios(round, result.scenarios);
+    prepared.index = indexResults(a, result, round, prepared.recorded);
     artifact(root, result.artifacts.report);
     if (result.artifacts.masking) artifact(root, result.artifacts.masking);
     checkModifiedPaths(result.modifiedPaths, a.permissions.editablePaths);
-    prepared.recorded = recordedScenarios(round, result.scenarios);
-    // Keep the adoption inputs while other groups load. Large file manifests
-    // and worktree snapshots have already supplied their coverage evidence.
-    prepared.round = { head: round.head, result: round.result, engineeringCoverage: hasEngineeringCoverage(round),
-      engineeringChecks: round.engineeringChecks, engineeringSources: round.engineeringSources };
   } catch (err) {
     prepared.error = err;
   }
@@ -341,7 +358,7 @@ function groupResults(a, prepared, historicalFeatures, issues) {
   const { result } = prepared;
   try {
     if (prepared.error) throw prepared.error;
-    return checkResults(a, prepared, historicalFeatures);
+    return checkResults(prepared, historicalFeatures);
   } catch (err) {
     issues.push(a.groupId + ': ' + err.message);
     const scenarios = new Map(), engineering = new Map();
@@ -402,7 +419,7 @@ function collectSummary(assignments, destination, planFile, queries) {
     if (!repos.has(target)) {
       let identity = { repo: null, repoId: target };
       try {
-        identity = checkoutIdentity(target);
+        identity = checkoutIdentity(target, a.target, queries.seed);
       } catch { /* Keep known blockers even when the checkout is missing. */ }
       repos.set(target, identity);
     }

@@ -60,7 +60,7 @@ test('parallel summary checks masking hashes and verification rounds, deduplicat
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
   const group = path.join(temp, 'group');
   const evidence = path.join(group, 'evidence');
-  const coord = path.join(group, 'coordination/attempt-1');
+  const coord = path.join(group, 'coordination/attempt#1');
   fs.mkdirSync(evidence, { recursive: true });
   fs.mkdirSync(coord, { recursive: true });
   const git = (...args) => execFileSync('git', ['-C', temp, ...args], { encoding: 'utf8' }).trim();
@@ -83,6 +83,9 @@ test('parallel summary checks masking hashes and verification rounds, deduplicat
   const image = 'evidence/圖片.png';
   r.scenarios[0].evidence = [image + '#step'];
   json(path.join(coord, 'result.json'), r);
+  // A directory's # is literal. A sibling file before the # must never be
+  // mistaken for the result of this attempt.
+  json(path.join(group, 'coordination/attempt'), { ...r, attempt: r.attempt + 1 });
   fs.writeFileSync(path.join(evidence, '圖片.png'), 'fixture');
   fs.writeFileSync(path.join(group, 'REPORT.md'), 'report');
   const ledger = path.join(group, 'masking.json');
@@ -386,7 +389,8 @@ test('shared checkout queries stay bounded and a concurrent remote change preven
   assert.ok(commitReads.every(argv => argv.includes('--show-toplevel')), 'resolve checkout and commit together');
   assert.equal(calls('--show-scope'), 2, 'read the shared repo identity once per pass');
   assert.equal(calls('remote'), 0, 'ordinary fetch URLs need no separate remote lookup');
-  assert.ok(calls('--show-toplevel') <= 3, 'expected bounded checkout discovery');
+  assert.equal(calls('--show-toplevel'), 2, 'discover root, shared metadata and commit in the first probe, then recheck');
+  assert.ok(commitReads[0].includes('--git-common-dir'));
 
   // A and B share the root across two commits; B and C share a commit across two workDirs.
   // Both shared facts must be read again after processing the groups' evidence.
@@ -712,6 +716,23 @@ test('summary batches historical Features and isolates missing paths, IDs, inval
   const verificationFile = path.join(firstDir, 'verification.json');
   const savedResult = JSON.parse(fs.readFileSync(resultFile)), savedRound = JSON.parse(fs.readFileSync(verificationFile));
   const changedRound = structuredClone(savedRound);
+  changedRound.rounds[0].result.passed = 2;
+  write(verificationFile, changedRound);
+  const countTrace = path.join(root, 'count-trace');
+  const beforeEvidence = t.mock.method(fs, 'openSync');
+  try {
+    const invalid = runParallelCommand(t, parallelSummary, ['--output-dir', path.join(root, 'wrong-count'),
+      '--assignment', files[0]], countTrace);
+    assert.equal(invalid.status, 1, invalid.stderr || invalid.stdout);
+    assert.match(JSON.parse(invalid.stdout).issues.join('\n'), /Verification count mismatch: passed/);
+    assert.equal(beforeEvidence.mock.calls.some(call => call.arguments[0] === path.join(firstDir, 'REPORT.md')), false);
+    const commands = fs.readFileSync(countTrace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+      .filter(event => event.event === 'start').map(event => event.argv);
+    assert.equal(commands.some(args => args.includes('cat-file') || args.includes('ls-tree')), false);
+  } finally {
+    beforeEvidence.mock.restore();
+  }
+  changedRound.rounds[0].result.passed = 1;
   changedRound.rounds[0].scenarios[0].blob = git('rev-parse', head + ':' + features[1]);
   write(verificationFile, changedRound);
   const wrongBlob = summarize(files.slice(0, 2), path.join(root, 'wrong-blob'));
