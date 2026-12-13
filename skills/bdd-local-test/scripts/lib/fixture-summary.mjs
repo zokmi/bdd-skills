@@ -19,6 +19,10 @@ function compareSource(conflicts, entry, kind, report, index, value, proof) {
 }
 
 export function summarizeFixtures(reports, brief = false, expectedRun, explain = false, conflictsOnly = false) {
+  return summarize(reports, { brief, expectedRun, explain, conflictsOnly });
+}
+
+function summarize(reports, { brief, expectedRun, explain, conflictsOnly, countsOnly }) {
   const conflicts = conflictsOnly ? [] : null;
   const entries = [];
   const veto = { excluded: true };
@@ -88,7 +92,7 @@ export function summarizeFixtures(reports, brief = false, expectedRun, explain =
   }
   if (!source) throw new Error('No fixture reports');
   if (conflictsOnly) return { runId, conflicts };
-  const pending = brief ? null : [];
+  const pending = brief || countsOnly ? null : [];
   const groups = brief ? [] : null;
   const reasons = ['unused', 'conflict', 'unverified', 'gone', 'inUse', 'notCreated'];
   const breakdown = explain ? { excluded: {}, handled: {} } : null;
@@ -105,6 +109,7 @@ export function summarizeFixtures(reports, brief = false, expectedRun, explain =
       }
       continue;
     }
+    if (countsOnly) continue;
     const { scope, id, owner, proof } = item;
     const { target, tenant, type } = scope;
     if (!brief) pending.push({ target, tenant, type, id, owner, proof });
@@ -118,6 +123,7 @@ export function summarizeFixtures(reports, brief = false, expectedRun, explain =
   const count = total - excluded - handled;
   const common = { runId, total, excluded, handled, needsQuestion: count > 0 };
   if (breakdown) common.breakdown = breakdown;
+  if (countsOnly) return { ...common, pendingCount: count };
   return brief ? { ...common, pendingCount: count, groups } : { ...common, pending };
 }
 
@@ -136,11 +142,13 @@ export function fixtureSummary(args) {
   let values;
   try {
     ({ values } = parseArgs({ args, options: {
-      'conflicts-only': { type: 'boolean' }, explain: { type: 'boolean' }, brief: { type: 'boolean' }, file: { type: 'string', multiple: true },
+      'counts-only': { type: 'boolean' }, 'conflicts-only': { type: 'boolean' }, explain: { type: 'boolean' }, brief: { type: 'boolean' }, file: { type: 'string', multiple: true },
       'run-id': { type: 'string', multiple: true },
     } }));
   } catch { throw new Error('Invalid fixture-summary arguments'); }
+  const countsOnly = values['counts-only'];
   const conflictsOnly = values['conflicts-only'];
+  if (countsOnly && (values.brief || conflictsOnly)) throw new Error('--counts-only cannot be combined with --brief or --conflicts-only');
   if (conflictsOnly && (values.brief || values.explain)) throw new Error('--conflicts-only is a separate diagnostic view');
   const expected = values['run-id'];
   if (expected && (expected.length !== 1 || !valid(expected[0]))) throw new Error('Expected a single --run-id');
@@ -150,6 +158,6 @@ export function fixtureSummary(args) {
     if (!input.trim() || input.includes('\0')) throw new Error('Invalid fixture filename');
     files.add(path.resolve(input));
   }
-  console.log(JSON.stringify(summarizeFixtures(readReports([...files]), values.brief, expected?.[0], values.explain, conflictsOnly)));
+  console.log(JSON.stringify(summarize(readReports([...files]), { brief: values.brief, expectedRun: expected?.[0], explain: values.explain, conflictsOnly, countsOnly })));
   return 0;
 }

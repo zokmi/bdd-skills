@@ -164,3 +164,17 @@ test('an initial veto counts once and cannot be reversed or bypass validation', 
   }
   assert.throws(() => summary(borrowed, { ...row, decision: 'bad' }), /decision/);
 });
+
+test('counts-only omits all fixture identities and preserves decisions and reasons', t => {
+  const reads = t.mock.method(fs, 'readFileSync', () => Buffer.from(JSON.stringify(report(row,row,
+    { ...row, id: 'b', decision: 'asked' }, { ...row, id: 'c', state: 'unknown' }))));
+  const log = t.mock.method(console, 'log', () => {});
+  const flags = ['--file','a','--counts-only','--explain'];
+  for (const extra of ['--brief','--conflicts-only']) assert.throws(() => fixtureSummary([...flags,extra]), /counts-only/);
+  assert.equal(reads.mock.callCount(), 0);
+  fixtureSummary(flags);
+  assert.deepEqual(JSON.parse(log.mock.calls[0].arguments[0]), {
+    runId: 'batch1', total: 3, excluded: 1, handled: 1, pendingCount: 1, needsQuestion: true,
+    breakdown: { excluded: { unverified: 1 }, handled: { asked: 1 } },
+  });
+});
