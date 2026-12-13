@@ -35,3 +35,5 @@ node "<skill 目錄>/scripts/bdd.mjs" verification-round --expand-rerun "<精簡
 - **只查例外**　加 `--exceptions-only`，只回上述三類例外及各自在原清單的 `index`，保留原順序與標題。原輪索引、HEAD、雜湊不符，或例外索引重複、越界時，以退出碼 2 停止，重新取得對應紀錄。
 
 持有重跑回執 `roundSha256` 時，加 `--round-sha256 <原輪雜湊>`。先驗整輪才選讀明細，即使 HEAD 未變也能攔截內容異動。此值與整份 verification.json 的檔案雜湊不同。
+
+核對工程來源版本時，使用 `--part engineering --check DB-01 --part files --source-files`。可重複指定檢查 ID，依原輪來源自動選取檔案、模式和異動紀錄。舊輪缺來源時先單查 engineering，不猜測路徑。

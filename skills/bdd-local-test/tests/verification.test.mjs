@@ -141,6 +141,17 @@ test('verification-round reads the selected receipt index and projects original 
   expectPart(0, 'files', {
     files: round.files, fileModes: round.fileModes, fileScope: 'base', base: round.base, baseRef: 'origin/develop', dirtyPaths: round.dirtyPaths,
   });
+  const sources = (...opts) => readVerificationRound(args(0,head,'--part','engineering','--part','files','--source-files',...opts));
+  sources('--check','DB-01','--check','CLI-01','--check','DB-01');
+  assert.deepEqual(printed.files,{'舊檔名.txt':null,'tool.sh':head});
+  assert.deepEqual(printed.fileModes,round.fileModes);
+  assert.ok(!printed.dirtyPaths.includes('config'));
+  assert.ok(printed.dirtyPaths.includes('old -> tool.sh'));
+  printed = null;
+  assert.throws(()=>sources('--check','DB-01','--check','OLD-01'),/缺少工程來源.*OLD-01/);
+  assert.throws(()=>sources('--check','CLI-01','--file-path','config'),/source-files/);
+  assert.throws(()=>sources(),/source-files/);
+  assert.equal(printed,null);
   expectPart(1, 'files', { files: { constructor: head, ['__proto__']: null } });
   const bothPaths = (...opts) => readVerificationRound(args('0', head, '--part', 'files', '--part', 'scenarios',
     '--feature-path', '訂單.feature', '--scenario', 'ORD-02', ...opts));

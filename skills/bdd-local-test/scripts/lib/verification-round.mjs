@@ -136,7 +136,7 @@ export function readVerificationRound(args) {
   const string = { type: 'string' };
   const { values, tokens } = parseArgs({ args, tokens: true, options: {
     'round-sha256': { type: 'string', multiple: true }, file: string, index: string, head: string, part: { type: 'string', multiple: true },
-    'feature-path': { type: 'string', multiple: true }, 'file-path': { type: 'string', multiple: true },
+    'source-files': { type: 'boolean' }, 'feature-path': { type: 'string', multiple: true }, 'file-path': { type: 'string', multiple: true },
     scenario: { type: 'string', multiple: true },
     check: { type: 'string', multiple: true }, path: { type: 'string', multiple: true }, commit: { type: 'string', multiple: true },
     'expand-rerun': string, 'exceptions-only': { type: 'boolean' },
@@ -175,7 +175,13 @@ export function readVerificationRound(args) {
     return paths ? new Set(paths) : null;
   }
   const featurePaths = pathsFor('scenarios', 'feature-path');
-  const filePaths = pathsFor('files', 'file-path');
+  let filePaths = pathsFor('files', 'file-path');
+  if (values['source-files']) {
+    if (!values.check || !selectedParts.has('files') || filePaths || values.check.some(id => !id.trim())) {
+      throw new Error('--source-files 須搭配 --check 和 --part files，不能另指定檔案路徑');
+    }
+    filePaths = new Set();
+  }
   const queries = new Map();
   if (values.scenario) {
     const invalid = '--scenario 須搭配單一 --path 或在每個 --feature-path 後指定非空 ID';
@@ -249,6 +255,15 @@ export function readVerificationRound(args) {
       if (!recorded.has(id)) throw new Error('驗證輪次未記錄工程檢查：' + id);
     }
     if (round.engineeringSources) result.engineeringSources = round.engineeringSources.filter(row => selected.has(row.id));
+    if (values['source-files']) {
+      for (const row of result.engineeringSources ?? []) {
+        if (!selected.delete(row.id) || typeof row.path !== 'string' || !row.path.trim()) {
+          throw new Error('工程來源重複或路徑無效：' + row.id);
+        }
+        filePaths.add(row.path);
+      }
+      if (selected.size) throw new Error('驗證輪次缺少工程來源：' + selected.values().next().value);
+    }
   }
   if (featurePaths) {
     const paths = featurePaths;
