@@ -71,7 +71,9 @@ export function archiveKey(archive) {
   return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
 }
 
-function replayKeys() {
+function replayKeys(selection) {
+  const wanted = selection && new Set([].concat(selection).map(archiveKey));
+  const names = wanted && new Set(Array.from(wanted, key => path.basename(key)));
   let previousArchive, previousKey;
   const recent = new Map();
   return archive => {
@@ -81,7 +83,15 @@ function replayKeys() {
       previousArchive = archive;
       return previousKey = known;
     }
+    // Both replacement checks and state replay use this lookup. Dot segments
+    // need a full resolution even when the final component looks unrelated.
+    if (names && typeof archive === 'string') {
+      const name = path.basename(archive);
+      if (name && name !== '.' && name !== '..' &&
+          !names.has(process.platform === 'win32' ? name.toLowerCase() : name)) return;
+    }
     const key = archiveKey(archive);
+    if (wanted && !wanted.has(key)) return;
     // A relative path can resolve differently if the working directory changes between reads.
     previousArchive = path.isAbsolute(archive) ? archive : undefined;
     previousKey = previousArchive && key;
@@ -157,19 +167,12 @@ export function archiveIssue({ issue, sourceDir, topic }, { includeBatchDirector
 
 async function replayArchiveStates(index, { archive, issue, topic, topics, brief, statusOnly, unorderedCount, markOnly, includeVerifiedOriginals, digest }, lockedStat) {
   const states = new Map();
-  const wanted = archive && archiveKey(archive);
-  const wantedName = wanted && path.basename(wanted);
   const wantedIssue = issue?.toLowerCase(), wantedTopic = topic?.toLowerCase();
-  const keyFor = replayKeys();
+  const keyFor = replayKeys(archive);
   const stat = lockedStat === undefined ? await indexStat(index) : lockedStat;
   await replayIndex(index, stat, key => states.get(key)?.issue, keyFor, event => {
-    if (wantedName && typeof event.archive === 'string') {
-      const name = path.basename(event.archive);
-      if (name && name !== '.' && name !== '..' &&
-          (process.platform === 'win32' ? name.toLowerCase() : name) !== wantedName) return;
-    }
     const key = keyFor(event.archive);
-    if (wanted && wanted !== key) return;
+    if (!key) return;
     if (event.event === 'created') {
       const eventIssue = archiveIssue(event) || (event.issue ?? null);
       if ((wantedIssue && String(eventIssue ?? '').toLowerCase() !== wantedIssue) ||
@@ -197,6 +200,7 @@ async function replayArchiveStates(index, { archive, issue, topic, topics, brief
       states.set(key, {
         archive: event.archive, name: event.name ?? null, issue: eventIssue, topic: event.topic ?? null,
         commit: event.commit ?? null, sha256: event.sha256, bytes: event.bytes, repo: event.repo ?? null,
+        ...(typeof event.sourceDir === 'string' && { sourceDir: event.sourceDir }),
         createdAt: event.at, status: 'local-only', attachments: [], statusAt: event.at,
         legacy: Boolean(event.legacy), recompressed: false, issueCopySha256: null,
         ...(includeVerifiedOriginals && { verifiedOriginalSha256: event.legacy === true ? new Set() : null }),

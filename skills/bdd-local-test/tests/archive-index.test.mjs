@@ -83,6 +83,65 @@ test('single archive replay skips unrelated basenames, matches relative dot segm
   await assert.rejects(readArchiveStates(index, { archive: wanted }), SyntaxError);
 });
 
+test('batch entry lookup replays once and skips unrelated paths even for historical replacements', async t => {
+  const { root, index } = await fixture(t);
+  await mkdir(root);
+  const [first, second, third] = ['one', 'two', 'three'].map(name => path.join(root, name, 'same.zip'));
+  const other = path.join(root, 'old.zip'), replacement = path.join(root, 'new.zip');
+  const sourceDir = path.join(root, '.bdd', '42-invoice', 'groups', 'api');
+  const rows = [
+    { event: 'created', archive: first, sourceDir, topic: 'api' },
+    { event: 'created', archive: second, issue: '7', topic: 'api' },
+    { event: 'created', archive: third, issue: '42', topic: 'api' },
+    { event: 'created', archive: other, issue: '7' },
+    { event: 'created', archive: replacement, issue: '7', at: '2' },
+    ...[other, first, second].map(archive => ({ event: 'status', archive, status: 'superseded', by: replacement, at: '2' })),
+  ];
+  await writeFile(index, rows.map(row => JSON.stringify(row)).join('\n'));
+  const list = ['--list', '--archive-root', root, '--entry', second, '--entry', 'one/same.zip',
+    '--entry', first, '--entry', 'one/nested/../same.zip', '--entry', 'missing.zip'];
+  const query = (...args) => archiveCommandJson(t, archiveIndexCommand, [...list, ...args]);
+  const resolve = path.resolve, lstat = fs.promises.lstat, stream = fs.createReadStream;
+  const checked = [];
+  let unrelatedResolves = 0, reads = 0;
+  t.mock.method(path, 'resolve', (...args) => {
+    if (args.length === 1 && (args[0] === other || args[0] === replacement)) unrelatedResolves++;
+    return resolve(...args);
+  });
+  const stats = t.mock.method(fs.promises, 'lstat', (file, ...args) => {
+    if (file !== index) checked.push(file);
+    return lstat(file, ...args);
+  });
+  const input = t.mock.method(fs, 'createReadStream', (file, ...args) => {
+    if (file === index) reads++;
+    return stream(file, ...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    const full = await query();
+    assert.equal(reads, 1);
+    assert.equal(unrelatedResolves, 0);
+    assert.deepEqual(checked, [first, second]);
+    assert.deepEqual(full.archives.map(row => [row.archive, row.status]), [[first, 'local-only'], [second, 'superseded']]);
+    assert.equal(full.archives[0].sourceDir, sourceDir);
+    assert.equal(Object.hasOwn(full.archives[1], 'sourceDir'), false);
+    checked.length = 0;
+    assert.deepEqual(await query('--count-by-status', '--only-status', 'superseded'),
+      { archiveRoot: root, count: 1, byStatus: { superseded: 1 } });
+    assert.deepEqual(checked, []);
+    const brief = await query('--brief', '--issue', '42', '--topic', 'API');
+    assert.equal(brief.count, 1);
+    assert.equal(brief.archives[0].archive, path.relative(root, first));
+    assert.equal(Object.hasOwn(brief.archives[0], 'sourceDir'), false);
+    assert.deepEqual(checked, [first]);
+    assert.equal(reads, 3);
+  } finally {
+    stats.mock.restore();
+    input.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
 test('filtered status counts discard unrelated creations while listings retain the first creation order', async t => {
   const { root, index } = await fixture(t);
   await mkdir(root);
@@ -246,7 +305,7 @@ test('brief listings round-trip root-relative and external archive paths to indi
   const query = (...args) => archiveCommandJson(t, archiveIndexCommand, args);
   const full = await query(...list);
   assert.deepEqual(full.archives.map(row => row.archive), [inside, outside]);
-  const brief = await run(...list, '--brief', '--issue', '42', '--topic', 'orders');
+  const brief = await run(...list, '--brief', '--issue', '42', '--topic', 'orders', '--entry', outside, '--entry', relative);
   assert.deepEqual(brief, { archiveRoot: root, count: 2, archives: [
     { archive: relative, issue: '42', topic: 'Orders', status: 'uploaded-verified', exists: true,
       attachments: ['att-1'], legacy: true, recompressed: true },
@@ -318,6 +377,20 @@ test('archive listings distinguish files from directories and reject blank filte
   }
 });
 
+test('invalid archive modes and blank entries fail before index or repository discovery', async () => {
+  const reject = (args, message) => assert.rejects(archiveIndexCommand(args), message);
+  await reject(['--mark'], /--mark 需要 --archive 與 --status/);
+  await reject(['--mark', '--archive', 'no.zip', '--status', '   '], /--status 需要指定非空值/);
+  await reject(['--mark', '--archive', 'no.zip', '--status', 'invalid'], /不支援的封存狀態/);
+  await reject(['--mark', '--archive', 'no.zip', '--status', 'uploaded', '--attachment', ' , '], /--attachment/);
+  await reject(['--list', '--only-status', '  '], /--only-status 需要指定非空值/);
+  await reject(['--list', '--only-status', 'invalid'], /不支援的封存狀態/);
+  await reject(['--import', '--repo', 'missing'], /--import 需要/);
+  for (const entries of [['', 'valid.zip'], ['valid.zip', '  ']]) {
+    await reject(['--list', '--entry', entries[0], '--entry', entries[1]], /--entry 需要指定非空值/);
+  }
+});
+
 test('archive list options reject writes and surface index errors without partial output', async t => {
   const { index, root, importArgs, run } = await importFixture(t);
   await assert.rejects(archiveIndexCommand([...importArgs, '--brief']), /--list/);
@@ -333,7 +406,7 @@ test('archive list options reject writes and surface index errors without partia
   await mkdir(root);
   const row = JSON.stringify({ event: 'created', archive: path.join(root, 'older.zip') });
   await writeFile(index, row + '\n{');
-  const variants = [['--brief'], ['--entry', 'older.zip'], ['--issue', 'missing']];
+  const variants = [['--brief'], ['--entry', 'older.zip'], ['--entry', 'older.zip', '--entry', 'other.zip'], ['--issue', 'missing']];
   await assert.rejects(run('--list', '--archive-root', root, ...variants[0]), error => {
     assert.equal(error.code, 1);
     assert.equal(error.stdout, '');
