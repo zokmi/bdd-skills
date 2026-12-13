@@ -1,29 +1,10 @@
-# Worktree 的 Playwright CLI 工作階段
+# 具名 Playwright CLI 工作階段
 
-UI 需要 Node.js 20 以上。同批共用一台主機與同一個 CLI 執行檔時，由一組核對實際路徑及 `--version`，其他組沿用。PATH 解析到不同檔案或執行環境改變時另驗。缺少或版本不同才執行 `npm install -g @playwright/cli@0.1.25`。若 `open` 回報缺瀏覽器，依訊息執行 `playwright-cli install-browser <瀏覽器>` 後重試。[官方說明](https://github.com/microsoft/playwright-cli)
-
-一般單專案主 checkout 沿用原 localhost。每組建立 CLI 設定，將 `outputDir` 設為該組私有暫存目錄的絕對路徑，從受測 checkout 執行 `playwright-cli -s=<名稱> open --config="<設定檔>"`。snapshot 與日誌可能含個資，收尾清理；報告與封存只收核准且已遮罩的證據。
+使用 Node.js 20 以上與 `@playwright/cli@0.1.25`。同主機、同執行檔共用一次路徑與 `--version` 核對，環境或解析路徑變動重驗。缺少或版本不符才執行 `npm install -g @playwright/cli@0.1.25`。[官方說明](https://github.com/microsoft/playwright-cli)
 
 ## 準備 Playwright CLI 設定
 
-隔離 worktree 或多專案主 checkout 先確認資料庫授權、服務原埠與設定來源。[隔離 IP 與服務啟動契約](worktree-loopback.md)
+- 一般單專案主 checkout 沿用 localhost。各組設定 `outputDir` 為私有暫存目錄的絕對路徑，在受測 checkout 執行 `playwright-cli -s=<名稱> open --config="<設定檔>"`。
+- 隔離 worktree 或多專案主 checkout 依[隔離設定與探測](playwright-isolated.md)處理。設定回執不代表服務已就緒，須核對實際路由與版本。
 
-同工作樹已有準備回執用[共用端點](playwright-shared.md)，多工作區用[批次準備](playwright-batch.md)。其餘隔離工作區依下列指令。
-
-從受測根目錄執行，多專案主 checkout 加 `--isolate`。每輪使用新目錄及新的 `prepared.json`，包括從舊版 MCP 升級時。
-
-```sh
-node "<skill 目錄>/scripts/bdd.mjs" prepare-worktree-cli --ports "<原埠號，逗號分隔>" --output-dir ".bdd/.playwright-cli/<本輪-組別>" --manifest ".bdd/.playwright-cli/<本輪-組別>/prepared.json" --brief
-```
-
-用 `occupied` 核對占用程序，按[服務與 slot](worktree-loopback.md#服務與-slot)沿用相容端點或啟動缺少的服務。若同 slot 沿用 API 5000、UI 4200 遇占用，準備時用 `--ports 4200,5000 --keep-port 5000`，批次也可放入對應項目的 `args`。回執的 `status=configuration-only` 表示尚待探測。Chrome resolver 只對應瀏覽器 localhost 的 IP，借用其他 slot 的上游要核對實際請求目的地。`configPath` 是 CLI 設定，`isolationId` 是 session 名稱。
-
-CLI 不在 PATH 時加 `--cli-path "<playwright-cli.js 絕對路徑>"`，後續用 `node "<同一 playwright-cli.js>"` 操作。沿用私有登入狀態時加 `--storage-state "<檔案>"`。[登入自動化](authentication.md)
-
-### 啟動專用 CLI 工作階段
-
-服務就緒後依[啟動具名 session](playwright-session.md#啟動專用-cli-工作階段)驗證瀏覽器與服務版本。
-
-### 手動驗證 CLI session 的 localhost 路由
-
-自行用 `playwright-cli open` 啟動時，每個 session 各做一次[手動探測](playwright-session.md#手動驗證-cli-session-的-localhost-路由)。`cli-session` 已在啟動時執行探測。
+只有 `open` 回報缺瀏覽器才依訊息執行 `playwright-cli install-browser <瀏覽器>` 後重試。快照與日誌可能含個資，收尾清理。報告與封存只收核准且遮罩的證據。

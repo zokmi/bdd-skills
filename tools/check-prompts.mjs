@@ -107,6 +107,15 @@ export function measure(files, legacy = false, baseline = false) {
     routes.continueDispatch = ['parallel-bdd', 'parallel-followup', 'parallel-scheduling'];
     routes.issueStage = ['execution-order'];
   }
+  const bundled = baseline && !files.has(pathOf('worker-evidence'));
+  const detail = name => bundled ? [] : [name];
+  const worker = ['parallel-worker', 'parallel-worker-result'];
+  routes.engineering = [...worker, ...detail('worker-evidence')];
+  routes.apiSetup = [...routes.api, ...detail('api-example')];
+  routes.database = [...worker, 'test-kit-sql'];
+  routes.databaseSetup = [...routes.database, ...detail('sql-examples')];
+  routes.isolatedBrowser = [...routes.browser, ...detail('playwright-isolated')];
+  routes.uiEvidence = [...(legacy ? previous.ui : routes.ui), ...detail('worker-evidence'), ...detail('playwright-isolated')];
   const totals = { discovery };
   for (const [key, names] of Object.entries(routes)) {
     totals[key] = 0;
@@ -123,7 +132,7 @@ export function measure(files, legacy = false, baseline = false) {
 export function checkPrompts(files, totals, limits) {
   const errors = [];
   const paragraphs = new Map();
-  const workers = new Set(['parallel-worker', 'local-execution'].map(pathOf));
+  const workers = new Set(['parallel-worker', 'parallel-worker-result', 'local-execution', 'worker-evidence'].map(pathOf));
   const coordinator = new Set([
     'execution-mode', 'execution-workflow', 'parallel-followup', 'resume-run', 'bdd-local-test',
     'parallel-bdd-contract', 'parallel-assignment', 'parallel-summary', 'parallel-bdd',
@@ -165,8 +174,10 @@ export const limits = {
   commonExecution: 610, round: 1380, reportFields: 820, data: 1360,
   selection: 690, summaryCheck: 1010, plan: 2570, dispatch: 2650,
   summary: 1480, paging: 545, launch: 3450, reuse: 2140, fixtures: 2480,
-  api: 2350, browser: 870, ui: 4100, check: 2020, retention: 530,
-  report: 1850, threeApiGroups: 11000,
+  engineering: 1500, apiSetup: 1900, database: 1800, databaseSetup: 2200,
+  isolatedBrowser: 850, uiEvidence: 3550,
+  api: 1700, browser: 330, ui: 2800, check: 2020, retention: 530,
+  report: 1850, threeApiGroups: 9100,
 };
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
