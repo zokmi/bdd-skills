@@ -1,0 +1,84 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { check } from '../scripts/compose-config.mjs';
+
+const flags = ['-f', 'compose.yml', '--service', 'ui'];
+const base = [...flags, '--internal'];
+const ok = services => ({ status: 0, stdout: JSON.stringify({ services }) });
+
+test('reject invalid and conflicting parameters without starting Docker', () => {
+  let calls = 0;
+  const run = () => { calls++; return ok({ ui: {} }); };
+  for (const args of [
+    [...base, '--project-name', 'a', '-p', 'b'], [...base, '--compose-bin', '  '],
+    [...flags, '--publish', '127.0.0.1:80:80', '--publish', '127.0.0.1:80:90'],
+    [...base, '--upstream', 'API=http://a', '--upstream', 'API=http://b'],
+    ...['http://bad:99999', 'http://user:pass@api', 'http://api?a', 'http://api#frag'].map(url => [...base, '--upstream', 'API=' + url]),
+  ]) assert.throws(() => check(args, run), /Repeated|Missing|Conflicting|Invalid/);
+  assert.equal(calls, 0);
+});
+
+test('one config per batch with independent bindings, atomic failures and ordered receipts', () => {
+  let calls = 0;
+  const run = (cmd, args) => {
+    calls++;
+    assert.deepEqual(args, ['compose', '--file=compose.yml', '--file=add.yml', 'config', '--format', 'json']);
+    return ok({ api: {}, ui: { ports: [{ host_ip: '127.0.0.2', published: '80', target: 8080 }] } });
+  };
+  const bind = ['--publish', '127.0.0.2:80:8080'];
+  const ui = [...flags, '-f', 'add.yml', ...bind];
+  const batch = [...ui, '--service', 'api', '--internal'];
+  assert.deepEqual(check(batch, run).map(row => row.service), ['ui', 'api']);
+  assert.equal(calls, 1);
+  assert.throws(() => check([...batch, '--service', 'unknown', '--internal'], run), /unknown: Service missing/);
+  assert.throws(() => check([...batch, '--service', 'api'], run), /Repeated service/);
+  assert.throws(() => check([...ui, '--service', 'api', ...bind], run), /Repeated host/);
+  assert.throws(() => check(['--internal', ...batch], run), /before/);
+  assert.equal(calls, 2);
+  assert.equal(check(['--internal', ...flags, '-f', 'add.yml'].map(arg => arg === 'ui' ? 'api' : arg), run).service, 'api');
+});
+
+test('malformed Compose output never certifies an internal service or leaks diagnostics', () => {
+  const sentinel = 'hidden-fixture';
+  for (const run of [
+    { status: 1, stderr: sentinel }, { status: 0, stdout: sentinel },
+    { status: 0, stdout: Buffer.from([255]) }, ok([]), ok({ ui: sentinel }), ok({ ui: [] }),
+    ok({ ui: { ports: null } }), ok({ ui: { network_mode: [sentinel] } }), ok({ ui: { ports: [null] } }),
+  ]) assert.throws(() => check(base, () => run), e => !(e instanceof TypeError) && !e.message.includes(sentinel));
+  const args = [...flags, '--publish', '127.0.0.1:80:80'];
+  assert.throws(() => check(args, () => ok({ ui: { network_mode: 'none' } })), /disconnected/);
+  const p = { host_ip: '127.0.0.1', published: ['80'], target: 80 };
+  assert.throws(() => check(args, () => ok({ ui: { ports: [p] } })), /Published ports/);
+});
+
+test('dependency review lists only additional active services once without printing their config', () => {
+  const args = [...base, '--dependencies'];
+  const graph = { ui: { depends_on: { api: {}, cache: {}, metrics: { required: false } } },
+    api: { depends_on: { db: {}, cache: {} } }, db: { environment: { SECRET: 'hidden' } }, cache: {} };
+  const run = () => ok(graph);
+  const receipt = check(args, run);
+  assert.deepEqual(receipt.additional, ['api', 'cache', 'db']);
+  assert.ok(!JSON.stringify(receipt).includes('hidden'));
+  assert.deepEqual(check([...args, '--service', 'api', '--internal'], run).additional, ['cache', 'db']);
+  delete graph.db;
+  assert.throws(() => check(args, run), /Missing required/);
+  assert.throws(() => check(args, () => ok({ ui: { depends_on: [] } })), /Invalid depends_on/);
+});
+
+test('bind expected physical volume names to exact container paths before accepting a batch', () => {
+  const args = [...base, '--volume', 'existing=/data'];
+  const spec = { type: 'volume', source: 'alias', target: '/data' };
+  const render = (volumes, name = 'existing') => () => ({ status: 0, stdout: JSON.stringify({
+    services: { ui: { volumes } }, volumes: { alias: { name } },
+  }) });
+  assert.equal(check(args, render([spec])).service, 'ui');
+  assert.throws(() => check(args, render([spec], 'newproject_alias')), /volume differs/);
+  for (const volumes of [[], [spec, spec], [{ ...spec, target: '/other' }], [{ ...spec, type: 'bind' }], [{ ...spec, source: 'missing' }]]) {
+    assert.throws(() => check(args, render(volumes)), /volume/);
+  }
+  let calls = 0;
+  const run = () => { calls++; };
+  assert.throws(() => check([...args, '--volume', 'other=/data'], run), /Repeated/);
+  assert.throws(() => check([...base, '--volume', 'bad'], run), /Expected/);
+  assert.equal(calls, 0);
+});

@@ -280,7 +280,7 @@ function checkedScope(root, last, sameRepo, reasons) {
   }
 }
 
-async function check(last, depth, brief) {
+async function check(last, depth, brief, summarizeRerun) {
   if (!last?.repo || typeof last.repo.url !== 'string' || !Array.isArray(last.commits) ||
       !last.files || typeof last.files !== 'object' || Array.isArray(last.files) ||
       !/^(?:[a-f\d]{40}|[a-f\d]{64})$/i.test(last.head)) throw new Error('verification.json 缺少有效的版本紀錄');
@@ -318,9 +318,9 @@ async function check(last, depth, brief) {
   if (!recordedModes && head === last.head) recordedModes = modes;
   if (!recordedModes) {
     // A missing or different object already requires a rerun regardless of its mode.
-    const comparable = files.filter(p => blobs[p] != null && recordedFiles[p] === blobs[p]);
-    for (const scenario of scenarios) if (scenario.blob && scenario.blob === blobs[scenario.path]) comparable.push(scenario.path);
-    if (comparable.length && (descended || git(root, ['cat-file', '-e', last.head + '^{commit}'], [0, 1, 128]) !== null)) {
+    const comparable = new Set(files.filter(p => blobs[p] != null && recordedFiles[p] === blobs[p]));
+    for (const scenario of scenarios) if (scenario.blob && scenario.blob === blobs[scenario.path]) comparable.add(scenario.path);
+    if (comparable.size && (descended || git(root, ['cat-file', '-e', last.head + '^{commit}'], [0, 1, 128]) !== null)) {
       recordedModes = treeEntriesAt(root, last.head, comparable).modes;
     }
   }
@@ -343,16 +343,21 @@ async function check(last, depth, brief) {
     current: { repo, branch, head },
   };
   if (countOnly && !reasons.length) return { ...summary, sameCommitCount: last.commits.length };
+  // Compact diagnostics need only the count for a fully reachable history.
+  if (countOnly && summarizeRerun && last.commits.length) {
+    return { ...summary, reasons, changedFiles, changedScenarios: changedScenarioPaths, dirtyPaths: dirty,
+      sameCommitCount: last.commits.length };
+  }
   mapping ??= await mapCommits(root, head, last, depth, reachable);
   return { verdict: summary.verdict, reasons, recorded: summary.recorded, current: summary.current,
     commits: mapping, changedFiles, changedScenarios: changedScenarioPaths, dirtyPaths: dirty };
 }
 
 export function briefCheck(result, briefRerun, file, roundIndex, compactRound) {
-  const { commits, ...diagnostics } = result;
+  const { commits = [], sameCommitCount, ...diagnostics } = result;
   if (result.verdict !== 'rerun') {
     const { verdict, recorded, current } = result;
-    return { verdict, recorded, current, sameCommitCount: commits.length };
+    return { verdict, recorded, current, sameCommitCount: sameCommitCount ?? commits.length };
   }
   if (compactRound) {
     const commitMatches = { missing: [], patch: [], subject: [] };
@@ -362,6 +367,9 @@ export function briefCheck(result, briefRerun, file, roundIndex, compactRound) {
     }
     const roundSha256 = createHash('sha256').update(JSON.stringify(compactRound)).digest('hex');
     return { ...diagnostics, verificationPath: path.resolve(file), roundIndex, roundSha256, commitMatches };
+  }
+  if (sameCommitCount !== undefined) {
+    return { ...diagnostics, verificationPath: path.resolve(file), roundIndex, sameCommitCount, commitExceptions: [] };
   }
   if (!briefRerun || !commits.some(entry => entry.status === 'same')) return result;
   const commitExceptions = [];
@@ -402,21 +410,21 @@ export async function verificationCommand(args) {
     console.log(JSON.stringify(await record(file, v)));
     return 0;
   }
+  const depth = intOption(v['search-depth'] ?? '3000', 'search-depth');
   const selected = v.index === undefined ? undefined : parseVerificationIndex(v.index, v.head);
   const doc = readVerificationDocument(file);
   if (!doc) {
     console.log(JSON.stringify({ verdict: 'no-record', reasons: ['找不到 ' + file + '，視為從未記錄，須重新驗證'] }));
     return 2;
   }
-  const depth = intOption(v['search-depth'] ?? '3000', 'search-depth');
   const index = selected ?? doc.rounds.length - 1;
   const round = v.head === undefined ? doc.rounds[index] : verifiedRound(doc.rounds, index, v.head);
   const brief = v.brief || v['brief-rerun'] || v['compact-rerun'];
-  const result = await check(round, depth, brief);
-  const output = brief && result.commits
+  const result = await check(round, depth, brief, v['brief-rerun'] || v['compact-rerun']);
+  const output = brief && (result.commits || result.verdict === 'rerun')
     ? briefCheck(result, v['brief-rerun'], file, index, v['compact-rerun'] ? round : undefined)
     : result;
-  if (v.index !== undefined) {
+  if (v.index !== undefined && output.verificationPath === undefined) {
     output.verificationPath = path.resolve(file);
     output.roundIndex = index;
   }

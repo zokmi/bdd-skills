@@ -639,6 +639,14 @@ test('brief checks retain the recorded outcome and return full diagnostics when 
   fs.appendFileSync(source, 'temp');
   const prior = await check(1, '--compact-rerun', ...selected);
   assert.equal(prior.roundIndex, 0);
+  assert.deepEqual(prior.commitMatches, { missing: [], patch: [], subject: [] });
+  assert.ok(!('sameCommitCount' in prior) && !('commits' in prior));
+  const noRows = { verdict: 'rerun', recorded: { head: round.head }, sameCommitCount: 100000 };
+  assert.deepEqual(briefCheck(noRows, true, verificationPath, 0), {
+    ...noRows, verificationPath, roundIndex: 0, commitExceptions: [],
+  });
+  assert.deepEqual(briefCheck({ verdict: 'rerun', commits: [] }, true, verificationPath, 0),
+    { verdict: 'rerun', commits: [] });
   assert.equal(prior.roundSha256, createHash('sha256').update(JSON.stringify(round)).digest('hex'));
   assert.equal(fs.readFileSync(verificationPath, 'utf8'), history);
   fs.writeFileSync(verificationPath, original);
