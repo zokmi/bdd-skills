@@ -1273,3 +1273,21 @@ test('brief summary rejects ambiguous publication inputs before checking paths',
   }
   assert.equal(calls.mock.callCount(),0);
 });
+
+test('brief summary group counts preserve global status and omit row details', t => {
+  const data={contractVersion:1,runId:'R',eligibleForReview:false,issues:[],groups:[{groupId:'b'},{groupId:'a'}],
+    counts:{passed:1,failed:1,blocked:1,'not-run':0},scenarios:[{groupId:'a',status:'passed',feature:'secret'},
+    {groupId:'b',status:'blocked'}],engineeringChecks:[{groupId:'b',status:'failed'}]};
+  const bytes=()=>Buffer.from(JSON.stringify(data));
+  t.mock.method(fs,'readFileSync',bytes);
+  const read=(...args)=>runParallelCommand(t,parallelSummary,['--read-summary','s','--sha256',createHash('sha256').update(bytes()).digest('hex'),'--group-counts',...args]);
+  const result=read();
+  assert.ok(!result.stdout.includes('secret'));
+  const page=JSON.parse(result.stdout);
+  assert.deepEqual(page.counts,data.counts);
+  assert.deepEqual(page.groupCounts.map(x=>[x.groupId,x.counts.failed,x.counts.blocked,x.counts.passed]),[['b',1,1,0],['a',0,0,1]]);
+  assert.equal(JSON.parse(read('--group','a').stdout).groupCounts.length,1);
+  assert.equal(read('--limit','2').status,2);
+  data.scenarios[0].groupId='unknown';
+  assert.equal(read().status,2);
+});

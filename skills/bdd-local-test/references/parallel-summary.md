@@ -53,3 +53,5 @@ node --test "<skill 目錄>/tests/parallel-contracts.test.mjs" "<skill 目錄>/t
 例如 `parallel-summary --read-summary <summaryPath> --sha256 <sha256> --group A --status blocked --limit 5` 只取 A 組前五筆阻塞。若仍有 omitted，沿用同一組別、狀態及雜湊，以本頁 offset（省略時為零）加已取項目筆數作下一頁起點。
 
 按組複測時，`--read-summary` 可重複加 `--group A --group B`，也能搭配 `--status`。matchedCount 與分頁只計所選範圍，counts 仍是全案。任一組不明或採認問題未排除時停止。
+
+只需安排各組複測時，用 `--read-summary` 搭配雜湊和 `--group-counts`，按組列出四種結果數量。可加 `--group` 限定組別，全案 counts 保留。與明細分頁或狀態篩選分開使用。
