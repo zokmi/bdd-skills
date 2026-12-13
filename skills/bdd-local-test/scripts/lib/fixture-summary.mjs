@@ -3,54 +3,65 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 
 const valid = value => typeof value === 'string' && value.length && value.trim() === value && !/[\x00-\x1f]/.test(value);
-const fields = ['target', 'tenant', 'type', 'id'];
+const decisions = new Set(['keep', 'remove', 'asked']);
 const origins = new Set(['created', 'existing', 'borrowed', 'unknown']);
 const states = new Set(['ready', 'in-use', 'removed', 'rolled-back', 'unknown']);
 
 export function summarizeFixtures(reports, brief = false) {
-  const entries = new Map();
-  const decided = new Set();
+  const entries = [];
+  const scopes = new Map();
+  let scope;
   let runId;
   for (const report of reports) {
     if (!valid(report?.runId) || !Array.isArray(report.items)) throw new Error('Invalid fixture report');
     runId ??= report.runId;
     if (runId !== report.runId) throw new Error('Mixed fixture runs');
     for (const [index, row] of report.items.entries()) {
-      if (!fields.every(key => valid(row?.[key])) || !origins.has(row.origin) || !states.has(row.state)) {
+      const { target, tenant, type, id, origin, state, owner, proof, decision } = row ?? {};
+      if (!valid(id) || !origins.has(origin) || !states.has(state)) {
         throw new Error('Invalid fixture item at index ' + index);
       }
-      const key = JSON.stringify(fields.map(field => row[field]));
-      if (row.decision !== undefined) {
-        if (!['keep', 'remove', 'asked'].includes(row.decision)) throw new Error('Invalid decision at index ' + index);
-        decided.add(key);
+      if (decision !== undefined && !decisions.has(decision)) throw new Error('Invalid decision at index ' + index);
+      if (!scope || scope.target !== target || scope.tenant !== tenant || scope.type !== type) {
+        if (!valid(target) || !valid(tenant) || !valid(type)) throw new Error('Invalid fixture item at index ' + index);
+        const key = JSON.stringify([target, tenant, type]);
+        scope = scopes.get(key);
+        if (!scope) {
+          scope = { target, tenant, type, items: new Map(), group: null };
+          scopes.set(key, scope);
+        }
       }
-      const { target, tenant, type, id, owner, proof } = row;
-      const eligible = row.origin === 'created' && row.state === 'ready' && valid(owner) && valid(proof);
-      // A contradictory observation in any group vetoes the item, in either order.
-      if (entries.has(key)) {
-        const previous = entries.get(key);
-        if (!eligible || previous?.owner !== owner || previous?.proof !== proof) entries.set(key, null);
-      } else entries.set(key, eligible ? { target, tenant, type, id, owner, proof } : null);
+      let entry = scope.items.get(id);
+      if (entry?.excluded) continue;
+      const eligible = origin === 'created' && state === 'ready' && valid(owner) && valid(proof);
+      if (entry) {
+        if (!eligible || entry.owner !== owner || entry.proof !== proof) entry.excluded = true;
+        if (decision) entry.handled = true;
+      } else {
+        entry = { scope, id, owner, proof, excluded: !eligible, handled: !!decision };
+        scope.items.set(id, entry);
+        entries.push(entry);
+      }
     }
   }
   const pending = [];
-  const groups = brief ? new Map() : null;
+  const groups = [];
   let excluded = 0, handled = 0;
-  for (const [key, item] of entries) {
-    if (!item) excluded++;
-    else if (decided.has(key)) handled++;
-    else if (!brief) pending.push(item);
+  for (const item of entries) {
+    if (item.excluded) { excluded++; continue; }
+    if (item.handled) { handled++; continue; }
+    const { scope, id, owner, proof } = item;
+    const { target, tenant, type } = scope;
+    if (!brief) pending.push({ target, tenant, type, id, owner, proof });
+    else if (scope.group) scope.group.count++;
     else {
-      const { target, tenant, type } = item;
-      const scope = JSON.stringify([target, tenant, type]);
-      const prior = groups.get(scope);
-      if (prior) prior.count++;
-      else groups.set(scope, { target, tenant, type, count: 1 });
+      scope.group = { target, tenant, type, count: 1 };
+      groups.push(scope.group);
     }
   }
-  const count = entries.size - excluded - handled;
-  const common = { runId, total: entries.size, excluded, handled, needsQuestion: count > 0 };
-  return brief ? { ...common, pendingCount: count, groups: [...groups.values()] } : { ...common, pending };
+  const count = entries.length - excluded - handled;
+  const common = { runId, total: entries.length, excluded, handled, needsQuestion: count > 0 };
+  return brief ? { ...common, pendingCount: count, groups } : { ...common, pending };
 }
 
 const decoder = new TextDecoder('utf-8', { fatal: true });

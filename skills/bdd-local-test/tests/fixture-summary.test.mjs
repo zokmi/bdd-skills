@@ -73,3 +73,14 @@ test('brief inventory uses one read per path, keeps tenant counts and hides indi
   assert.match(run.stderr, /#2/);
   assert.doesNotMatch(run.stderr, /sensitive-fixture/);
 });
+
+test('interleaved groups preserve first pending order and veto conflicting later observations', () => {
+  const a = { ...row, state: 'in-use' };
+  const b = { ...row, target: 'other' };
+  const c = { ...row, id: '02' };
+  const data = [report(a, b, c, row), report(c, { ...b, id: '03' })];
+  assert.deepEqual(summarizeFixtures(data).pending.map(item => item.id), ['01', '02', '03']);
+  assert.deepEqual(summarizeFixtures(data, true).groups.map(item => [item.target, item.count]), [['other', 2], ['db1', 1]]);
+  assert.throws(() => summary(a, { ...row, decision: 'typo' }), /Invalid decision/);
+  assert.throws(() => summary(null), /Invalid fixture/);
+});
