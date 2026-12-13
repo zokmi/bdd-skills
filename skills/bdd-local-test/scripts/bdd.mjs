@@ -67,8 +67,8 @@ async function dispatch(command, args) {
       return modulesCommand(args);
     }
     case 'quality-plan': {
-      const { qualityPlan } = await import('./lib/quality-plan.mjs');
-      return qualityPlan(args);
+      const { qualityCommand } = await import('./lib/quality-cli.mjs');
+      return qualityCommand(args);
     }
     case 'gitignore': {
       const { parseArgs } = await import('node:util');

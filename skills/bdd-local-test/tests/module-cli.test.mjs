@@ -1129,9 +1129,10 @@ test('compact quality plans round-trip and previews keep the full plan and block
   });
   const readArgs = ['--read-preview', output];
   const verifiedArgs = [...readArgs, '--sha256', receipt.sha256];
-  const readCli = args => spawnSync(process.execPath, [cli, 'quality-plan', ...args], { cwd: os.tmpdir(), encoding: 'utf8' });
+  const readCli = args => spawnSync(process.execPath, [cli, 'quality-plan', ...args], { cwd: os.tmpdir(), encoding: 'utf8', env: { ...process.env, NODE_DEBUG: 'esm' } });
   const lists = readCli(['--read-preview', brief.previewPath, '--sha256', brief.sha256, '--section', 'features']);
   assert.equal(lists.status, 0, lists.stderr);
+  assert.doesNotMatch(lists.stderr, /quality-plan\.mjs|worktree-snapshot\.mjs|verification-git\.mjs/);
   assert.deepEqual(JSON.parse(lists.stdout), { features, requiresFullFeature });
   const selected = readCli([...verifiedArgs, '--feature', feature]);
   assert.equal(selected.status, 0, selected.stderr);
