@@ -37,3 +37,16 @@ test('one config per batch with independent bindings, atomic failures and ordere
   assert.equal(calls, 2);
   assert.equal(check(['--internal', ...flags, '-f', 'add.yml'].map(arg => arg === 'ui' ? 'api' : arg), run).service, 'api');
 });
+
+test('malformed Compose output never certifies an internal service or leaks diagnostics', () => {
+  const sentinel = 'hidden-fixture';
+  for (const run of [
+    { status: 1, stderr: sentinel }, { status: 0, stdout: sentinel },
+    { status: 0, stdout: Buffer.from([255]) }, ok([]), ok({ ui: sentinel }), ok({ ui: [] }),
+    ok({ ui: { ports: null } }), ok({ ui: { network_mode: [sentinel] } }), ok({ ui: { ports: [null] } }),
+  ]) assert.throws(() => check(base, () => run), e => !(e instanceof TypeError) && !e.message.includes(sentinel));
+  const args = [...flags, '--publish', '127.0.0.1:80:80'];
+  assert.throws(() => check(args, () => ok({ ui: { network_mode: 'none' } })), /disconnected/);
+  const p = { host_ip: '127.0.0.1', published: ['80'], target: 80 };
+  assert.throws(() => check(args, () => ok({ ui: { ports: [p] } })), /Published ports/);
+});

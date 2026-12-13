@@ -46,15 +46,19 @@ export function check(argsIn, runCompose = spawnSync) {
     }
   }
   const run = runCompose(v['compose-bin'] ?? 'docker', [...args, 'config', '--format', 'json'], {
-    encoding: 'utf8', windowsHide: true, timeout: 30000, maxBuffer: 16 * 1024 * 1024,
+    windowsHide: true, timeout: 30000, maxBuffer: 16 * 1024 * 1024,
   });
   if (run.error || run.status !== 0) {
     throw new Error('Compose config failed (' + (run.error?.code ?? run.signal ?? run.status) +
       '). Check Docker Compose and run config --quiet locally with the same files and profiles.');
   }
   let config;
-  try { config = JSON.parse(run.stdout); }
+  try {
+    const json = typeof run.stdout === 'string' ? run.stdout : new TextDecoder('utf8', { fatal: true }).decode(run.stdout);
+    config = JSON.parse(json);
+  }
   catch { throw new Error('Compose did not return JSON'); }
+  if (!record(config?.services)) throw new Error('Invalid Compose services map');
   const results = groups.map(group => {
     try { return inspect(config, group); }
     catch (error) {
@@ -90,9 +94,17 @@ function validate(v, endpoints) {
   return upstreams;
 }
 
+const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+
 function inspect(config, v) {
-  const service = Object.hasOwn(config?.services ?? {}, v.service) && config.services[v.service];
+  const service = Object.hasOwn(config.services, v.service) && config.services[v.service];
   if (!service) throw new Error('Service missing from effective Compose configuration. Check files and profiles.');
+  if (!record(service) || (service.ports !== undefined && !Array.isArray(service.ports)) ||
+      (service.network_mode !== undefined && typeof service.network_mode !== 'string')) {
+    throw new Error('Invalid Compose service or port list');
+  }
+  if (v.publish && service.network_mode === 'none') throw new Error('Cannot publish from a disconnected service');
+  if (v.upstreams.size && !record(service.environment)) throw new Error('Missing upstream environment');
   for (const [name, value] of v.upstreams) {
     if (service.environment?.[name] !== value) throw new Error('Expected upstream does not match the service environment');
   }
@@ -100,6 +112,10 @@ function inspect(config, v) {
     throw new Error('Shared network namespace requires separate route verification');
   }
   const actual = (service.ports ?? []).map(p => {
+    if (!record(p) || typeof p.host_ip !== 'string' || !isIPv4(p.host_ip) ||
+        ![p.published, p.target].every(n => ['string', 'number'].includes(typeof n) && port(n))) {
+      throw new Error('Published ports must be explicit IPv4 bindings');
+    }
     if ((p.protocol ?? 'tcp') !== 'tcp') throw new Error('Unexpected non-TCP port');
     return [p.host_ip, p.published, p.target].join(':');
   }).sort();
