@@ -59,6 +59,35 @@ test('indexed subtree results stay inside the directory and preserve filename-de
   assert.deepEqual(findUnmatched(rules, files), files.slice(4));
 });
 
+test('literal mappings remain file-specific across cached directory hits and brief counts', t => {
+  const paths = Array.from({ length: 300 }, (_, i) => 'src/file-' + i + '.js');
+  const modules = [
+    { name: 'exact', paths: [...paths, 'src/FILE-1.js', 'SRC/K.js', 'root.ts'] },
+    { name: 'other', paths: ['src\\file-1.js', 'src/final.js'] },
+    { name: 'tree', paths: ['src/**'] },
+  ];
+  const files = ['root.ts', 'src/a.js', 'src/b.js', 'src/file-1.js', 'SRC/FILE-2.JS', 'src/final.js', 'src/K.js', 'src/z.js'];
+  const originalTest = RegExp.prototype.test;
+  let checks = 0;
+  t.mock.method(RegExp.prototype, 'test', function (value) {
+    if (this.ignoreCase) checks++;
+    return originalTest.call(this, value);
+  });
+  const expected = [
+    { name: 'exact', files: [files[0], files[3], files[4]] },
+    { name: 'other', files: [files[3], files[5]] },
+    { name: 'tree', files: files.slice(1) },
+  ];
+  assert.deepEqual(findImpact(modules, files, { fromGit: true }).modules, expected);
+  assert.deepEqual(findImpact(modules, files, { fromGit: true, brief: true }).modules,
+    expected.map(({ name, files }) => ({ name, fileCount: files.length })));
+  assert.deepEqual(findUnmatched([modules[0]], files, { fromGit: true }), [files[1], files[2], ...files.slice(5)]);
+  assert.equal(checks, 0);
+  const mixed = [...modules, { name: 'other-globs', paths: ['**/file*.ts', 'src/*.js'] }];
+  assert.deepEqual(findUnmatched(mixed, files, { fromGit: true }), []);
+  assert.equal(checks, 0, 'coverage with a known subtree does not need filename regexes');
+});
+
 after(() => {
   if (moduleSeed) fs.rmSync(moduleSeed, { recursive: true, force: true, maxRetries: 3 });
 });
@@ -881,6 +910,7 @@ test('compact module lint round-trips ordered diagnostics and preserves exit sta
   const focus = (...args) => modulesCommand(['--repo', repo, '--lint', '--focus-module', 'orders', ...args]);
   const visible = problems.filter(row => row.module !== 'returns');
   assert.equal(focus(), 1);
+  assert.equal(empty.focusModule, 'orders');
   assert.deepEqual(empty.problems, visible);
   assert.equal(empty.totalProblemCount, problems.length);
   assert.deepEqual(empty.outsideModules, [{ module: 'returns', problemCount: 2 }]);
@@ -889,12 +919,26 @@ test('compact module lint round-trips ordered diagnostics and preserves exit sta
   assert.deepEqual(empty.problemGroups.flatMap(({ module, file, items }) =>
     items.map(item => ({ module, file, ...item }))), visible);
   const readFeature = fs.readFileSync;
+  const reads = [];
+  const track = t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (typeof file === 'string' && file.endsWith('.feature')) reads.push(file);
+    return readFeature(file, ...args);
+  });
+  try {
+    assert.equal(focus('--focus-module', 'returns', '--focus-module', 'orders'), 1);
+    assert.deepEqual(empty.focusModules, ['orders', 'returns']);
+    assert.deepEqual(empty.problems, problems);
+    assert.deepEqual(empty.outsideModules, []);
+    assert.equal(reads.length, 2);
+    assert.equal(new Set(reads).size, 2);
+  } finally { track.mock.restore(); }
   const guard = t.mock.method(fs, 'readFileSync', (file, ...args) => {
     if (typeof file === 'string' && file.endsWith('.feature')) assert.fail('unknown focus read a Feature');
     return readFeature(file, ...args);
   });
   try {
     assert.throws(() => modulesCommand(['--repo', repo, '--lint', '--focus-module', 'typo']), /找不到模組/);
+    assert.throws(() => focus('--focus-module', 'typo'), /找不到模組.*typo/);
   } finally { guard.mock.restore(); }
   assert.throws(() => modulesCommand(['--repo', repo, '--base', 'HEAD', '--focus-module', 'orders']), /--lint/);
 

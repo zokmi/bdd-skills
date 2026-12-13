@@ -9,14 +9,18 @@ const string = { type: 'string' };
 const boolean = { type: 'boolean' };
 const repoOption = { type: 'string', default: '.' };
 
-function lintOutput(index, compact, focus) {
-  if (focus !== undefined && !index.modules.some(module => module.name === focus)) throw new Error('找不到模組：' + focus);
+function lintOutput(index, compact, requested) {
+  const focus = requested && new Set(requested);
+  if (focus) {
+    const available = new Set(index.modules.map(module => module.name));
+    for (const name of focus) if (!available.has(name)) throw new Error('找不到模組：' + name);
+  }
   const rows = [], outside = new Map();
   let total = 0, visible = 0;
   visitLintProblems(index, (rule, module, file, line, message) => {
     total++;
     // Cross-module prefix collisions and orphan files need repo-wide review.
-    if (focus !== undefined && module !== focus && rule !== 'duplicate-prefix' && module !== null) {
+    if (focus && !focus.has(module) && rule !== 'duplicate-prefix' && module !== null) {
       outside.set(module, (outside.get(module) ?? 0) + 1);
       return;
     }
@@ -33,9 +37,10 @@ function lintOutput(index, compact, focus) {
     group.items.push({ rule, line, message });
   }, { retainFeatures: false });
   let scope;
-  if (focus !== undefined) {
+  if (focus) {
     scope = {
-      focusModule: focus, totalProblemCount: total,
+      ...(focus.size === 1 ? { focusModule: requested[0] } : { focusModules: [...focus] }),
+      totalProblemCount: total,
       outsideModules: Array.from(outside, ([module, problemCount]) => ({ module, problemCount })),
     };
   }
@@ -58,7 +63,7 @@ function moduleChanges(repo, ref, head, pinnedBase) {
 
 export function modulesCommand(args) {
   const { values: v } = parseArgs({ args, options: {
-    repo: repoOption, lint: boolean, compact: boolean, 'focus-module': string, 'next-id': boolean, module: string,
+    repo: repoOption, lint: boolean, compact: boolean, 'focus-module': { type: 'string', multiple: true }, 'next-id': boolean, module: string,
     path: { type: 'string', multiple: true }, base: string, brief: boolean, 'group-unmatched': boolean, 'count-unmatched': boolean,
   } });
   const impact = v.path !== undefined || v.base !== undefined;
@@ -92,7 +97,7 @@ export function modulesCommand(args) {
     console.log(JSON.stringify({ module: m.name, prefix: m.prefix, next: nextId(m) }));
   } else {
     const gitPaths = v.base ? moduleChanges(repo, v.base, checkout?.head, checkout?.base) : [];
-    const { modules, ...details } = repositoryImpact(repo, v.path ?? [], { gitPaths, brief: v.brief, countUnmatched: v['count-unmatched'] });
+    const { modules, ...details } = repositoryImpact(repo, v.path, { gitPaths, brief: v.brief, countUnmatched: v['count-unmatched'] });
     console.log(JSON.stringify({ repo, modules, ...(v['group-unmatched'] ? groupUnmatched(details.unmatched) : details) }));
   }
   return 0;
