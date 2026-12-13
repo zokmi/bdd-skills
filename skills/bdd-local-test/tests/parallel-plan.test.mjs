@@ -299,6 +299,12 @@ test('dispatch validates dependency names and cycles while permitting a known la
   const ordered = dispatch();
   assert.equal(ordered.status,0,ordered.stderr);
   assert.deepEqual(JSON.parse(ordered.stdout).dispatchOrder,[['B'],['A']]);
+  const ready = (...flags) => f.run('--ready-only','--brief',...flags,...records.flatMap(file => ['--assignment',file]));
+  assert.deepEqual(JSON.parse(ready('--active-group','B').stdout).readyGroups,[]);
+  assert.deepEqual(JSON.parse(ready('--completed-group','B').stdout).readyGroups,['A']);
+  assert.match(ready('--completed-group','A').stderr,/Unmet/);
+  assert.match(ready('--active-group','B','--completed-group','B').stderr,/conflicting/);
+  assert.match(ready('--active-group','absent').stderr,/Unknown/);
   const secondRecord = JSON.parse(fs.readFileSync(records[1]));
   writeJson(records[1], { ...secondRecord, dependsOn: ['A'] });
   const preflight = f.run('--brief', ...records.flatMap(file => ['--assignment', file]));

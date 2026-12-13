@@ -483,11 +483,33 @@ function report(plan, output) {
     groupCount: plan.groups.length, scenarioCount, assertionCount, engineeringCheckCount }));
 }
 
+function dispatchReady(records, values) {
+  const completed = new Set(values['completed-group']);
+  const active = new Set(values['active-group']);
+  const ids = new Set(records.map(record => record.groupId));
+  for (const id of completed) {
+    if (!ids.has(id) || active.has(id)) throw new Error('Unknown or conflicting completed group');
+  }
+  for (const id of active) if (!ids.has(id)) throw new Error('Unknown active group');
+  const readyGroups = [];
+  let waitingCount = 0;
+  for (const { groupId, dependsOn } of records) {
+    const ready = dependsOn.every(id => completed.has(id));
+    if (completed.has(groupId) || active.has(groupId)) {
+      if (!ready) throw new Error('Unmet dependency for ' + groupId);
+    } else if (ready) readyGroups.push(groupId);
+    else waitingCount++;
+  }
+  return { readyGroups, waitingCount };
+}
+
 export function parallelPlan(args) {
   try {
     const { values } = parseArgs({ args, options: {
       plan: { type: 'string' }, revision: { type: 'string' }, template: { type: 'string' }, report: { type: 'boolean' },
       templates: { type: 'string' }, 'output-dir': { type: 'string' }, assignment: { type: 'string', multiple: true }, output: { type: 'string' },
+      'ready-only': { type: 'boolean' }, 'completed-group': { type: 'string', multiple: true },
+      'active-group': { type: 'string', multiple: true },
       'dispatch-order': { type: 'boolean' }, brief: { type: 'boolean' }, 'relative-assignments': { type: 'boolean' },
     } });
     if (values.revision !== undefined) {
@@ -498,6 +520,8 @@ export function parallelPlan(args) {
     if (!values.plan || [values.template, values.templates, values.report, values.assignment].filter(Boolean).length !== 1) {
       throw new Error('Expected --plan and one of --template, --templates, --report, or --assignment.');
     }
+    if ((values['completed-group'] || values['active-group']) && !values['ready-only']) throw new Error('Group states require --ready-only');
+    if (values['ready-only'] && (!values.assignment || values['dispatch-order'])) throw new Error('--ready-only requires --assignment without --dispatch-order');
     if (values['dispatch-order'] && !values.assignment && !values.templates) throw new Error('--dispatch-order requires --assignment or --templates');
     if (values.brief && !values.assignment) throw new Error('--brief requires --assignment.');
     if (values['relative-assignments'] && !values.templates) throw new Error('--relative-assignments requires --templates.');
@@ -547,6 +571,7 @@ export function parallelPlan(args) {
       liveRevisionIssues(plan.groups, records, true, issues);
       checkPlanBeforePublication(plan);
       const details = values.brief ? { issueCount: issues.length, firstIssue: issues.firstIssue } : { issues };
+      if (values['ready-only'] && !issues.length) Object.assign(details, dispatchReady(records, values));
       if (order && !issues.length) details.dispatchOrder = order;
       console.log(JSON.stringify({ runId: plan.runId, approvedPlan: plan.reference, ...details }));
       if (issues.length) return 1;
