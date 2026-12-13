@@ -50,4 +50,6 @@ node --test "<skill 目錄>/tests/parallel-contracts.test.mjs" "<skill 目錄>/t
 
 沒有採認問題時，加 `--status failed`、`--status blocked` 或 `--status not-run` 精準取回一種狀態。offset 與 omitted 僅計該狀態，counts 保留全案數量。
 
+例如 `parallel-summary --read-summary <summaryPath> --sha256 <sha256> --group A --status blocked --limit 5` 只取 A 組前五筆阻塞。若仍有 omitted，沿用同一組別、狀態及雜湊，以本頁 offset（省略時為零）加已取項目筆數作下一頁起點。
+
 按組複測時，`--read-summary` 可重複加 `--group A --group B`，也能搭配 `--status`。matchedCount 與分頁只計所選範圍，counts 仍是全案。任一組不明或採認問題未排除時停止。
