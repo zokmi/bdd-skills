@@ -9,7 +9,7 @@ const states = new Set(['ready', 'in-use', 'removed', 'rolled-back', 'unknown'])
 
 export function summarizeFixtures(reports, brief = false, expectedRun, explain = false) {
   const entries = [];
-  const scopes = new Map();
+  const targets = new Map();
   let scope;
   let runId = expectedRun, source = 0;
   for (const report of reports) {
@@ -17,24 +17,28 @@ export function summarizeFixtures(reports, brief = false, expectedRun, explain =
     if (!valid(report?.runId) || !Array.isArray(report.items)) throw new Error('Invalid fixture report #' + source);
     runId ??= report.runId;
     if (runId !== report.runId) throw new Error('Mixed fixture runs at report #' + source);
-    for (const [index, row] of report.items.entries()) {
+    for (let index = 0; index < report.items.length; index++) {
+      const row = report.items[index];
       const { target, tenant, type, id, origin, state, owner, proof, decision } = row ?? {};
       if (!valid(id) || !origins.has(origin) || !states.has(state)) {
         throw new Error('Invalid fixture item at index ' + index + ' in report #' + source);
       }
       if (decision !== undefined && !decisions.has(decision)) throw new Error('Invalid decision at index ' + index + ' in report #' + source);
       if (!scope || scope.target !== target || scope.tenant !== tenant || scope.type !== type) {
-        if (!valid(target) || !valid(tenant) || !valid(type)) throw new Error('Invalid fixture item at index ' + index + ' in report #' + source);
-        const key = JSON.stringify([target, tenant, type]);
-        scope = scopes.get(key);
+        let tenants = targets.get(target);
+        let types = tenants?.get(tenant);
+        scope = types?.get(type);
         if (!scope) {
+          if (!valid(target) || !valid(tenant) || !valid(type)) throw new Error('Invalid fixture item at index ' + index + ' in report #' + source);
+          if (!tenants) targets.set(target, tenants = new Map());
+          if (!types) tenants.set(tenant, types = new Map());
           scope = { target, tenant, type, items: new Map(), group: null };
-          scopes.set(key, scope);
+          types.set(type, scope);
         }
       }
       let entry = scope.items.get(id);
       if (entry?.excluded && !explain) continue;
-      const flag = decisions.get(decision) ?? 0;
+      const flag = decision === undefined ? 0 : decisions.get(decision);
       const eligible = origin === 'created' && state === 'ready' && valid(owner) && valid(proof);
       if (entry) {
         if (!eligible || entry.owner !== owner || entry.proof !== proof) entry.excluded = true;
@@ -53,8 +57,8 @@ export function summarizeFixtures(reports, brief = false, expectedRun, explain =
     }
   }
   if (!source) throw new Error('No fixture reports');
-  const pending = [];
-  const groups = [];
+  const pending = brief ? null : [];
+  const groups = brief ? [] : null;
   const reasons = ['unused', 'conflict', 'unverified', 'gone', 'inUse', 'notCreated'];
   const breakdown = explain ? { excluded: {}, handled: {} } : null;
   let excluded = 0, handled = 0;

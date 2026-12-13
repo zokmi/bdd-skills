@@ -118,3 +118,11 @@ test('explain accounts for each item once, including contradictory decisions and
     assert.ok(!('breakdown' in summarizeFixtures(docs)));
   }
 });
+
+test('interleaved scopes reuse exact keys across reports and validate unseen branches', () => {
+  const rows = ['constructor', 'a/b', '__proto__', 'a\\b'].map(tenant => ({ ...row, tenant }));
+  const docs = [report(...rows), report(...rows.toReversed())];
+  assert.deepEqual(summarizeFixtures(docs, true).groups.map(g => g.tenant), rows.map(r => r.tenant));
+  assert.deepEqual(summarizeFixtures(docs).pending.map(g => g.tenant), rows.map(r => r.tenant));
+  for (const key of ['target','tenant','type']) assert.throws(() => summary(row, { ...row, [key]: '' }), /index 1/);
+});
