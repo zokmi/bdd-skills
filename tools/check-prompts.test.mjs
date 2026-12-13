@@ -62,3 +62,27 @@ test('pre-split baselines count scheduling in the original dispatch contract', (
   assert.equal(totals.issueStage, sizes.get(prefix + 'execution-order.md').tokens);
   assert.throws(() => measure(docs), /Missing prompt/);
 });
+
+test('worker routes charge optional setup and evidence only when loaded', () => {
+  const docs = workspace();
+  const prefix = 'skills/bdd-local-test/references/';
+  const { totals, sizes } = measure(docs);
+  const details = [
+    ['apiSetup', 'api', 'api-example', 'test-kit-api'],
+    ['databaseSetup', 'database', 'sql-examples', 'test-kit-sql'],
+    ['isolatedBrowser', 'browser', 'playwright-isolated', 'worktree-playwright'],
+  ];
+  for (const [full, basic, name, parent] of details) {
+    const file = name + '.md';
+    assert.ok(docs.get(prefix + parent + '.md').includes('(' + file + ')'));
+    assert.equal(totals[full] - totals[basic], sizes.get(prefix + file).tokens);
+    docs.delete(prefix + file);
+  }
+  const evidence = prefix + 'worker-evidence.md';
+  assert.equal(totals.uiEvidence - totals.ui, sizes.get(evidence).tokens + totals.isolatedBrowser - totals.browser);
+  docs.delete(evidence);
+  const old = measure(docs, false, true).totals;
+  for (const [full, basic] of details) assert.equal(old[full], old[basic]);
+  assert.equal(old.uiEvidence, old.ui);
+  assert.throws(() => measure(docs), /Missing prompt/);
+});
