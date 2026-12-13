@@ -349,7 +349,7 @@ async function prepareSeed(repo) {
   await writeFile(path.join(dir, 'REPORT.md'), '報告');
   await writeFile(path.join(evidence, '輪次.txt'), 'same evidence');
   await writeFile(path.join(evidence, '輪次-2.txt'), 'same evidence');
-  return { head, feature };
+  return { head, feature, blob };
 }
 
 async function fixture(t) {
@@ -357,7 +357,7 @@ async function fixture(t) {
     const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-native-archive-seed-'));
     seed = { repo, ready: prepareSeed(repo) };
   }
-  const { head, feature } = await seed.ready;
+  const { head, feature, blob } = await seed.ready;
   const base = await realpath(await mkdtemp(path.join(os.tmpdir(), 'bdd-native-archive-')));
   t.after(() => rm(base, { recursive: true, force: true, maxRetries: 3 }));
   const repo = path.join(base, 'repo');
@@ -371,7 +371,7 @@ async function fixture(t) {
     return JSON.parse(stdout);
   };
   const archive = (...args) => archiveCommandJson(t, archiveCommand, ['--dir', dir, '--archive-root', root, ...args]);
-  return { base, repo, dir, root, evidence, feature, head, command, archive };
+  return { base, repo, dir, root, evidence, feature, head, blob, command, archive };
 }
 
 test('CLI snapshots the committed Git blob and restores logical duplicates from the verified archive', async t => {
@@ -639,7 +639,7 @@ test('archive and recompress validate matching image bytes by extension before w
   const run = async (...args) => JSON.parse((await exec(process.execPath, [cli, ...args], {
     windowsHide: true, env: { ...process.env, BDD_WEBP_ENCODER: 'pillow' },
   })).stdout);
-  await run('mask-evidence', '--dir', f.dir, '--mark', '--method', 'exempt', '--note', 'synthetic images');
+  await archiveCommandJson(t, maskCommand, ['--dir', f.dir, '--mark', '--method', 'exempt', '--note', 'synthetic images']);
   for (const operation of ['archive', 'recompress']) {
     await t.test(operation, async () => {
       const archive = path.join(f.root, operation + '.zip');
@@ -683,19 +683,11 @@ test('archive and recompress validate matching image bytes by extension before w
 
 test('archiving the same group for different issues keeps each issue independently active', async t => {
   const f = await fixture(t);
-  const output = t.mock.method(console, 'log', () => {});
   const archive = async (issue, label, batch, ...args) => {
     const source = path.join(f.repo, '.bdd', issue + '-topic', batch, 'groups', 'api');
-    await mkdir(source, { recursive: true });
-    for (const name of ['REPORT.md', 'verification.json', 'evidence']) {
-      await cp(path.join(f.dir, name), path.join(source, name), { recursive: true });
-    }
+    await cp(f.dir, source, { recursive: true });
     const options = ['--dir', source, '--archive-root', f.root, '--destination', path.join(f.root, label + '.zip'), ...args];
-    if (label === 'next') return JSON.parse((await exec(process.execPath, [cli, 'archive', ...options])).stdout);
-    output.mock.resetCalls();
-    assert.equal(await archiveCommand(options), 0);
-    assert.equal(output.mock.callCount(), 1);
-    return JSON.parse(output.mock.calls[0].arguments[0]);
+    return archiveCommandJson(t, archiveCommand, options);
   };
   const first = await archive('101', 'first', '', '--issue', '101');
   const other = await archive('202', 'other', '', '--issue', '202');
@@ -746,12 +738,17 @@ test('restored parallel results retain usable masked evidence after WebP convers
   if (!zip.webpEncoder) return t.skip('Requires Python with Pillow WebP support');
   assert.equal(zip.webpConverted, 1);
   await rename(f.dir, path.join(f.base, 'before-extraction'));
-  await run('extract', '--archive', zip.archive, '--to', path.dirname(f.dir));
+  await expandArchive({ archive: zip.archive, to: path.dirname(f.dir) });
   const restored = JSON.parse(await readFile(resultFile, 'utf8'));
   assert.deepEqual(restored.scenarios[0].evidence, ['evidence/原圖.webp']);
   assert.equal(restored.scenarios[0].actual, result.scenarios[0].actual);
-  const summary = name => run('parallel-summary', '--assignment', assignmentFile, '--output-dir', path.join(f.base, name));
-  assert.equal((await summary('restored')).eligibleForReview, true);
+  function summary(name, expectedStatus = 0) {
+    const { status, stdout } = runParallelCommand(t, parallelSummary,
+      ['--assignment', assignmentFile, '--output-dir', path.join(f.base, name)]);
+    assert.equal(status, expectedStatus);
+    return JSON.parse(stdout);
+  }
+  assert.equal(summary('restored').eligibleForReview, true);
   const existingWebp = await f.archive('--destination', path.join(f.root, 'webp-only.zip'));
   assert.equal(existingWebp.webpEncoder, null);
   assert.doesNotMatch(existingWebp.warnings.join(' '), /webpUnavailable/);
@@ -764,17 +761,14 @@ test('restored parallel results retain usable masked evidence after WebP convers
   assert.equal(validated.manifest.aliases['evidence/原圖.webp'], 'evidence/next.webp');
   // Older converted archives kept the original path in the result and the mapping in masking.json.
   await writeFile(resultFile, JSON.stringify(result));
-  assert.equal((await summary('historical')).eligibleForReview, true);
+  assert.equal(summary('historical').eligibleForReview, true);
   const ledgerFile = path.join(f.dir, 'masking.json');
   const ledger = JSON.parse(await readFile(ledgerFile, 'utf8'));
   const webpRecord = ledger.files['evidence/原圖.webp'];
   webpRecord.derivedFrom.name = 'evidence/unrelated.png';
   await writeFile(ledgerFile, JSON.stringify(ledger));
   function expectIssue(name, pattern) {
-    const { status, stdout } = runParallelCommand(t, parallelSummary,
-      ['--assignment', assignmentFile, '--output-dir', path.join(f.base, name)]);
-    assert.equal(status, 1);
-    assert.ok(JSON.parse(stdout).issues.some(message => pattern.test(message)));
+    assert.ok(summary(name, 1).issues.some(message => pattern.test(message)));
   }
   expectIssue('wrong-source', /Missing artifact/);
   webpRecord.derivedFrom.name = recordedPath;
@@ -1065,7 +1059,7 @@ test('archive falls back for an unknown batch command and rejects truncated blob
 
 test('archive checks all paths across multiple pipe buffers before staging a shared blob', async t => {
   const f = await fixture(t);
-  const blob = git(f.repo, 'rev-parse', f.head + ':.bdd/modules/reports/01.feature');
+  const { blob } = f;
   const scenarios = Array.from({ length: 1600 }, (_, i) => ({ path: 'shared-scenario-' + i + '.feature', blob }));
   const tree = execFileSync('git', ['mktree'], { cwd: f.repo, encoding: 'utf8',
     input: scenarios.map(s => '100644 blob ' + blob + '\t' + s.path + '\n').join('') }).trim();

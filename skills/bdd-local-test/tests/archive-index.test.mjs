@@ -181,7 +181,9 @@ async function fixture(t) {
 async function importFixture(t) {
   const f = await fixture(t);
   await writeFile(f.source, 'original');
-  return f;
+  const importSource = (topic = '42-test', file = f.source) => archiveCommandJson(t, archiveIndexCommand,
+    ['--import', '--archive-root', f.root, '--issue', '42', '--topic', topic, '--archive', file]);
+  return { ...f, importSource };
 }
 
 test('replays historical BOM-prefixed events, preserves the first issue hash and retains attachments', async t => {
@@ -272,7 +274,7 @@ test('brief listings round-trip root-relative and external archive paths to indi
 });
 
 test('issue and topic replay preserves first creation order and handles re-registered archives', async t => {
-  const { root, index, run } = await fixture(t);
+  const { root, index } = await fixture(t);
   await mkdir(root);
   const names = ['first', 'second', 'removed', 'newer'].map(name => path.join(root, name + '.zip'));
   const [first, second, removed, newer] = names;
@@ -292,7 +294,8 @@ test('issue and topic replay preserves first creation order and handles re-regis
   assert.deepEqual(selected.map(s => [s.archive, s.status, s.attachments]), [
     [first, 'local-only', []], [second, 'uploaded-verified', ['keep']],
   ]);
-  const brief = await run('--list', '--archive-root', root, '--brief', '--issue', '42', '--topic', 'Ui');
+  const brief = await archiveCommandJson(t, archiveIndexCommand,
+    ['--list', '--archive-root', root, '--brief', '--issue', '42', '--topic', 'Ui']);
   assert.deepEqual(brief.archives.map(s => s.archive), [first, second].map(name => path.relative(root, name)));
   events.push(create(removed, '42', { toString: null, valueOf: null }, '7'));
   await writeFile(index, events.map(row => JSON.stringify(row)).join('\n'));
@@ -409,8 +412,8 @@ test('append refuses a replaced or removed index after its stat was captured', a
 });
 
 test('an upload needs an attachment identifier and marking never certifies a changed ZIP', async t => {
-  const { importArgs, run, index } = await importFixture(t);
-  const { archive } = await run(...importArgs);
+  const { importSource, index } = await importFixture(t);
+  const { archive } = await importSource();
   const mark = ['--mark', '--archive', archive, '--status', 'uploaded-verified'];
   const before = await readFile(index);
   await assert.rejects(archiveIndexCommand(mark), /附件/);
@@ -491,10 +494,8 @@ test('append rollback preserves another write after a short append and a replace
 });
 
 test('a second archive can be marked while the first archive is being hashed', async t => {
-  const { dir, root, index, source: firstSource, run } = await importFixture(t);
-  const importSource = (topic, file) => archiveCommandJson(t, archiveIndexCommand,
-    ['--import', '--archive-root', root, '--issue', '42', '--topic', topic, '--archive', file]);
-  const first = (await importSource('42-test', firstSource)).archive;
+  const { dir, root, index, importSource, run } = await importFixture(t);
+  const first = (await importSource()).archive;
   const source = path.join(dir, 'second.zip');
   await writeFile(source, 'second');
   const second = (await importSource('42-other', source)).archive;
@@ -752,7 +753,7 @@ test('legacy imports skip all content reads for size conflicts or an archive-sto
 });
 
 test('legacy original hashes require a linked recompression event and are excluded from public listings', async t => {
-  const { root, index, run } = await fixture(t);
+  const { root, index } = await fixture(t);
   await mkdir(root);
   const archive = path.join(root, 'legacy.zip');
   const created = 'a'.repeat(64), next = 'b'.repeat(64), last = 'c'.repeat(64);
@@ -766,7 +767,8 @@ test('legacy original hashes require a linked recompression event and are exclud
   const originals = async () => (await readArchiveStates(index, { includeVerifiedOriginals: true }))[0].verifiedOriginalSha256;
   await save();
   assert.deepEqual(await originals(), [foo.toUpperCase(), bar.toUpperCase()]);
-  assert.equal(Object.hasOwn((await run('--list', '--archive-root', root)).archives[0], 'verifiedOriginalSha256'), false);
+  const listed = await archiveCommandJson(t, archiveIndexCommand, ['--list', '--archive-root', root]);
+  assert.equal(Object.hasOwn(listed.archives[0], 'verifiedOriginalSha256'), false);
   events.push({ event: 'recompressed', previousSha256: created, sha256: next, verifiedOriginalSha256: [bar] });
   await save();
   assert.deepEqual(await originals(), []);
