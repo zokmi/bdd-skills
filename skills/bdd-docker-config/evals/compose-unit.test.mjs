@@ -95,3 +95,16 @@ test('dependency review catches indirect port collisions and exposed listeners',
   for (const host_ip of ['0.0.0.0', undefined]) assert.throws(() => check(args, run({ ports: [{ ...port, host_ip }] })), /loopback/);
   assert.deepEqual(check(args, run({ ports: [{ ...port, host_ip: '127.0.0.4' }] })).additional, ['api', 'db']);
 });
+
+test('resolve implicit project dependencies and ignore external container references', () => {
+  const args = [...base, '--dependencies'];
+  const graph = { ui: { ipc: 'service:worker', pid: 'service:worker', links: ['cache:alias'],
+    volumes_from: ['storage:ro', 'container:external:ro'] }, worker: { network_mode: 'service:gateway' },
+    cache: { pid: 'service:metrics' }, storage: {}, gateway: {}, metrics: {} };
+  assert.deepEqual(check(args, () => ok(graph)).additional, ['worker', 'cache', 'storage', 'gateway', 'metrics']);
+  delete graph.metrics;
+  assert.throws(() => check(args, () => ok(graph)), /Missing required dependency of cache/);
+  for (const ui of [{ links: 'bad' }, { volumes_from: [null] }, { pid: 3 }, { depends_on: { worker: { required: 'false' } } }]) {
+    assert.throws(() => check(args, () => ok({ ui })), /Invalid/);
+  }
+});

@@ -70,12 +70,9 @@ export function check(argsIn, runCompose = spawnSync) {
     const queue = new Set(v.service);
     const additional = [];
     for (const id of queue) {
-      const deps = config.services[id].depends_on;
-      if (deps === undefined) continue;
-      if (!record(deps)) throw new Error('Invalid depends_on for ' + id);
-      for (const [dependency, options] of Object.entries(deps)) {
+      for (const [dependency, optional] of dependencies(config.services[id], id)) {
         if (!Object.hasOwn(config.services, dependency)) {
-          if (options?.required === false) continue;
+          if (optional) continue;
           throw new Error('Missing required dependency of ' + id);
         }
         if (!/^[a-zA-Z0-9._-]+$/.test(dependency) || !record(config.services[dependency])) {
@@ -98,6 +95,35 @@ export function check(argsIn, runCompose = spawnSync) {
     return { services: results, additional };
   }
   return groups.length === 1 ? results[0] : results;
+}
+
+// Include references even when the renderer does not synthesize depends_on.
+function* dependencies(service, id) {
+  if (service.depends_on !== undefined) {
+    if (!record(service.depends_on)) throw new Error('Invalid depends_on for ' + id);
+    for (const [name, options] of Object.entries(service.depends_on)) {
+      if (!record(options) || (options.required !== undefined && typeof options.required !== 'boolean')) {
+        throw new Error('Invalid dependency options for ' + id);
+      }
+      yield [name, options.required === false];
+    }
+  }
+  for (const field of ['network_mode', 'ipc', 'pid']) {
+    const value = service[field];
+    if (value === undefined) continue;
+    if (typeof value !== 'string') throw new Error('Invalid ' + field + ' for ' + id);
+    if (value.startsWith('service:')) yield [value.slice(8), false];
+  }
+  for (const field of ['links', 'volumes_from']) {
+    const values = service[field];
+    if (values === undefined) continue;
+    if (!Array.isArray(values)) throw new Error('Invalid ' + field + ' for ' + id);
+    for (const value of values) {
+      if (typeof value !== 'string') throw new Error('Invalid ' + field + ' for ' + id);
+      if (field === 'volumes_from' && value.startsWith('container:')) continue;
+      yield [value.split(':', 1)[0], false];
+    }
+  }
 }
 
 function validate(v, endpoints) {
