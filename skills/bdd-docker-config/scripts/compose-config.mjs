@@ -223,8 +223,17 @@ function inspect(config, v) {
 }
 
 function bindings(service, id) {
+  const scale = service.scale, replicas = service.deploy?.replicas;
+  if (scale !== undefined && replicas !== undefined && scale !== replicas) throw new Error(id + ': conflicting replica counts');
+  const count = scale !== undefined ? scale : replicas === undefined ? 1 : replicas;
+  if (!Number.isSafeInteger(count) || count < 1) throw new Error(id + ': no valid active replica count');
+  if (count > 1 && service.container_name) throw new Error(id + ': multiple replicas share a container name');
   if (service.ports === undefined) return [];
   if (!Array.isArray(service.ports)) throw new Error(id + ': invalid port list');
+  if (service.ports.length && count > 1) throw new Error(id + ': multiple replicas share a fixed port');
+  if (service.ports.length && /^(none$|service:|container:)/.test(service.network_mode)) {
+    throw new Error(id + ': cannot publish from this network mode');
+  }
   return service.ports.map(p => {
     if (!record(p) || typeof p.host_ip !== 'string' || !isIPv4(p.host_ip) || !p.host_ip.startsWith('127.') ||
         ![p.published, p.target].every(n => ['string', 'number'].includes(typeof n) && port(n))) {

@@ -134,3 +134,15 @@ test('validate health gates per edge even when a dependency was visited earlier'
   for (const h of [undefined, { test: ['CMD', 'ready'] }]) assert.deepEqual(probe(h).additional, ['db','api']);
   assert.ok(probe({ disable: true }, 'service_started'));
 });
+
+test('reject inactive services and duplicate bindings before local scaling', () => {
+  const ports = [{ host_ip: '127.0.0.1', published: 80, target: 80 }];
+  const dep = db => check([...base, '--dependencies'], () => ok({ ui: { depends_on: { db: {} } }, db }));
+  for (const service of [{ scale: 0 }, { deploy: { replicas: 0 } }, { scale: null }, { scale: 2, deploy: { replicas: 1 } },
+    { scale: 2, ports }, { deploy: { replicas: 2 }, container_name: 'one' }]) {
+    assert.throws(() => dep(service), /db: .*replica/);
+    assert.throws(() => check(base, () => ok({ ui: service })), /replica/);
+  }
+  for (const network_mode of ['none','container:other']) assert.throws(() => dep({ network_mode, ports }), /cannot publish/);
+  assert.deepEqual(dep({ scale: 2 }).additional, ['db']);
+});

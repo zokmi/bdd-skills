@@ -41,3 +41,5 @@ node "<bdd-docker-config 目錄>/scripts/check-compose.mjs" -f compose.yaml -f c
 多工作樹可用 `--expect-project bdd-a` 比對實際解析的專案名稱，不覆寫 Compose 選擇。需要指定映像時在對應服務加 `--image postgres:16`，逐字比對合併後的 image。執行中映像 ID 和實際版本仍須另驗。
 
 使用 `--dependencies` 時逐條核對等待條件。若要求 `service_healthy` 卻明確停用或寫錯健康檢查，先修正再啟動。未設定可能沿用映像，仍須確認執行中的就緒狀態。
+
+本機啟動須至少一個副本。多副本共用固定主機埠或容器名、相依服務在隔離或借用網路上發布埠時，先調整服務配置。
