@@ -3,11 +3,11 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 
 const valid = value => typeof value === 'string' && value.length && value.trim() === value && !/[\x00-\x1f]/.test(value);
-const decisions = new Set(['keep', 'remove', 'asked']);
+const decisions = new Map([['keep', 1], ['remove', 2], ['asked', 4]]);
 const origins = new Set(['created', 'existing', 'borrowed', 'unknown']);
 const states = new Set(['ready', 'in-use', 'removed', 'rolled-back', 'unknown']);
 
-export function summarizeFixtures(reports, brief = false, expectedRun) {
+export function summarizeFixtures(reports, brief = false, expectedRun, explain = false) {
   const entries = [];
   const scopes = new Map();
   let scope;
@@ -33,25 +33,43 @@ export function summarizeFixtures(reports, brief = false, expectedRun) {
         }
       }
       let entry = scope.items.get(id);
-      if (entry?.excluded) continue;
+      if (entry?.excluded && !explain) continue;
+      const flag = decisions.get(decision) ?? 0;
       const eligible = origin === 'created' && state === 'ready' && valid(owner) && valid(proof);
       if (entry) {
         if (!eligible || entry.owner !== owner || entry.proof !== proof) entry.excluded = true;
-        if (decision) entry.handled = true;
+        entry.handled |= flag;
       } else {
-        entry = { scope, id, owner, proof, excluded: !eligible, handled: !!decision };
+        entry = { scope, id, owner, proof, excluded: !eligible, handled: flag };
         scope.items.set(id, entry);
         entries.push(entry);
+      }
+      if (explain && entry.excluded) {
+        // Prefer an explicit veto over a mismatch in proof, independent of group order.
+        const reason = origin !== 'created' ? 5 : state === 'in-use' ? 4 :
+          state === 'removed' || state === 'rolled-back' ? 3 : !eligible ? 2 : 1;
+        entry.reason = Math.max(entry.reason ?? 0, reason);
       }
     }
   }
   if (!source) throw new Error('No fixture reports');
   const pending = [];
   const groups = [];
+  const reasons = ['unused', 'conflict', 'unverified', 'gone', 'inUse', 'notCreated'];
+  const breakdown = explain ? { excluded: {}, handled: {} } : null;
   let excluded = 0, handled = 0;
   for (const item of entries) {
-    if (item.excluded) { excluded++; continue; }
-    if (item.handled) { handled++; continue; }
+    if (item.excluded || item.handled) {
+      if (item.excluded) excluded++;
+      else handled++;
+      if (breakdown) {
+        const bucket = item.excluded ? breakdown.excluded : breakdown.handled;
+        const key = item.excluded ? reasons[item.reason] :
+          item.handled === 1 ? 'keep' : item.handled === 2 ? 'remove' : item.handled === 4 ? 'asked' : 'conflict';
+        bucket[key] = (bucket[key] ?? 0) + 1;
+      }
+      continue;
+    }
     const { scope, id, owner, proof } = item;
     const { target, tenant, type } = scope;
     if (!brief) pending.push({ target, tenant, type, id, owner, proof });
@@ -63,6 +81,7 @@ export function summarizeFixtures(reports, brief = false, expectedRun) {
   }
   const count = entries.length - excluded - handled;
   const common = { runId, total: entries.length, excluded, handled, needsQuestion: count > 0 };
+  if (breakdown) common.breakdown = breakdown;
   return brief ? { ...common, pendingCount: count, groups } : { ...common, pending };
 }
 
@@ -81,7 +100,7 @@ export function fixtureSummary(args) {
   let values;
   try {
     ({ values } = parseArgs({ args, options: {
-      brief: { type: 'boolean' }, file: { type: 'string', multiple: true },
+      explain: { type: 'boolean' }, brief: { type: 'boolean' }, file: { type: 'string', multiple: true },
       'run-id': { type: 'string', multiple: true },
     } }));
   } catch { throw new Error('Invalid fixture-summary arguments'); }
@@ -93,6 +112,6 @@ export function fixtureSummary(args) {
     if (!input.trim() || input.includes('\0')) throw new Error('Invalid fixture filename');
     files.add(path.resolve(input));
   }
-  console.log(JSON.stringify(summarizeFixtures(readReports([...files]), values.brief, expected?.[0])));
+  console.log(JSON.stringify(summarizeFixtures(readReports([...files]), values.brief, expected?.[0], values.explain)));
   return 0;
 }

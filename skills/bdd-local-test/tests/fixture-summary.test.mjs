@@ -101,3 +101,20 @@ test('pin the expected run and diagnose the file without reflecting private argu
   assert.equal(fixtureSummary(flags), 0);
   assert.equal(JSON.parse(log.mock.calls[0].arguments[0]).runId, 'batch1');
 });
+
+test('explain accounts for each item once, including contradictory decisions and vetoes', () => {
+  const items = [{ origin: 'borrowed' }, { state: 'in-use' }, { state: 'removed' }, { proof: '' }, {},
+    { decision: 'keep' }, { decision: 'asked' }, { decision: 'remove' }, { decision: 'keep' }]
+    .map((patch, n) => ({ ...row, id: String(n), ...patch }));
+  const changes = [{ ...items[4], owner: 'b' }, { ...items[8], decision: 'remove' }, { ...items[1], state: 'unknown' }];
+  const input = [report(...items), report(...changes)];
+  for (const docs of [input, [...input].reverse()]) {
+    const result = summarizeFixtures(docs, true, 'batch1', true);
+    assert.deepEqual(result.breakdown, {
+      excluded: { notCreated: 1, inUse: 1, gone: 1, unverified: 1, conflict: 1 },
+      handled: { keep: 1, asked: 1, remove: 1, conflict: 1 },
+    });
+    assert.equal(result.needsQuestion, false);
+    assert.ok(!('breakdown' in summarizeFixtures(docs)));
+  }
+});
