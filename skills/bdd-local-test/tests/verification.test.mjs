@@ -888,7 +888,7 @@ test('working Feature records stay inside their checkout and reject changes duri
   assert.ok(rejected.reasons.some(message => message.startsWith('repo 不同')));
 });
 
-test('historical record batches unique Feature blobs and preserves scenario roles and input order', t => {
+test('historical record batches unique Feature blobs and preserves scenario roles and input order', async t => {
   const { repo, output, git, base, args, run } = fixture(t);
   const dir = '.bdd/modules/sample';
   fs.mkdirSync(path.join(repo, dir), { recursive: true });
@@ -954,11 +954,20 @@ test('historical record batches unique Feature blobs and preserves scenario role
   assert.notEqual(invalidLegacy.status, 0);
   assert.match(invalidLegacy.stderr, /Invalid UTF-8 in Feature/);
   assert.deepEqual(fs.readFileSync(path.join(output, 'verification.json')), published);
-  for (const invalid of [dir + '/absent.feature', second + '::OR-99', dir, submodule, second.replace('/other', '//other')]) {
-    const rejected = spawnSync(process.execPath, args('--record', '--head', tested, '--base', tested,
-      '--changed-scenarios', first + ';' + invalid), { cwd: repo, encoding: 'utf8' });
-    assert.notEqual(rejected.status, 0, invalid);
-    assert.deepEqual(fs.readFileSync(path.join(output, 'verification.json')), published);
+  // Keep the damaged blob on the CLI above. Exercise other Git failures in this process.
+  const cwd = process.cwd();
+  const log = t.mock.method(console, 'log', () => {});
+  const common = ['--dir', output, '--record', '--head', tested, '--base', tested, '--changed-scenarios'];
+  try {
+    process.chdir(repo);
+    for (const invalid of [dir + '/absent.feature', second + '::OR-99', dir, submodule, second.replace('/other', '//other')]) {
+      await assert.rejects(verificationCommand([...common, first + ';' + invalid]),
+        error => error instanceof Error && !(error instanceof TypeError) && !/Unknown option/.test(error.message), invalid);
+      assert.deepEqual(fs.readFileSync(path.join(output, 'verification.json')), published);
+      assert.equal(log.mock.callCount(), 0);
+    }
+  } finally {
+    process.chdir(cwd);
   }
 });
 
