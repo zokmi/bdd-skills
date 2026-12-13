@@ -109,6 +109,17 @@ test('verification-round reads the selected receipt index and projects original 
   assert.deepEqual(printed, { roundIndex: 0, head, scenarios: [round.scenarios[0], round.scenarios[2]] });
   scenarios('other.feature', '訂單.feature');
   assert.deepEqual(printed.scenarios, round.scenarios);
+  const byId = (...opts) => readVerificationRound(args('0', head, '--part', 'scenarios', '--path', '訂單.feature', ...opts));
+  byId('--scenario', 'ORD-02', '--scenario', 'ORD-02');
+  assert.deepEqual(printed.scenarios, [round.scenarios[2]]);
+  byId('--scenario', 'ORD-02', '--scenario', 'ORD-01');
+  assert.deepEqual(printed.scenarios, [round.scenarios[0], round.scenarios[2]]);
+  printed = null;
+  assert.throws(() => byId('--scenario', 'ORD-01', '--scenario', 'OTHER-01'), /0 .*訂單.feature OTHER-01/);
+  assert.throws(() => byId('--scenario', ' '), /--scenario/);
+  assert.throws(() => byId('--scenario', 'ORD-01', '--path', 'other.feature'), /單一/);
+  assert.throws(() => readVerificationRound(['--scenario', 'ORD-01']), /--scenario/);
+  assert.equal(printed, null);
   printed = null;
   assert.throws(() => scenarios('訂單.feature', 'missing.feature'), /missing.feature/);
   assert.equal(printed, null);
@@ -125,6 +136,19 @@ test('verification-round reads the selected receipt index and projects original 
     files: round.files, fileModes: round.fileModes, fileScope: 'base', base: round.base, baseRef: 'origin/develop', dirtyPaths: round.dirtyPaths,
   });
   expectPart(1, 'files', { files: { constructor: head, ['__proto__']: null } });
+  const bothPaths = (...opts) => readVerificationRound(args('0', head, '--part', 'files', '--part', 'scenarios',
+    '--feature-path', '訂單.feature', '--scenario', 'ORD-02', ...opts));
+  bothPaths('--file-path', 'tool.sh', '--file-path', 'tool.sh');
+  assert.deepEqual(printed.scenarios, [round.scenarios[2]]);
+  assert.deepEqual(printed.files, { 'tool.sh': head });
+  assert.deepEqual(printed.dirtyPaths, ['old -> tool.sh']);
+  assert.deepEqual(printed.fileModes, { 'tool.sh': round.fileModes['tool.sh'] });
+  printed = null;
+  assert.throws(() => bothPaths('--file-path', 'missing.txt'), /missing.txt/);
+  assert.throws(() => bothPaths('--file-path', ''), /非空/);
+  assert.throws(() => readVerificationRound(['--part', 'files', '--feature-path', 'a']), /--part scenarios/);
+  assert.throws(() => readVerificationRound(['--part', 'files', '--path', 'a', '--file-path', 'b']), /混用/);
+  assert.equal(printed, null);
   const selected = (...opts) => readVerificationRound(args('0', head, '--part', 'files', ...opts));
   selected('--path', '舊檔名.txt', '--path', 'tool.sh', '--path', 'tool.sh');
   assert.deepEqual(printed, { roundIndex: 0, head, files: { '舊檔名.txt': null, 'tool.sh': head },

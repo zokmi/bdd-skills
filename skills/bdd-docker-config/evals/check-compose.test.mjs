@@ -65,6 +65,9 @@ test('resolve actual Compose overlays and reject stale or extra publications wit
       '--upstream', 'API_ORIGIN=http://localhost:5000'], () => raw), /upstream/);
     assert.throws(() => inspect([...full, '--service', 'missing', '--internal'], () => raw), /Service missing/);
     const effective = JSON.parse(raw.stdout);
+    const pin = [...full, '--expect-project', effective.name, '--service', 'db', '--internal', '--image', 'postgres:16'];
+    assert.equal(inspect(pin, () => raw).service, 'db');
+    assert.throws(() => inspect([...pin.slice(0, -1), 'postgres:15'], () => raw), /Unexpected Compose image/);
     assert.equal(effective.services.portal.environment.API_ORIGIN, 'http://catalog-shared-api:5000');
     assert.equal(effective.volumes['orders-data'].name, 'orders-data');
   }

@@ -82,3 +82,43 @@ test('bind expected physical volume names to exact container paths before accept
   assert.throws(() => check([...base, '--volume', 'bad'], run), /Expected/);
   assert.equal(calls, 0);
 });
+
+test('dependency review catches indirect port collisions and exposed listeners', () => {
+  const port = { host_ip: '127.0.0.3', published: 80, target: 8080 };
+  const args = [...flags, '--publish', '127.0.0.3:80:8080', '--dependencies'];
+  const run = db => () => ok({ ui: { ports: [port], depends_on: { api: {} } },
+    api: { depends_on: { db: {} }, ports: [{ ...port, published: 81 }] }, db });
+  for (const p of [port, { ...port, published: 81 }]) {
+    assert.throws(() => check(args, run({ ports: [p] })), /conflicting dependency/);
+  }
+  assert.throws(() => check(args, run({ network_mode: 'host' })), /host networking/);
+  for (const host_ip of ['0.0.0.0', undefined]) assert.throws(() => check(args, run({ ports: [{ ...port, host_ip }] })), /loopback/);
+  assert.deepEqual(check(args, run({ ports: [{ ...port, host_ip: '127.0.0.4' }] })).additional, ['api', 'db']);
+});
+
+test('resolve implicit project dependencies and ignore external container references', () => {
+  const args = [...base, '--dependencies'];
+  const graph = { ui: { ipc: 'service:worker', pid: 'service:worker', links: ['cache:alias'],
+    volumes_from: ['storage:ro', 'container:external:ro'] }, worker: { network_mode: 'service:gateway' },
+    cache: { pid: 'service:metrics' }, storage: {}, gateway: {}, metrics: {} };
+  assert.deepEqual(check(args, () => ok(graph)).additional, ['worker', 'cache', 'storage', 'gateway', 'metrics']);
+  delete graph.metrics;
+  assert.throws(() => check(args, () => ok(graph)), /Missing required dependency of cache/);
+  for (const ui of [{ links: 'bad' }, { volumes_from: [null] }, { pid: 3 }, { depends_on: { worker: { required: 'false' } } }]) {
+    assert.throws(() => check(args, () => ok({ ui })), /Invalid/);
+  }
+});
+
+test('verify effective project and image identity without changing the project or disclosing image details', () => {
+  const args = [...base, '--image', 'local:v1', '--expect-project', 'bdd-a', '--service', 'api', '--internal', '--image', 'api:v2'];
+  const run = (cmd, argv) => {
+    assert.ok(!argv.some(arg => arg.includes('project') || arg.includes('image')));
+    return { status: 0, stdout: JSON.stringify({ name: 'bdd-a', services: { ui: { image: 'local:v1' }, api: { image: 'api:v2' } } }) };
+  };
+  assert.equal(check(args, run).length, 2);
+  assert.throws(() => check(args.map(v => v === 'bdd-a' ? 'other' : v), run), /Unexpected Compose project/);
+  assert.throws(() => check([...args.slice(0, -1), 'private/image:wrong'], run), /^Error: api: Unexpected Compose image$/);
+  for (const extra of [['--image', 'again'], ['-p', 'other']]) {
+    assert.throws(() => check([...args, ...extra], () => assert.fail('spawned')), /Invalid/);
+  }
+});

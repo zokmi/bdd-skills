@@ -11,11 +11,11 @@ export function check(argsIn, runCompose = spawnSync) {
   const { values: v, tokens } = parseArgs({ args: argsIn, tokens: true, options: {
     file: { ...many, short: 'f' }, profile: many, 'env-file': many, 'project-directory': string,
     'project-name': { ...string, short: 'p' }, service: many, publish: many,
-    internal: { type: 'boolean' }, dependencies: { type: 'boolean' }, 'compose-bin': string, upstream: many, volume: many,
+    internal: { type: 'boolean' }, dependencies: { type: 'boolean' }, 'compose-bin': string, upstream: many, volume: many, image: many, 'expect-project': string,
   } });
   const single = new Set();
   for (const { name } of tokens) {
-    if (['file', 'service', 'internal', 'profile', 'env-file', 'publish', 'upstream', 'volume'].includes(name)) continue;
+    if (['file', 'service', 'internal', 'profile', 'env-file', 'publish', 'upstream', 'volume', 'image'].includes(name)) continue;
     if (single.has(name)) throw new Error('Repeated Compose option: --' + name);
     single.add(name);
   }
@@ -27,12 +27,20 @@ export function check(argsIn, runCompose = spawnSync) {
   let index = 0;
   for (const { name, value } of tokens) {
     if (name === 'service') current = groups[index++];
-    if (!['internal', 'publish', 'upstream', 'volume'].includes(name)) continue;
+    if (!['internal', 'publish', 'upstream', 'volume', 'image'].includes(name)) continue;
     if (!current) throw new Error('Place --service before its options in batch mode');
-    if (name === 'internal') {
+    if (name === 'image') {
+      if (current.image !== undefined || !value || /[\s\x00-\x1f]/.test(value)) throw new Error('Invalid or repeated image');
+      current.image = value;
+    } else if (name === 'internal') {
       if (current.internal) throw new Error('Repeated --internal');
       current.internal = true;
     } else (current[name] ??= []).push(value);
+  }
+  const project = v['expect-project'];
+  if (project !== undefined && (!/^[a-z0-9][a-z0-9_-]*$/.test(project) ||
+      (v['project-name'] !== undefined && project !== v['project-name']))) {
+    throw new Error('Invalid or conflicting expected project name');
   }
   const endpoints = new Set();
   for (const group of groups) group.upstreams = validate(group, endpoints);
@@ -59,6 +67,7 @@ export function check(argsIn, runCompose = spawnSync) {
   }
   catch { throw new Error('Compose did not return JSON'); }
   if (!record(config?.services)) throw new Error('Invalid Compose services map');
+  if (project !== undefined && config.name !== project) throw new Error('Unexpected Compose project');
   const results = groups.map(group => {
     try { return inspect(config, group); }
     catch (error) {
@@ -70,12 +79,9 @@ export function check(argsIn, runCompose = spawnSync) {
     const queue = new Set(v.service);
     const additional = [];
     for (const id of queue) {
-      const deps = config.services[id].depends_on;
-      if (deps === undefined) continue;
-      if (!record(deps)) throw new Error('Invalid depends_on for ' + id);
-      for (const [dependency, options] of Object.entries(deps)) {
+      for (const [dependency, optional] of dependencies(config.services[id], id)) {
         if (!Object.hasOwn(config.services, dependency)) {
-          if (options?.required === false) continue;
+          if (optional) continue;
           throw new Error('Missing required dependency of ' + id);
         }
         if (!/^[a-zA-Z0-9._-]+$/.test(dependency) || !record(config.services[dependency])) {
@@ -86,9 +92,47 @@ export function check(argsIn, runCompose = spawnSync) {
         additional.push(dependency);
       }
     }
+    for (const id of additional) {
+      const service = config.services[id];
+      if (service.network_mode === 'host') throw new Error(id + ': dependency uses host networking');
+      for (const binding of bindings(service, id)) {
+        const endpoint = binding.slice(0, binding.lastIndexOf(':'));
+        if (endpoints.has(endpoint)) throw new Error(id + ': conflicting dependency endpoint');
+        endpoints.add(endpoint);
+      }
+    }
     return { services: results, additional };
   }
   return groups.length === 1 ? results[0] : results;
+}
+
+// Include references even when the renderer does not synthesize depends_on.
+function* dependencies(service, id) {
+  if (service.depends_on !== undefined) {
+    if (!record(service.depends_on)) throw new Error('Invalid depends_on for ' + id);
+    for (const [name, options] of Object.entries(service.depends_on)) {
+      if (!record(options) || (options.required !== undefined && typeof options.required !== 'boolean')) {
+        throw new Error('Invalid dependency options for ' + id);
+      }
+      yield [name, options.required === false];
+    }
+  }
+  for (const field of ['network_mode', 'ipc', 'pid']) {
+    const value = service[field];
+    if (value === undefined) continue;
+    if (typeof value !== 'string') throw new Error('Invalid ' + field + ' for ' + id);
+    if (value.startsWith('service:')) yield [value.slice(8), false];
+  }
+  for (const field of ['links', 'volumes_from']) {
+    const values = service[field];
+    if (values === undefined) continue;
+    if (!Array.isArray(values)) throw new Error('Invalid ' + field + ' for ' + id);
+    for (const value of values) {
+      if (typeof value !== 'string') throw new Error('Invalid ' + field + ' for ' + id);
+      if (field === 'volumes_from' && value.startsWith('container:')) continue;
+      yield [value.split(':', 1)[0], false];
+    }
+  }
 }
 
 function validate(v, endpoints) {
@@ -134,6 +178,7 @@ function inspect(config, v) {
       (service.network_mode !== undefined && typeof service.network_mode !== 'string')) {
     throw new Error('Invalid Compose service or port list');
   }
+  if (v.image !== undefined && service.image !== v.image) throw new Error('Unexpected Compose image');
   if (v.mounts.size) {
     if (!Array.isArray(service.volumes) || !record(config.volumes)) throw new Error('Missing named volumes');
     const seen = new Set();
@@ -156,16 +201,23 @@ function inspect(config, v) {
   if (service.network_mode === 'host' || service.network_mode?.match(/^(container|service):/)) {
     throw new Error('Shared network namespace requires separate route verification');
   }
-  const actual = (service.ports ?? []).map(p => {
-    if (!record(p) || typeof p.host_ip !== 'string' || !isIPv4(p.host_ip) ||
-        ![p.published, p.target].every(n => ['string', 'number'].includes(typeof n) && port(n))) {
-      throw new Error('Published ports must be explicit IPv4 bindings');
-    }
-    if ((p.protocol ?? 'tcp') !== 'tcp') throw new Error('Unexpected non-TCP port');
-    return [p.host_ip, p.published, p.target].join(':');
-  }).sort();
-  if (JSON.stringify(actual) !== JSON.stringify((v.publish ?? []).sort())) {
+  const actual = bindings(service, v.service).sort();
+  const expected = (v.publish ?? []).sort();
+  if (actual.length !== expected.length || actual.some((entry, i) => entry !== expected[i])) {
     throw new Error('Published ports differ from the requested loopback bindings. Check merged ports and overrides.');
   }
   return { service: v.service, bindings: actual, check: 'compose-config' };
+}
+
+function bindings(service, id) {
+  if (service.ports === undefined) return [];
+  if (!Array.isArray(service.ports)) throw new Error(id + ': invalid port list');
+  return service.ports.map(p => {
+    if (!record(p) || typeof p.host_ip !== 'string' || !isIPv4(p.host_ip) || !p.host_ip.startsWith('127.') ||
+        ![p.published, p.target].every(n => ['string', 'number'].includes(typeof n) && port(n))) {
+      throw new Error('Published ports must be explicit IPv4 loopback bindings for ' + id);
+    }
+    if ((p.protocol ?? 'tcp') !== 'tcp') throw new Error('Unexpected non-TCP port for ' + id);
+    return [p.host_ip, p.published, p.target].join(':');
+  });
 }

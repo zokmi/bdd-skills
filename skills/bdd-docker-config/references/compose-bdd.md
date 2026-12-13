@@ -32,6 +32,10 @@ node "<bdd-docker-config 目錄>/scripts/check-compose.mjs" -f compose.yaml -f c
 
 相同設定的多個服務可在同一命令依序指定，例如 `--service portal --publish 127.0.0.19:15200:8080 --service api --internal`。每組從 `--service` 開始。只解析一次，按指定順序回傳陣列。任一組失敗時整批不輸出回執。
 
-啟動前加 `--dependencies`，回傳 `services` 與依有效 `depends_on` 遞迴找到的額外服務名稱 `additional`。核對這些服務是否已共用，再決定啟動範圍。清單不代表實際啟動或就緒，網路、掛載及其他隱含依賴仍按專案核對。
+啟動前加 `--dependencies`，回傳 `services` 與依有效 `depends_on`、`links`、`volumes_from` 與 `network_mode`／`ipc`／`pid` 的 `service:` 引用遞迴找到的額外服務名稱 `additional`。核對這些服務是否已共用，再決定啟動範圍。清單不代表實際啟動或就緒，外部容器及專案外依賴另行核對。
 
 需要沿用具名資料卷時，在該服務加 `--volume orders-data=/var/lib/postgresql/data`。等號左側填已核實的實際卷名，右側填容器掛載路徑。即使 Compose 別名不變，也要比對專案名稱變更後的有效卷名。此檢查不查引擎，啟動前仍須核實既有卷存在與歸屬；bind mount 另核實宿主路徑。
+
+`--dependencies` 也檢查額外服務會發布的埠。主機網路、未限定 loopback 的發布或重複的 IP 與 TCP 埠須先處理。僅限容器內部開放的埠不算宿主衝突。
+
+多工作樹可用 `--expect-project bdd-a` 比對實際解析的專案名稱，不覆寫 Compose 選擇。需要指定映像時在對應服務加 `--image postgres:16`，逐字比對合併後的 image。執行中映像 ID 和實際版本仍須另驗。

@@ -73,3 +73,48 @@ test('brief inventory uses one read per path, keeps tenant counts and hides indi
   assert.match(run.stderr, /#2/);
   assert.doesNotMatch(run.stderr, /sensitive-fixture/);
 });
+
+test('interleaved groups preserve first pending order and veto conflicting later observations', () => {
+  const a = { ...row, state: 'in-use' };
+  const b = { ...row, target: 'other' };
+  const c = { ...row, id: '02' };
+  const data = [report(a, b, c, row), report(c, { ...b, id: '03' })];
+  assert.deepEqual(summarizeFixtures(data).pending.map(item => item.id), ['01', '02', '03']);
+  assert.deepEqual(summarizeFixtures(data, true).groups.map(item => [item.target, item.count]), [['other', 2], ['db1', 1]]);
+  assert.throws(() => summary(a, { ...row, decision: 'typo' }), /Invalid decision/);
+  assert.throws(() => summary(null), /Invalid fixture/);
+});
+
+test('pin the expected run and diagnose the file without reflecting private arguments', t => {
+  const reads = t.mock.method(fs, 'readFileSync', () => Buffer.from(JSON.stringify(report(row))));
+  const log = t.mock.method(console, 'log', () => {});
+  const flags = ['--file', 'a.json', '--run-id', 'batch1'];
+  assert.throws(() => fixtureSummary([...flags, '--file', ' ']), /filename/);
+  assert.throws(() => fixtureSummary([...flags, '--run-id', 'other']), /single/);
+  assert.throws(() => fixtureSummary([...flags, '--private=hidden']), /^Error: Invalid fixture-summary arguments$/);
+  assert.equal(reads.mock.callCount(), 0);
+  assert.throws(() => fixtureSummary(['--file', 'a', '--file', 'b', '--run-id', 'old']), /Mixed.*#1/);
+  assert.equal(reads.mock.callCount(), 1);
+  assert.throws(() => summarizeFixtures([report(), report(null)]), /index 0 in report #2/);
+  assert.throws(() => summarizeFixtures([]), /No fixture/);
+  assert.equal(log.mock.callCount(), 0);
+  assert.equal(fixtureSummary(flags), 0);
+  assert.equal(JSON.parse(log.mock.calls[0].arguments[0]).runId, 'batch1');
+});
+
+test('explain accounts for each item once, including contradictory decisions and vetoes', () => {
+  const items = [{ origin: 'borrowed' }, { state: 'in-use' }, { state: 'removed' }, { proof: '' }, {},
+    { decision: 'keep' }, { decision: 'asked' }, { decision: 'remove' }, { decision: 'keep' }]
+    .map((patch, n) => ({ ...row, id: String(n), ...patch }));
+  const changes = [{ ...items[4], owner: 'b' }, { ...items[8], decision: 'remove' }, { ...items[1], state: 'unknown' }];
+  const input = [report(...items), report(...changes)];
+  for (const docs of [input, [...input].reverse()]) {
+    const result = summarizeFixtures(docs, true, 'batch1', true);
+    assert.deepEqual(result.breakdown, {
+      excluded: { notCreated: 1, inUse: 1, gone: 1, unverified: 1, conflict: 1 },
+      handled: { keep: 1, asked: 1, remove: 1, conflict: 1 },
+    });
+    assert.equal(result.needsQuestion, false);
+    assert.ok(!('breakdown' in summarizeFixtures(docs)));
+  }
+});

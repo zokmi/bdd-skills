@@ -179,7 +179,8 @@ function readPreview(v, tokens) {
   const diagnosticSections = ['lint', 'blockers', 'unmatched'];
   if (v.compact && !v.feature) throw new Error('--read-preview 的 --compact 須搭配 --feature');
   if (!v['read-preview']?.trim() || !/^[a-f\d]{64}$/i.test(v.sha256 ?? '') ||
-      v.feature?.some(name => !name.trim()) || (sections.size && v.feature) ||
+      v.feature?.some(name => !name.trim()) || (sections.size && v.feature && (!sections.has('engineering-checks') || sections.has('engineering') ||
+        sections.has('features') || sections.has('requires-full-feature'))) ||
       [...sections].some(section => !['engineering', 'engineering-checks', 'features', 'requires-full-feature', 'paths', 'mappings', ...diagnosticSections].includes(section)) ||
       Object.keys(v).some(key => !allowed.includes(key))) {
     throw new Error('請單獨使用 --read-preview <檔案> --sha256 <回執雜湊>，可重複指定 --feature <路徑> 或 --section engineering、engineering-checks、features、requires-full-feature、paths、mappings、lint、blockers、unmatched');
@@ -190,9 +191,13 @@ function readPreview(v, tokens) {
   if (!Array.isArray(plan?.selected) || !Array.isArray(plan.lint) || !Array.isArray(plan.unmatched) || typeof plan.staticPassed !== 'boolean' ||
       (plan.blockers !== undefined && !Array.isArray(plan.blockers)) ||
       !['BLOCKED', 'SKIPPED', 'PENDING'].includes(plan.bddStatus)) throw new Error('無效的選測預覽檔');
-  if (v.feature) return previewFeatures(plan.selected, v.feature, v.compact, filters);
-  const { bddStatus, staticPassed, lint, unmatched, blockers = [] } = plan;
   const details = {};
+  if (v.feature) {
+    const selected = previewFeatures(plan.selected, v.feature, v.compact, filters);
+    if (!sections.size) return selected;
+    details.selected = v.feature.length === 1 ? [selected] : selected;
+  }
+  const { bddStatus, staticPassed, lint, unmatched, blockers = [] } = plan;
   if (sections.has('features') || sections.has('requires-full-feature')) {
     Object.assign(details, previewFeaturePaths(plan.selected, sections.has('features') ? 'features' : 'requires-full-feature'));
     sections.delete('features');
