@@ -17,9 +17,37 @@ import { resolveNewOutput } from '../scripts/lib/write-new-file.mjs';
 import { copyEmptyGitDir } from './empty-git-fixture.mjs';
 import { runCli } from '../scripts/bdd.mjs';
 import { checkRelease } from '../../../tools/check-release.mjs';
+import { checkSkillFiles } from '../../../tools/check-skill-files.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
 const compatibilityCli = fileURLToPath(new URL('../scripts/bdd.cjs', import.meta.url));
+
+test('release checks catch missing skills, case-mismatched links and broken eval inputs on any OS', t => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-skill-check-'));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true, maxRetries: 3 }));
+  const dir = path.join(repo, 'skills', 'example');
+  fs.mkdirSync(path.join(dir, 'evals'), { recursive: true });
+  const check = () => checkSkillFiles(repo, './skills/');
+  assert.throws(() => checkSkillFiles(repo, './other'), /plugin.json skills/);
+  assert.throws(check, /SKILL.md/);
+  const write = (name, body) => fs.writeFileSync(path.join(dir, name), body);
+  write('SKILL.md', '---\nname: wrong\ndescription: x\n---');
+  assert.throws(check, /matching name/);
+  write('SKILL.md', '---\r\nname: example\r\ndescription: Test\r\n---\r\n[guide](../example/Guide.md#part) [web](https://example.org)');
+  write('guide.md', '');
+  assert.throws(check, /Guide.md/);
+  fs.renameSync(path.join(dir, 'guide.md'), path.join(dir, 'Guide.md'));
+  const row = { id: 1, files: ['evals/sample.json'] };
+  const suite = (skill_name, ...evals) => write('evals/evals.json', JSON.stringify({ skill_name, evals }));
+  suite('other', row);
+  assert.throws(check, /skill suite/);
+  suite('example', row);
+  assert.throws(check, /#1.*sample.json/);
+  write('evals/sample.json', '{}');
+  assert.doesNotThrow(check);
+  suite('example', row, row);
+  assert.throws(check, /duplicate id/);
+});
 
 test('release checks verify the installed names and the commit behind the actual tag', t => {
   const root = new URL('../../../', import.meta.url);
@@ -27,6 +55,8 @@ test('release checks verify the installed names and the commit behind the actual
   t.after(() => fs.rmSync(repo, { recursive: true, force: true, maxRetries: 3 }));
   const version = JSON.parse(fs.readFileSync(new URL('plugin.json', root))).version;
   const tag = 'v' + version;
+  fs.mkdirSync(path.join(repo, 'skills/example'), { recursive: true });
+  fs.writeFileSync(path.join(repo, 'skills/example/SKILL.md'), '---\nname: example\ndescription: Test\n---');
   for (const file of ['plugin.json', '.claude-plugin/plugin.json', '.codex-plugin/plugin.json',
     '.claude-plugin/marketplace.json', '.agents/plugins/marketplace.json']) {
     const dest = path.join(repo, file);
