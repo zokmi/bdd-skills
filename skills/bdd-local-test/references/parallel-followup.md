@@ -1,19 +1,11 @@
-# 派工後追蹤與收尾
+# 主代理追蹤與採納
 
-主代理在同一任務依派工表更新執行中、已回傳及待處理的組別，回報進度後繼續追蹤。逾時先查代理，仍執行則等至有結果或具體阻塞。確認中斷才從已保存結果列未回傳情境，標未執行並安排可行續測。已知缺前置記阻塞，其餘可執行組繼續。
+派工表按組別及 attempt 追至結果或阻塞。逾時先查是否仍執行，確認中斷才將未交付項記未執行。缺前置只阻塞相依項。組員只交身分與原件位置，主代理核對版本、統計及證據。
 
-逐項結果、四種統計依據、受測版本、環境、修改、阻塞、複測及證據留在本組原件。[完成通知](parallel-worker-result.md)只交身分與可讀位置，主代理從派工、結果及引用核對版本、統計和證據。
+1. 同一核准清單用 [parallel-summary --brief](parallel-summary.md) 核對採納。單一問題查 `firstIssue`，多筆先讀 `SUMMARY.md` 的 Adoption issues。不可採納先補缺，不當產品失敗。
+2. 採納後按 `nonPassing` 找到需複測項。多組預期需分頁時初查用 `--limit 3` 存雜湊，按組或狀態查[分頁](summary-pages.md)。未完成或失敗依[續測判定](resume-run.md)處理。
+3. 以 `summaryPath` 逐項查證，總報告連各組報告及紀錄，依實際工作區及清單寫當輪總 `verification.json`。跨 repo 或版本分開保留 SHA 與結果。
 
-| 採納或複測需求 | 主代理讀取位置 |
-| --- | --- |
-| 初查 | 先用 [`parallel-summary --brief`](parallel-summary.md)。`issueCount` 為 1 讀 `firstIssue`，大於 1 優先讀 `summaryPath` 同目錄 `SUMMARY.md` 的 `## Adoption issues`，逐項處理。 |
-| 採納通過、需複測 | 以 `nonPassing` 定位，預期多組複測時初查用 `--limit 3` 保存雜湊。只估各組複測量時用 `--read-summary` 帶雜湊與 `--group-counts`，不加分頁或狀態篩選。按組續測加 `--group <組別>`，用 matchedCount 核對範圍，避免把全案 counts 當成該組筆數。只處理阻塞時按[分頁指引](summary-pages.md)用 `--read-summary` 搭配 `--status blocked`。全案須一起派回實測子代理時才用 `--all-non-passing`。 |
-| 核對全批 | 讀 `summaryPath` 的逐項結果與證據，總報告連回各組報告與驗證紀錄。主代理依實際工作區及情境清單以既有腳本記當輪總 verification.json。跨 repo／版本分開保留紀錄與 SHA，在總報告說明。 |
-
-**放行順序**
-
-1. 全部情境已實測且失敗、阻塞、未執行皆為 0 才可宣稱本輪全通過。本批或整單核准驗收項目全過且同版證據齊備，即送[獨立結果報告審核](result-report-review.md)並持續追至結論。
-2. 結果報告 PASS、已授權回寫且達該階段條件時，自動接續一致性審核。[階段回寫](closeout.md#本單驗收的階段回寫)限本單已驗範圍。[最終交付](closeout.md#共用-issue-交付最終完整驗證後自動執行)採合併模式先核對推送後的遠端 SHA。
-3. 兩項審核均 PASS，即派專責子代理寫入 issue 並回讀。再派獨立唯讀子代理[審核線上註記及該階段必要附件](../../bdd-issue-reply-audit/SKILL.md)，PASS 才放行後續測案或收尾。阻塞無法排除則保留證據並回報步驟。
+全範圍實測、失敗／阻塞／未執行皆零且同版證據齊全，才記全過並追[獨立結果審核](result-report-review.md)至結論。已授權回寫者按[階段條件](stage-writeback.md)完成一致性及線上回覆獨立審核。合併模式核對推送後的遠端 SHA。
 
 整合、推送、封存與服務停止由主代理依原收尾流程統籌。所有使用組釋放共用服務後才判定是否停止，子代理不得清理其他組的證據、資料或 worktree。
