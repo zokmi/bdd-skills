@@ -8,6 +8,7 @@ const states = new Set(['ready', 'in-use', 'removed', 'rolled-back', 'unknown'])
 
 export function summarizeFixtures(reports) {
   const entries = new Map();
+  const decided = new Set();
   let runId;
   for (const report of reports) {
     if (!valid(report?.runId) || !Array.isArray(report.items)) throw new Error('Invalid fixture report');
@@ -18,6 +19,10 @@ export function summarizeFixtures(reports) {
         throw new Error('Invalid fixture item at index ' + index);
       }
       const key = JSON.stringify(fields.map(field => row[field]));
+      if (row.decision !== undefined) {
+        if (!['keep', 'remove', 'asked'].includes(row.decision)) throw new Error('Invalid decision at index ' + index);
+        decided.add(key);
+      }
       const { target, tenant, type, id, owner, proof } = row;
       const eligible = row.origin === 'created' && row.state === 'ready' && valid(owner) && valid(proof);
       // A contradictory observation in any group vetoes the item, in either order.
@@ -27,8 +32,14 @@ export function summarizeFixtures(reports) {
       } else entries.set(key, eligible ? { target, tenant, type, id, owner, proof } : null);
     }
   }
-  const pending = [...entries.values()].filter(Boolean);
-  return { runId, total: entries.size, excluded: entries.size - pending.length, pending };
+  const pending = [];
+  let excluded = 0, handled = 0;
+  for (const [key, item] of entries) {
+    if (!item) excluded++;
+    else if (decided.has(key)) handled++;
+    else pending.push(item);
+  }
+  return { runId, total: entries.size, excluded, handled, needsQuestion: pending.length > 0, pending };
 }
 
 function readReport(file) {

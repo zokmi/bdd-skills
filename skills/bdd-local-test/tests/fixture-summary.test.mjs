@@ -24,3 +24,21 @@ test('exclude borrowed, absent, busy, unproven and conflicting items in either o
   }
   assert.equal(summary().pending.length, 0);
 });
+
+test('a previous question or explicit instruction suppresses repeat prompts across groups', () => {
+  for (const decision of ['asked', 'keep', 'remove']) {
+    const item = { ...row, decision };
+    for (const pair of [[item, row], [row, item]]) {
+      const result = summarizeFixtures(pair.map(r => report(r)));
+      assert.equal(result.handled, 1);
+      assert.equal(result.needsQuestion, false);
+      assert.deepEqual(result.pending, []);
+    }
+  }
+  const partial = summary({ ...row, decision: 'keep' }, { ...row, id: '02' });
+  assert.equal(partial.needsQuestion, true);
+  assert.deepEqual(partial.pending.map(item => item.id), ['02']);
+  assert.throws(() => summary({ ...row, decision: 'yes' }), /Invalid decision/);
+  assert.equal(summary().needsQuestion, false);
+  assert.equal(summary({ ...row, state: 'rolled-back', decision: 'remove' }).excluded, 1);
+});
