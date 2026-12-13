@@ -4,12 +4,12 @@ import path from 'node:path';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 export const statusFields = { passed: 'passed', failed: 'failed', blocked: 'blocked', 'not-run': 'notRun' };
 export const counts = () => ({ passed: 0, failed: 0, blocked: 0, 'not-run': 0 });
-export function briefSummary(summary, dir, allNonPassing, { offset = 0, limit: size = 3, status: filter, selected } = {}) {
+export function briefSummary(summary, dir, allNonPassing, { offset = 0, limit: size = 3, status: filter, selected, matches } = {}) {
   const { runId, eligibleForReview, counts, issues } = summary;
   const brief = {
     runId, eligibleForReview, counts, issueCount: issues.length, firstIssue: issues[0], summaryPath: path.join(dir, 'summary.json'),
   };
-  const total = filter ? counts[filter] : counts.failed + counts.blocked + counts['not-run'];
+  const total = matches ?? (filter ? counts[filter] : counts.failed + counts.blocked + counts['not-run']);
   if (filter) brief.status = filter;
   if (issues.length || !total) return brief;
 
@@ -64,12 +64,14 @@ export function summaryCommand(args, publish) {
     const { values } = parseArgs({ args, options: {
       assignment: { type: 'string', multiple: true, default: [] }, plan: { type: 'string' }, 'output-dir': { type: 'string' },
       'read-summary': { type: 'string', multiple: true }, sha256: { type: 'string', multiple: true },
-      status: { type: 'string', multiple: true }, offset: { type: 'string', multiple: true },
+      group: { type: 'string', multiple: true }, status: { type: 'string', multiple: true }, offset: { type: 'string', multiple: true },
       limit: { type: 'string', multiple: true }, brief: { type: 'boolean' }, 'all-non-passing': { type: 'boolean' },
     } });
     const limit = pageNumber(values.limit, 'limit', 1);
     if (limit && values['all-non-passing']) throw new Error('--limit conflicts with --all-non-passing');
-    if (values['read-summary'] || values.sha256 || values.offset || values.status) {
+    if (values['read-summary'] || values.sha256 || values.offset || values.status || values.group) {
+      const requested = new Set(values.group);
+      if (values.group?.some(id => !id.trim())) throw new Error('Invalid --group');
       const status = values.status?.[0];
       if (values.status && (values.status.length !== 1 || !['failed','blocked','not-run'].includes(status))) {
         throw new Error('--status requires failed, blocked or not-run');
@@ -93,6 +95,13 @@ export function summaryCommand(args, publish) {
       }
       if (data.contractVersion !== 1 || (data.engineeringChecks !== undefined && !Array.isArray(data.engineeringChecks)) ||
           data.issues.some(issue => typeof issue !== 'string')) throw new Error('Invalid summary version or rows');
+      if (requested.size) {
+        if (data.issues.length) throw new Error('Resolve adoption issues before filtering by group');
+        const missing = new Set(requested);
+        for (const group of data.groups) missing.delete(group?.groupId);
+        if (missing.size) throw new Error('Unknown summary group: ' + missing.values().next().value);
+      }
+      let matches = 0;
       const actual = counts();
       const selected = [];
       let skip = offset ?? 0;
@@ -101,7 +110,10 @@ export function summaryCommand(args, publish) {
         for (const row of rows) {
           if (typeof row?.status !== 'string' || !Object.hasOwn(actual, row.status)) throw new Error('Invalid summary status');
           actual[row.status]++;
-          if (selected.length === capacity || row.status === 'passed' || (status && row.status !== status)) continue;
+          if (row.status === 'passed' || (status && row.status !== status) ||
+              (requested.size && !requested.has(row.groupId))) continue;
+          matches++;
+          if (selected.length === capacity) continue;
           if (skip) skip--;
           else selected.push(row);
         }
@@ -113,8 +125,9 @@ export function summaryCommand(args, publish) {
       }
       if (status && data.issues.length) throw new Error('Resolve adoption issues before filtering by status');
       const start = offset ?? 0;
-      if (start && start >= (status ? actual[status] : data.issues.length || total - actual.passed)) throw new Error('Offset outside summary');
-      const page = briefSummary(data, path.dirname(file), false, { offset, limit, status, selected });
+      if (start && start >= (data.issues.length || matches)) throw new Error('Offset outside summary');
+      const page = briefSummary(data, path.dirname(file), false, { offset, limit, status, selected, matches });
+      if (requested.size) Object.assign(page, { groupIds: [...requested], matchedCount: matches });
       if (data.issues.length) {
         delete page.firstIssue;
         page.issues = data.issues.slice(start, start + (limit ?? 3));

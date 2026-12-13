@@ -1243,3 +1243,23 @@ test('brief summary validates the tail even after selecting a deep page', t => {
   assert.equal(read(),2);
   assert.equal(log.mock.callCount(),1);
 });
+
+test('brief summary scopes paging to requested groups, retaining global counts', t => {
+  const groups=['a','b','c'].map(groupId=>({groupId,result:groupId}));
+  const data={contractVersion:1,runId:'r',eligibleForReview:false,issues:[],groups,
+    counts:{passed:1,failed:2,blocked:1,'not-run':0},scenarios:[
+      {groupId:'a',status:'failed',id:'x'}, {groupId:'b',status:'failed',id:'y'},
+      {groupId:'b',status:'blocked',id:'z'},{groupId:'c',status:'passed',id:'p'}]};
+  const bytes=Buffer.from(JSON.stringify(data));
+  t.mock.method(fs,'readFileSync',()=>bytes);
+  const page=(...args)=>runParallelCommand(t,parallelSummary,['--read-summary','file','--sha256',
+    createHash('sha256').update(bytes).digest('hex'),...args]);
+  const got=JSON.parse(page('--group','b','--group','b','--offset','1').stdout);
+  assert.deepEqual(got.groupIds,['b']);
+  assert.equal(got.matchedCount,2);
+  assert.equal(got.nonPassing[0].items[0].id,'z');
+  assert.deepEqual(got.counts,data.counts);
+  assert.equal(JSON.parse(page('--group','c').stdout).matchedCount,0);
+  assert.equal(page('--group','a','--group','bad').status,2);
+  assert.equal(page('--group','b','--status','failed','--offset','1').status,2);
+});

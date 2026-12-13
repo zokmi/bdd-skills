@@ -49,3 +49,5 @@ node --test "<skill 目錄>/tests/parallel-contracts.test.mjs" "<skill 目錄>/t
 有採認問題時，`--read-summary` 的 offset 與 limit 改以問題列計算，回傳 issues、omitted 並維持退出碼 1。先解決採認問題，不把這份結果當作已通過。讀取時核對格式、各狀態筆數及可審核標記。
 
 沒有採認問題時，加 `--status failed`、`--status blocked` 或 `--status not-run` 精準取回一種狀態。offset 與 omitted 僅計該狀態，counts 保留全案數量。
+
+按組複測時，`--read-summary` 可重複加 `--group A --group B`，也能搭配 `--status`。matchedCount 與分頁只計所選範圍，counts 仍是全案。任一組不明或採認問題未排除時停止。
