@@ -2,6 +2,10 @@ import { isCliEntry } from './lib/cli-entry.mjs';
 
 async function dispatch(command, args) {
   switch (command) {
+    case 'fixture-summary': {
+      const { fixtureSummary } = await import('./lib/fixture-summary.mjs');
+      return fixtureSummary(args);
+    }
     case 'test-account': {
       const { testAccountCommand } = await import('./lib/test-account.mjs');
       return testAccountCommand(args);
@@ -101,7 +105,7 @@ async function dispatch(command, args) {
       return 0;
     }
     default:
-      throw new Error('Expected an internal BDD command: modules, quality-plan, verification, verification-round, parallel-plan, parallel-summary, gitignore, loopback-slot, prepare-worktree-cli, stop-slot-services, cli-session, cli-probe, cli-screenshot, test-account, archive, archive-index, recompress, prune, extract, or mask-evidence.');
+      throw new Error('Expected an internal BDD command: fixture-summary, modules, quality-plan, verification, verification-round, parallel-plan, parallel-summary, gitignore, loopback-slot, prepare-worktree-cli, stop-slot-services, cli-session, cli-probe, cli-screenshot, test-account, archive, archive-index, recompress, prune, extract, or mask-evidence.');
   }
 }
 
@@ -112,7 +116,7 @@ export async function runCli([command, ...args]) {
     const output = command === 'gitignore' ? console.log : console.error;
     const payload = command === 'cli-session' ? { status: 'blocked', error: error.message } : { error: error.message };
     output(JSON.stringify(payload));
-    process.exitCode = ['gitignore', 'modules', 'verification', 'verification-round', 'parallel-plan', 'parallel-summary', 'stop-slot-services'].includes(command) ? 2 : 1;
+    process.exitCode = ['fixture-summary', 'gitignore', 'modules', 'verification', 'verification-round', 'parallel-plan', 'parallel-summary', 'stop-slot-services'].includes(command) ? 2 : 1;
   }
 }
 

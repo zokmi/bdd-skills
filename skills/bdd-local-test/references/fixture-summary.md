@@ -1,0 +1,9 @@
+# 跨組測資盤點
+
+多組已有結構化清單時，用 `node "<skill 目錄>/scripts/bdd.mjs" fixture-summary --file A.json --file B.json` 唯讀彙整。單組可直接引用報告，無須另製檔案。
+
+```json
+{"runId":"batch1","items":[{"target":"db1","tenant":"t","type":"order","id":"01","owner":"a","proof":"REPORT.md#A","origin":"created","state":"ready"}]}
+```
+
+用相同任務的最新盤點。目標代號須唯一對應實際資料範圍，無租戶用明訂代號。ID 用原字串。origin 填 created、existing、borrowed 或 unknown。state 填 ready、in-use、removed、rolled-back 或 unknown。ready 表示仍存在且可安全移除。只列本次新建、有 owner 及建立依據、各組一致的 ready 項目。回執不代表刪除授權，工具不連庫。
