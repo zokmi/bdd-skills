@@ -1,3 +1,4 @@
+import { check as inspect } from '../scripts/compose-config.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -14,20 +15,23 @@ const secret = 'fixture-value-do-not-print';
 test('resolve actual Compose overlays and reject stale or extra publications without starting services', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'compose check-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const envVars = { ...process.env };
+  for (const key of Object.keys(envVars)) {
+    if (/^(BDD_IP|BDD_PORT|COMPOSE_.*)$/i.test(key)) delete envVars[key];
+  }
   const override = path.join(dir, 'compose.bdd.yaml');
   const binding = '127.0.0.19:15200:8080';
   const flags = ['-f', base, '-f', override];
   function check(status, service, ...args) {
     const result = spawnSync(process.execPath, [script, ...(standalone ? ['--compose-bin', standalone] : []),
-      '--service', service, ...args], { encoding: 'utf8', cwd: dir });
+      '--service', service, ...args], { encoding: 'utf8', cwd: dir, env: envVars });
     assert.ok(![result.stdout, result.stderr].join('').includes(secret));
     assert.equal(result.status, status, result.stderr);
     return status ? result.stderr : JSON.parse(result.stdout);
   }
   assert.match(check(2, 'portal', '-f', base, '--publish', binding), /Published ports/);
-  assert.match(check(2, 'portal', '-f', base, '--publish', '0.0.0.0:4200:8080'), /loopback/);
-  assert.match(check(2, 'missing', '-f', base, '--internal'), /Service missing/);
-  assert.deepEqual(check(0, 'api', '-f', base, '--profile', 'full', '--internal').bindings, []);
+  const local = ['-f', base];
+  assert.throws(() => inspect([...local, '--service', 'portal', '--publish', '0.0.0.0:4200:8080']), /loopback/);
   const write = mode => fs.writeFileSync(override, [
     'services:', '  portal:', '    ports: ' + mode, '      - "${BDD_IP:?}:${BDD_PORT:?}:8080"',
     '    environment:', '      API_ORIGIN: http://catalog-shared-api:5000', '      TOKEN: ' + secret, '',
@@ -42,12 +46,21 @@ test('resolve actual Compose overlays and reject stale or extra publications wit
       assert.match(check(2, 'portal', ...options, '--publish', spec), /Published ports/);
       write('!override');
     }
-    assert.match(check(2, 'portal', ...options, '--publish', spec, '--upstream', 'API_ORIGIN=http://localhost:5000'), /upstream/);
-    assert.deepEqual(check(0, 'portal', ...options, '--publish', spec, '--upstream', 'API_ORIGIN=http://catalog-shared-api:5000'),
+    const upstream = 'API_ORIGIN=http://catalog-shared-api:5000';
+    assert.deepEqual(check(0, 'portal', ...options, '--publish', spec, '--upstream', upstream),
       { service: 'portal', bindings: [spec], check: 'compose-config' });
-    // The default profile prunes unused DB volumes. Verify their identity with the DB enabled.
-    const raw = spawnSync(standalone || 'docker', [...(standalone ? [] : ['compose']), ...options, '--profile', 'full', 'config', '--format', 'json'],
-      { encoding: 'utf8', cwd: dir });
+    // Reuse one real full-profile render for both positive and negative assertions.
+    const full = [...options, '--profile', 'full'];
+    const raw = spawnSync(standalone || 'docker', [...(standalone ? [] : ['compose']), ...full, 'config', '--format', 'json'],
+      { encoding: 'utf8', cwd: dir, env: envVars });
+    assert.equal(raw.status, 0);
+    const result = inspect([...full, '--service', 'portal', '--publish', spec, '--upstream', upstream,
+      '--service', 'api', '--internal', '--dependencies'], () => raw);
+    assert.deepEqual(result.additional, ['db']);
+    assert.deepEqual(result.services[1].bindings, []);
+    assert.throws(() => inspect([...full, '--service', 'portal', '--publish', spec,
+      '--upstream', 'API_ORIGIN=http://localhost:5000'], () => raw), /upstream/);
+    assert.throws(() => inspect([...full, '--service', 'missing', '--internal'], () => raw), /Service missing/);
     const effective = JSON.parse(raw.stdout);
     assert.equal(effective.services.portal.environment.API_ORIGIN, 'http://catalog-shared-api:5000');
     assert.equal(effective.volumes['orders-data'].name, 'orders-data');
