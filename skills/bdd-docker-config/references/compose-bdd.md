@@ -39,3 +39,11 @@ node "<bdd-docker-config 目錄>/scripts/check-compose.mjs" -f compose.yaml -f c
 `--dependencies` 也檢查額外服務會發布的埠。主機網路、未限定 loopback 的發布或重複的 IP 與 TCP 埠須先處理。僅限容器內部開放的埠不算宿主衝突。
 
 多工作樹可用 `--expect-project bdd-a` 比對實際解析的專案名稱，不覆寫 Compose 選擇。需要指定映像時在對應服務加 `--image postgres:16`，逐字比對合併後的 image。執行中映像 ID 和實際版本仍須另驗。
+
+使用 `--dependencies` 或 `--startup-order` 時逐條核對等待條件。若要求 `service_healthy` 卻明確停用或寫錯健康檢查，先修正再啟動。未設定可能沿用映像，仍須確認執行中的就緒狀態。
+
+本機啟動須至少一個副本。多副本共用固定主機埠或容器名、相依服務在隔離或借用網路上發布埠時，先調整服務配置。
+
+需要規劃首案啟動時用 `--startup-order`，包含相依檢查，另列 `startupOrder`。各層可並行，共用服務只列一次。依實際就緒或完成條件放行下游，保留 Compose 自身排程，不逐層重啟。循環相依會停止輸出。
+
+掛載既有測資時，唯讀來源用 `--volume-ro NAME=/path`，需要寫入的測試庫用 `--volume-rw NAME=/path`。兩者同時驗證實體卷名、容器路徑與掛載模式；只核對身分可沿用 `--volume`。

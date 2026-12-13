@@ -179,7 +179,7 @@ function readPreview(v, tokens) {
   const diagnosticSections = ['lint', 'blockers', 'unmatched'];
   if (v.compact && !v.feature) throw new Error('--read-preview 的 --compact 須搭配 --feature');
   if (!v['read-preview']?.trim() || !/^[a-f\d]{64}$/i.test(v.sha256 ?? '') ||
-      v.feature?.some(name => !name.trim()) || (sections.size && v.feature && (!sections.has('engineering-checks') || sections.has('engineering') ||
+      v.feature?.some(name => !name.trim()) || (sections.size && v.feature && (sections.has('engineering') ||
         sections.has('features') || sections.has('requires-full-feature'))) ||
       [...sections].some(section => !['engineering', 'engineering-checks', 'features', 'requires-full-feature', 'paths', 'mappings', ...diagnosticSections].includes(section)) ||
       Object.keys(v).some(key => !allowed.includes(key))) {
@@ -250,7 +250,7 @@ export function qualityPlan(args) {
     'impact-scenario': { type: 'string', multiple: true }, 'batch-path': { type: 'string', multiple: true },
   } });
   const previewFile = v['preview-output'];
-  if (v['group-unmatched'] && (!v['read-preview'] || v.feature || (v.section && !v.section.some(section => section === 'engineering' || section === 'unmatched')))) {
+  if (v['group-unmatched'] && (!v['read-preview'] || (v.feature && !v.section) || (v.section && !v.section.some(section => section === 'engineering' || section === 'unmatched')))) {
     throw new Error('--group-unmatched 須搭配 --read-preview 的診斷查詢或 --section engineering／unmatched');
   }
   if (v.brief && previewFile === undefined) throw new Error('--brief 須搭配 --preview-output');

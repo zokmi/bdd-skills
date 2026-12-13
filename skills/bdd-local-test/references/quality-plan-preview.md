@@ -11,7 +11,7 @@
 | 全文或分工路徑 | `counts.requiresFullFeature` 非零用 `--section requires-full-feature` 取全文路徑。分工用 `--section features` 取得兩份清單。 |
 | 工程斷言 | 單組用 `--section engineering-checks --check <ID>`，可重複 ID 參數。按原檔順序取動作、預期與證據，另附狀態與診斷計數。省略 `--check` 取全部工程項。需工程項及三類完整診斷才選 `--section engineering`。 |
 
-**混合派工**　`--feature A.feature --scenario A-1 --section engineering-checks --check E2` 一次取情境與工程項。可加診斷、paths 或 mappings。回傳 `selected` 陣列與工程結果，任一篩選落空整批停止。
+**混合派工**　`--feature A.feature --scenario A-1 --section engineering-checks --check E2` 一次取情境與工程項。可搭配診斷、paths 或 mappings，不需要工程項時省略工程參數。例如 `--feature A.feature --section blockers --section unmatched --group-unmatched` 可合併讀取阻塞及分組缺口。回傳 `selected` 陣列與工程結果，任一篩選落空整批停止。
 
 **逐項審 Feature** 不加 section 時，重複 `--feature <完整路徑>` 可取多檔。單檔回物件，多檔依請求順序回陣列並保留重複。
 

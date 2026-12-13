@@ -2093,8 +2093,8 @@ test('mixed preview selects Feature scenarios and engineering sources in one ver
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'plan.json');
   const selected = ['a', 'b'].map(feature => ({ feature, scenarios: [{ ids: ['A-1'] }, { ids: ['B-2'] }] }));
-  const bytes = JSON.stringify({ selected, bddStatus: 'BLOCKED', staticPassed: false, lint: [], unmatched: [],
-    blockers: ['stop'], engineeringChecks: [{ id: 'E1' }, { id: 'E2' }] });
+  const bytes = JSON.stringify({ selected, bddStatus: 'BLOCKED', staticPassed: false, lint: [], unmatched: ['src/a.js'],
+    paths: ['a','b'], scenarioImpact: ['source'], blockers: ['stop'], engineeringChecks: [{ id: 'E1' }, { id: 'E2' }] });
   fs.writeFileSync(file, bytes);
   const args = ['--read-preview', file, '--sha256', createHash('sha256').update(bytes).digest('hex'),
     '--feature', 'b', '--scenario', 'B-2', '--section', 'engineering-checks', '--check', 'E2'];
@@ -2110,7 +2110,19 @@ test('mixed preview selects Feature scenarios and engineering sources in one ver
   assert.equal(got.bddStatus, 'BLOCKED');
   qualityPlan(args);
   assert.equal(JSON.parse(log.mock.calls[1].arguments[0]).selected.length, 1);
-  assert.throws(() => qualityPlan([...args, '--check', 'absent']), /absent/);
+  const scope = args.slice(0, -4);
+  qualityPlan([...scope, '--section', 'blockers', '--section', 'paths', '--section', 'mappings',
+    '--section', 'unmatched', '--group-unmatched', '--compact']);
+  const mixed = JSON.parse(log.mock.calls[2].arguments[0]);
+  assert.equal(reads.mock.callCount(), 3);
+  assert.equal(mixed.selected.length, 1);
+  assert.equal(mixed.unmatchedCount, 1);
+  assert.deepEqual(mixed.paths, ['a','b']);
+  assert.deepEqual(mixed.scenarioImpact, ['source']);
+  assert.deepEqual(mixed.blockers, ['stop']);
+  assert.ok(!('engineeringChecks' in mixed));
+  assert.throws(() => qualityPlan([...scope, '--group-unmatched']), /group-unmatched/);
+    assert.throws(() => qualityPlan([...args, '--check', 'absent']), /absent/);
   assert.throws(() => qualityPlan([...args, '--scenario', 'X-1']), /X-1/);
-  assert.equal(log.mock.callCount(), 2);
+  assert.equal(log.mock.callCount(), 3);
 });

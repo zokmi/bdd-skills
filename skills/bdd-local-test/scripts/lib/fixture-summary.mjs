@@ -7,9 +7,21 @@ const decisions = new Map([['keep', 1], ['remove', 2], ['asked', 4]]);
 const origins = new Set(['created', 'existing', 'borrowed', 'unknown']);
 const states = new Set(['ready', 'in-use', 'removed', 'rolled-back', 'unknown']);
 
-export function summarizeFixtures(reports, brief = false, expectedRun, explain = false) {
+// An absent key has no source yet. Null retires the key after its first conflict.
+function compareSource(conflicts, entry, kind, report, index, value, proof) {
+  const first = entry[kind];
+  if (first === undefined) {
+    entry[kind] = { report, index, value, proof };
+  } else if (first && (first.value !== value || first.proof !== proof)) {
+    conflicts.push({ kind, first: { report: first.report, index: first.index }, other: { report, index } });
+    entry[kind] = null;
+  }
+}
+
+export function summarizeFixtures(reports, brief = false, expectedRun, explain = false, conflictsOnly = false) {
+  const conflicts = conflictsOnly ? [] : null;
   const entries = [];
-  const scopes = new Map();
+  const targets = new Map();
   let scope;
   let runId = expectedRun, source = 0;
   for (const report of reports) {
@@ -17,25 +29,36 @@ export function summarizeFixtures(reports, brief = false, expectedRun, explain =
     if (!valid(report?.runId) || !Array.isArray(report.items)) throw new Error('Invalid fixture report #' + source);
     runId ??= report.runId;
     if (runId !== report.runId) throw new Error('Mixed fixture runs at report #' + source);
-    for (const [index, row] of report.items.entries()) {
+    for (let index = 0; index < report.items.length; index++) {
+      const row = report.items[index];
       const { target, tenant, type, id, origin, state, owner, proof, decision } = row ?? {};
       if (!valid(id) || !origins.has(origin) || !states.has(state)) {
         throw new Error('Invalid fixture item at index ' + index + ' in report #' + source);
       }
       if (decision !== undefined && !decisions.has(decision)) throw new Error('Invalid decision at index ' + index + ' in report #' + source);
       if (!scope || scope.target !== target || scope.tenant !== tenant || scope.type !== type) {
-        if (!valid(target) || !valid(tenant) || !valid(type)) throw new Error('Invalid fixture item at index ' + index + ' in report #' + source);
-        const key = JSON.stringify([target, tenant, type]);
-        scope = scopes.get(key);
+        let tenants = targets.get(target);
+        let types = tenants?.get(tenant);
+        scope = types?.get(type);
         if (!scope) {
+          if (!valid(target) || !valid(tenant) || !valid(type)) throw new Error('Invalid fixture item at index ' + index + ' in report #' + source);
+          if (!tenants) targets.set(target, tenants = new Map());
+          if (!types) tenants.set(tenant, types = new Map());
           scope = { target, tenant, type, items: new Map(), group: null };
-          scopes.set(key, scope);
+          types.set(type, scope);
         }
       }
       let entry = scope.items.get(id);
       if (entry?.excluded && !explain) continue;
-      const flag = decisions.get(decision) ?? 0;
+      const flag = decision === undefined ? 0 : decisions.get(decision);
       const eligible = origin === 'created' && state === 'ready' && valid(owner) && valid(proof);
+      if (conflictsOnly) {
+        if (!eligible && !flag) continue;
+        if (!entry) scope.items.set(id, entry = {});
+        if (eligible) compareSource(conflicts, entry, 'evidence', source, index, owner, proof);
+        if (flag) compareSource(conflicts, entry, 'decision', source, index, flag);
+        continue;
+      }
       if (entry) {
         if (!eligible || entry.owner !== owner || entry.proof !== proof) entry.excluded = true;
         entry.handled |= flag;
@@ -53,8 +76,9 @@ export function summarizeFixtures(reports, brief = false, expectedRun, explain =
     }
   }
   if (!source) throw new Error('No fixture reports');
-  const pending = [];
-  const groups = [];
+  if (conflictsOnly) return { runId, conflicts };
+  const pending = brief ? null : [];
+  const groups = brief ? [] : null;
   const reasons = ['unused', 'conflict', 'unverified', 'gone', 'inUse', 'notCreated'];
   const breakdown = explain ? { excluded: {}, handled: {} } : null;
   let excluded = 0, handled = 0;
@@ -100,10 +124,12 @@ export function fixtureSummary(args) {
   let values;
   try {
     ({ values } = parseArgs({ args, options: {
-      explain: { type: 'boolean' }, brief: { type: 'boolean' }, file: { type: 'string', multiple: true },
+      'conflicts-only': { type: 'boolean' }, explain: { type: 'boolean' }, brief: { type: 'boolean' }, file: { type: 'string', multiple: true },
       'run-id': { type: 'string', multiple: true },
     } }));
   } catch { throw new Error('Invalid fixture-summary arguments'); }
+  const conflictsOnly = values['conflicts-only'];
+  if (conflictsOnly && (values.brief || values.explain)) throw new Error('--conflicts-only is a separate diagnostic view');
   const expected = values['run-id'];
   if (expected && (expected.length !== 1 || !valid(expected[0]))) throw new Error('Expected a single --run-id');
   if (!values.file?.length) throw new Error('Specify --file for each fixture report');
@@ -112,6 +138,6 @@ export function fixtureSummary(args) {
     if (!input.trim() || input.includes('\0')) throw new Error('Invalid fixture filename');
     files.add(path.resolve(input));
   }
-  console.log(JSON.stringify(summarizeFixtures(readReports([...files]), values.brief, expected?.[0], values.explain)));
+  console.log(JSON.stringify(summarizeFixtures(readReports([...files]), values.brief, expected?.[0], values.explain, conflictsOnly)));
   return 0;
 }

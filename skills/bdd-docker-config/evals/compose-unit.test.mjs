@@ -72,6 +72,14 @@ test('bind expected physical volume names to exact container paths before accept
     services: { ui: { volumes } }, volumes: { alias: { name } },
   }) });
   assert.equal(check(args, render([spec])).service, 'ui');
+  const mode = flag => [...base, flag, 'existing=/data'];
+  assert.ok(check(mode('--volume-rw'), render([spec])));
+  assert.ok(check(mode('--volume-ro'), render([{ ...spec, read_only: true }])));
+  assert.throws(() => check(mode('--volume-ro'), render([spec])), /access mode/);
+  for (const read_only of [true, 'false', null]) {
+    assert.throws(() => check(mode('--volume-rw'), render([{ ...spec, read_only }])), /access mode/);
+  }
+  assert.throws(() => check([...args, '--volume-ro', 'existing=/data'], render([spec])), /Repeated/);
   assert.throws(() => check(args, render([spec], 'newproject_alias')), /volume differs/);
   for (const volumes of [[], [spec, spec], [{ ...spec, target: '/other' }], [{ ...spec, type: 'bind' }], [{ ...spec, source: 'missing' }]]) {
     assert.throws(() => check(args, render(volumes)), /volume/);
@@ -121,4 +129,41 @@ test('verify effective project and image identity without changing the project o
   for (const extra of [['--image', 'again'], ['-p', 'other']]) {
     assert.throws(() => check([...args, ...extra], () => assert.fail('spawned')), /Invalid/);
   }
+});
+
+test('validate health gates per edge even when a dependency was visited earlier', () => {
+  const probe = (healthcheck, condition = 'service_healthy') => check([...base, '--dependencies'], () => ok({
+    ui: { depends_on: { db: {}, api: {} } }, api: { depends_on: { db: { condition } } }, db: { healthcheck },
+  }));
+  for (const h of [null, { disable: true }, { test: ['NONE'] }, { test: ['CMD'] }, { test: ['CMD-SHELL', ' '] }]) {
+    assert.throws(() => probe(h), /api: .*healthcheck on db/);
+  }
+  assert.throws(() => probe({}, 'typo'), /condition/);
+  for (const h of [undefined, { test: ['CMD', 'ready'] }]) assert.deepEqual(probe(h).additional, ['db','api']);
+  assert.ok(probe({ disable: true }, 'service_started'));
+});
+
+test('reject inactive services and duplicate bindings before local scaling', () => {
+  const ports = [{ host_ip: '127.0.0.1', published: 80, target: 80 }];
+  const dep = db => check([...base, '--dependencies'], () => ok({ ui: { depends_on: { db: {} } }, db }));
+  for (const service of [{ scale: 0 }, { deploy: { replicas: 0 } }, { scale: null }, { scale: 2, deploy: { replicas: 1 } },
+    { scale: 2, ports }, { deploy: { replicas: 2 }, container_name: 'one' }]) {
+    assert.throws(() => dep(service), /db: .*replica/);
+    assert.throws(() => check(base, () => ok({ ui: service })), /replica/);
+  }
+  for (const network_mode of ['none','container:other']) assert.throws(() => dep({ network_mode, ports }), /cannot publish/);
+  assert.deepEqual(dep({ scale: 2 }).additional, ['db']);
+});
+
+test('layer shared services once and fail closed on cycles without changing ordinary receipts', () => {
+  const graph = { ui: { depends_on: { api: {}, cache: {}, opt: { required: false } }, links: ['api'] },
+    api: { depends_on: { db: {}, cache: {} } }, db: {}, cache: {} };
+  const run = () => ok(graph);
+  const order = () => check([...base, '--startup-order'], run).startupOrder;
+  assert.deepEqual(order(), [['cache','db'], ['api'], ['ui']]);
+  assert.ok(!('startupOrder' in check([...base, '--dependencies'], run)));
+  graph.db.ipc = 'service:api';
+  assert.throws(order, /cycle/);
+  graph.db.ipc = 'service:db';
+  assert.throws(order, /cycle/);
 });

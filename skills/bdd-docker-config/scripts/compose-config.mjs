@@ -11,11 +11,11 @@ export function check(argsIn, runCompose = spawnSync) {
   const { values: v, tokens } = parseArgs({ args: argsIn, tokens: true, options: {
     file: { ...many, short: 'f' }, profile: many, 'env-file': many, 'project-directory': string,
     'project-name': { ...string, short: 'p' }, service: many, publish: many,
-    internal: { type: 'boolean' }, dependencies: { type: 'boolean' }, 'compose-bin': string, upstream: many, volume: many, image: many, 'expect-project': string,
+    internal: { type: 'boolean' }, dependencies: { type: 'boolean' }, 'startup-order': { type: 'boolean' }, 'compose-bin': string, upstream: many, volume: many, 'volume-ro': many, 'volume-rw': many, image: many, 'expect-project': string,
   } });
   const single = new Set();
   for (const { name } of tokens) {
-    if (['file', 'service', 'internal', 'profile', 'env-file', 'publish', 'upstream', 'volume', 'image'].includes(name)) continue;
+    if (['file', 'service', 'internal', 'profile', 'env-file', 'publish', 'upstream', 'volume', 'volume-ro', 'volume-rw', 'image'].includes(name)) continue;
     if (single.has(name)) throw new Error('Repeated Compose option: --' + name);
     single.add(name);
   }
@@ -27,7 +27,7 @@ export function check(argsIn, runCompose = spawnSync) {
   let index = 0;
   for (const { name, value } of tokens) {
     if (name === 'service') current = groups[index++];
-    if (!['internal', 'publish', 'upstream', 'volume', 'image'].includes(name)) continue;
+    if (!['internal', 'publish', 'upstream', 'volume', 'volume-ro', 'volume-rw', 'image'].includes(name)) continue;
     if (!current) throw new Error('Place --service before its options in batch mode');
     if (name === 'image') {
       if (current.image !== undefined || !value || /[\s\x00-\x1f]/.test(value)) throw new Error('Invalid or repeated image');
@@ -75,11 +75,13 @@ export function check(argsIn, runCompose = spawnSync) {
       throw new Error(group.service + ': ' + error.message);
     }
   });
-  if (v.dependencies) {
+  if (v.dependencies || v['startup-order']) {
+    const graph = v['startup-order'] && new Map();
     const queue = new Set(v.service);
     const additional = [];
     for (const id of queue) {
-      for (const [dependency, optional] of dependencies(config.services[id], id)) {
+      if (graph) graph.set(id, new Set());
+      for (const [dependency, optional, condition] of dependencies(config.services[id], id)) {
         if (!Object.hasOwn(config.services, dependency)) {
           if (optional) continue;
           throw new Error('Missing required dependency of ' + id);
@@ -87,6 +89,17 @@ export function check(argsIn, runCompose = spawnSync) {
         if (!/^[a-zA-Z0-9._-]+$/.test(dependency) || !record(config.services[dependency])) {
           throw new Error('Invalid dependency of ' + id);
         }
+        if (condition === 'service_healthy') {
+          const health = config.services[dependency].healthcheck;
+          // No explicit check may mean one inherited from the image.
+          if (health !== undefined && (!record(health) || health.disable === true ||
+              (health.disable !== undefined && typeof health.disable !== 'boolean') ||
+              (health.test !== undefined && (!Array.isArray(health.test) ||
+                !['CMD', 'CMD-SHELL'].includes(health.test[0]) || !health.test[1]?.trim?.())))) {
+            throw new Error(id + ': invalid or disabled healthcheck on ' + dependency);
+          }
+        }
+        if (graph) graph.get(id).add(dependency);
         if (queue.has(dependency)) continue;
         queue.add(dependency);
         additional.push(dependency);
@@ -101,9 +114,37 @@ export function check(argsIn, runCompose = spawnSync) {
         endpoints.add(endpoint);
       }
     }
-    return { services: results, additional };
+    return { services: results, additional, ...(graph && { startupOrder: startupOrder(graph) }) };
   }
   return groups.length === 1 ? results[0] : results;
+}
+
+function startupOrder(graph) {
+  const consumers = new Map();
+  let ready = [];
+  for (const [id, deps] of graph) {
+    if (!deps.size) ready.push(id);
+    for (const dep of deps) {
+      if (!consumers.has(dep)) consumers.set(dep, []);
+      consumers.get(dep).push(id);
+    }
+  }
+  const layers = [];
+  while (ready.length) {
+    layers.push(ready);
+    const next = [];
+    for (const id of ready) {
+      graph.delete(id);
+      for (const service of consumers.get(id) ?? []) {
+        const deps = graph.get(service);
+        deps.delete(id);
+        if (!deps.size) next.push(service);
+      }
+    }
+    ready = next;
+  }
+  if (graph.size) throw new Error('Dependency cycle blocks ' + graph.keys().next().value);
+  return layers;
 }
 
 // Include references even when the renderer does not synthesize depends_on.
@@ -114,7 +155,10 @@ function* dependencies(service, id) {
       if (!record(options) || (options.required !== undefined && typeof options.required !== 'boolean')) {
         throw new Error('Invalid dependency options for ' + id);
       }
-      yield [name, options.required === false];
+      if (options.condition !== undefined && !['service_started', 'service_healthy', 'service_completed_successfully'].includes(options.condition)) {
+        throw new Error('Invalid dependency condition for ' + id);
+      }
+      yield [name, options.required === false, options.condition];
     }
   }
   for (const field of ['network_mode', 'ipc', 'pid']) {
@@ -149,12 +193,14 @@ function validate(v, endpoints) {
     endpoints.add(endpoint);
   }
   const mounts = new Map();
-  for (const input of v.volume ?? []) {
-    const match = /^([a-zA-Z0-9][a-zA-Z0-9_.-]*)=(\/[^\x00-\x1f]*)$/.exec(input);
-    if (!match) throw new Error('Expected --volume NAME=/container/path');
-    const [, volume, target] = match;
-    if (mounts.has(target)) throw new Error('Repeated volume target');
-    mounts.set(target, volume);
+  for (const [option, readOnly] of [['volume', undefined], ['volume-ro', true], ['volume-rw', false]]) {
+    for (const input of v[option] ?? []) {
+      const match = /^([a-zA-Z0-9][a-zA-Z0-9_.-]*)=(\/[^\x00-\x1f]*)$/.exec(input);
+      if (!match) throw new Error('Expected --volume NAME=/container/path');
+      const [, volume, target] = match;
+      if (mounts.has(target)) throw new Error('Repeated volume target');
+      mounts.set(target, { volume, readOnly });
+    }
   }
   v.mounts = mounts;
   const upstreams = new Map();
@@ -185,8 +231,12 @@ function inspect(config, v) {
     for (const mount of service.volumes) {
       if (!v.mounts.has(mount?.target)) continue;
       const { target, source, type } = mount;
+      const { volume, readOnly } = v.mounts.get(target);
+      if (readOnly !== undefined && (mount.read_only === undefined ? false : mount.read_only) !== readOnly) {
+        throw new Error('Unexpected volume access mode');
+      }
       if (seen.has(target) || type !== 'volume' || typeof source !== 'string' ||
-          !Object.hasOwn(config.volumes, source) || config.volumes[source]?.name !== v.mounts.get(target)) {
+          !Object.hasOwn(config.volumes, source) || config.volumes[source]?.name !== volume) {
         throw new Error('Named volume differs from expected storage');
       }
       seen.add(target);
@@ -210,8 +260,17 @@ function inspect(config, v) {
 }
 
 function bindings(service, id) {
+  const scale = service.scale, replicas = service.deploy?.replicas;
+  if (scale !== undefined && replicas !== undefined && scale !== replicas) throw new Error(id + ': conflicting replica counts');
+  const count = scale !== undefined ? scale : replicas === undefined ? 1 : replicas;
+  if (!Number.isSafeInteger(count) || count < 1) throw new Error(id + ': no valid active replica count');
+  if (count > 1 && service.container_name) throw new Error(id + ': multiple replicas share a container name');
   if (service.ports === undefined) return [];
   if (!Array.isArray(service.ports)) throw new Error(id + ': invalid port list');
+  if (service.ports.length && count > 1) throw new Error(id + ': multiple replicas share a fixed port');
+  if (service.ports.length && /^(none$|service:|container:)/.test(service.network_mode)) {
+    throw new Error(id + ': cannot publish from this network mode');
+  }
   return service.ports.map(p => {
     if (!record(p) || typeof p.host_ip !== 'string' || !isIPv4(p.host_ip) || !p.host_ip.startsWith('127.') ||
         ![p.published, p.target].every(n => ['string', 'number'].includes(typeof n) && port(n))) {

@@ -118,3 +118,35 @@ test('explain accounts for each item once, including contradictory decisions and
     assert.ok(!('breakdown' in summarizeFixtures(docs)));
   }
 });
+
+test('interleaved scopes reuse exact keys across reports and validate unseen branches', () => {
+  const rows = ['constructor', 'a/b', '__proto__', 'a\\b'].map(tenant => ({ ...row, tenant }));
+  const docs = [report(...rows), report(...rows.toReversed())];
+  assert.deepEqual(summarizeFixtures(docs, true).groups.map(g => g.tenant), rows.map(r => r.tenant));
+  assert.deepEqual(summarizeFixtures(docs).pending.map(g => g.tenant), rows.map(r => r.tenant));
+  for (const key of ['target','tenant','type']) assert.throws(() => summary(row, { ...row, [key]: '' }), /index 1/);
+});
+
+test('conflicts-only locates contradictory evidence and decisions without disclosing fixture details', t => {
+  const docs = [report({ ...row, decision: 'keep' }, { ...row, state: 'in-use' }),
+    report(row, { ...row, proof: 'sensitive', decision: 'remove' }, { ...row, decision: 'asked' })];
+  const reads = t.mock.method(fs, 'readFileSync', () => Buffer.from(JSON.stringify(docs.shift())));
+  const log = t.mock.method(console, 'log', () => {});
+  const args = ['--file','a','--file','a','--file','b','--conflicts-only'];
+  assert.throws(() => fixtureSummary([...args, '--brief']), /separate/);
+  assert.equal(reads.mock.callCount(), 0);
+  fixtureSummary(args);
+  assert.equal(reads.mock.callCount(), 2);
+  assert.deepEqual(JSON.parse(log.mock.calls[0].arguments[0]), { runId: 'batch1', conflicts:
+    ['evidence','decision'].map(kind => ({ kind, first: { report: 1, index: 0 }, other: { report: 2, index: 1 } })) });
+});
+
+test('report conflicts in discovery order even across scopes and retire each source independently', () => {
+  const busy = { ...row, state: 'in-use' };
+  const b = { ...row, tenant: 'other' };
+  const docs = [report(busy, row, b, { ...b, proof: 'b' }, { ...row, owner: 'x' },
+    { ...busy, decision: 'asked' }, { ...row, decision: 'keep' }, { ...row, decision: 'remove' })];
+  const result = summarizeFixtures(docs, false, 'batch1', false, true);
+  assert.deepEqual(result.conflicts.map(c => [c.kind, c.first.index, c.other.index]),
+    [['evidence', 2, 3], ['evidence', 1, 4], ['decision', 5, 6]]);
+});
