@@ -1308,6 +1308,49 @@ test('stored preview reads requested Features in order once and returns engineer
   assert.deepEqual(output, []);
 });
 
+test('preview scenario groups read once, isolate IDs and compact only matching rows', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-preview-groups-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'preview.json');
+  const first = { ids: ['OR-01', 'OR-02'], methods: ['UI'], tags: ['@OR-01', '@OR-02', '@UI'] };
+  const second = { tags: ['@OR-02', '@OR-02', '@DB'] };
+  const marker = { ids: ['OR-03'], unattached: true };
+  const orders = { feature: '訂單 #1.feature', scenarios: [first, second], unindexedScenarios: [marker] };
+  const returns = { feature: 'returns.feature', scenarios: [{ ids: ['OR-01'] }, { ids: ['RT-09'] }], requiresFullFeature: true };
+  const bytes = JSON.stringify({ selected: [returns, orders], bddStatus: 'PENDING', staticPassed: true, lint: [], unmatched: [] });
+  fs.writeFileSync(file, bytes);
+  const args = ['--read-preview', file, '--sha256', createHash('sha256').update(bytes).digest('hex')];
+  const read = t.mock.method(fs, 'readFileSync');
+  const parse = t.mock.method(JSON, 'parse');
+  const log = t.mock.method(console, 'log', () => {});
+  const query = ['--feature', orders.feature, '--scenario', 'OR-02', '--scenario=OR-01', '--scenario', 'OR-02',
+    '--feature=' + returns.feature, '--scenario=OR-01', '--feature', orders.feature, '--scenario', 'OR-03', '--scenario', 'OR-01'];
+  qualityPlan([...args, '--compact', ...query]);
+  assert.equal(read.mock.callCount(), 1);
+  assert.equal(parse.mock.callCount(), 1);
+  const compact = { tags: first.tags };
+  const filtered = { ...returns, scenarios: [returns.scenarios[0]] };
+  assert.deepEqual(JSON.parse(log.mock.calls[0].arguments[0]), [
+    { ...orders, scenarios: [compact, second], unindexedScenarios: [] }, filtered,
+    { ...orders, scenarios: [compact] },
+  ]);
+  qualityPlan([...args, ...query]);
+  assert.deepEqual(JSON.parse(log.mock.calls[1].arguments[0]), [
+    { ...orders, unindexedScenarios: [] }, filtered, { ...orders, scenarios: [first] },
+  ]);
+  qualityPlan([...args, '--scenario', 'OR-02', '--feature', orders.feature]);
+  assert.deepEqual(JSON.parse(log.mock.calls[2].arguments[0]), { ...orders, unindexedScenarios: [] });
+  for (const flags of [
+    ['--feature', orders.feature, '--scenario', 'OR-01', '--feature', returns.feature],
+    ['--scenario', 'OR-01', '--feature', orders.feature, '--feature', returns.feature, '--scenario', 'RT-09'],
+    ['--feature', orders.feature, '--scenario', ' ', '--feature', returns.feature, '--scenario', 'RT-09'],
+  ]) assert.throws(() => qualityPlan([...args, ...flags]), /--scenario/);
+  assert.equal(read.mock.callCount(), 3);
+  assert.throws(() => qualityPlan([...args, ...query, '--feature', returns.feature, '--scenario', 'OR-02']), /returns\.feature.*OR-02/);
+  assert.throws(() => qualityPlan([...args, ...query, '--feature', 'missing.feature', '--scenario', 'OR-02']), /未選入.*missing/);
+  assert.equal(log.mock.callCount(), 3);
+});
+
 test('multiple preview projections share one file read and preserve gate, mapping and scope data', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-preview-sections-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

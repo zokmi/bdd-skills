@@ -84,58 +84,95 @@ function preview(plan, output, brief) {
   };
 }
 
-function selectPreviewScenarios(feature, ids) {
-  const requested = new Set(ids), missing = new Set(requested);
+function previewScenarioFilters(v, tokens) {
+  if (!v.scenario) return;
+  const invalid = '--scenario <ID> 須搭配 --feature <路徑>，多檔時每個 --feature 後須指定至少一個 --scenario';
+  if (!v.feature || v.scenario.some(id => !id.trim())) throw new Error(invalid);
+  // A single path has always accepted options in either order.
+  if (v.feature.length === 1) return [new Set(v.scenario)];
+  const groups = [];
+  for (const { name, value } of tokens) {
+    if (name === 'feature') groups.push(new Set());
+    if (name !== 'scenario') continue;
+    if (!groups.length) throw new Error(invalid);
+    groups.at(-1).add(value);
+  }
+  if (groups.some(ids => !ids.size)) throw new Error(invalid);
+  return groups;
+}
+
+function selectPreviewScenarios(feature, queries, compact) {
   if (!Array.isArray(feature.scenarios) || (feature.unindexedScenarios !== undefined && !Array.isArray(feature.unindexedScenarios))) {
     throw new Error('無效的選測預覽檔：Feature 情境清單須為陣列');
   }
-  const matches = row => {
+  // Route each row to all matching queries in one pass, even for repeated paths.
+  const byId = new Map();
+  for (const query of queries) {
+    query.result = { ...feature, scenarios: [], ...(feature.unindexedScenarios && { unindexedScenarios: [] }) };
+    for (const id of query.missing) {
+      if (!byId.has(id)) byId.set(id, []);
+      byId.get(id).push(query);
+    }
+  }
+  const invalid = '無效的選測預覽檔：情境列須有字串陣列 ids 或可還原的 tags';
+  const collect = (row, key) => {
     const rowIds = row?.ids;
     // Unattached markers reserve their explicitly recorded IDs; tags on them do not describe a heading.
-    if (row?.unattached && rowIds === undefined) return false;
+    if (row?.unattached && rowIds === undefined) return;
     const values = rowIds ?? row?.tags;
-    const invalid = '無效的選測預覽檔：情境列須有字串陣列 ids 或可還原的 tags';
     if (rowIds === null || !Array.isArray(values)) throw new Error(invalid);
-    let include = false;
+    let projected;
     for (const value of values) {
       if (typeof value !== 'string') throw new Error(invalid);
       if (rowIds === undefined && !scenarioIdTag.test(value)) continue;
       const id = rowIds === undefined ? value.slice(1) : value;
-      if (requested.has(id)) {
-        include = true;
-        missing.delete(id);
+      const targets = byId.get(id);
+      if (!targets) continue;
+      projected ??= compact ? compactStoredRow(row) : row;
+      for (const query of targets) {
+        query.missing.delete(id);
+        const rows = query.result[key];
+        // A row can carry multiple requested IDs or repeat the same tag.
+        if (rows.at(-1) !== projected) rows.push(projected);
       }
     }
-    return include;
   };
-  const scenarios = feature.scenarios.filter(matches);
-  const unindexedScenarios = feature.unindexedScenarios?.filter(matches);
-  if (missing.size) throw new Error('預覽 Feature 找不到情境編號：' + [...missing].join('、'));
-  return { ...feature, scenarios, ...(unindexedScenarios && { unindexedScenarios }) };
+  for (const row of feature.scenarios) collect(row, 'scenarios');
+  for (const row of feature.unindexedScenarios ?? []) collect(row, 'unindexedScenarios');
+  for (const { missing } of queries) {
+    if (missing.size) throw new Error('預覽 Feature 找不到情境編號：' + feature.feature + '／' + [...missing].join('、'));
+  }
 }
 
-function previewFeatures(selected, paths, compact, ids) {
-  const missing = new Set(paths);
-  const found = new Map();
+function previewFeatures(selected, paths, compact, filters) {
+  // Whole-feature reads share a single result per path without per-group lists.
+  const pending = filters ? new Map() : new Set(paths);
+  const found = filters ? null : new Map();
+  const ordered = filters?.map((missing, i) => {
+    const name = paths[i], query = { missing };
+    if (!pending.has(name)) pending.set(name, []);
+    pending.get(name).push(query);
+    return query;
+  });
   for (const row of selected) {
     if (typeof row?.feature !== 'string' || !row.feature.trim()) {
       throw new Error('無效的選測預覽檔：Feature 路徑無效');
     }
-    if (!missing.delete(row.feature)) continue;
-    const feature = ids ? selectPreviewScenarios(row, ids) : row;
-    found.set(row.feature, compact ? compactFeature(feature, compactStoredRow) : feature);
-    if (!missing.size) break;
+    const queries = filters && pending.get(row.feature);
+    if (!pending.delete(row.feature)) continue;
+    if (queries) selectPreviewScenarios(row, queries, compact);
+    else found.set(row.feature, compact ? compactFeature(row, compactStoredRow) : row);
+    if (!pending.size) break;
   }
-  if (missing.size) throw new Error('計畫未選入指定 Feature：' + missing.values().next().value);
+  if (pending.size) throw new Error('計畫未選入指定 Feature：' + pending.keys().next().value);
+  if (ordered) return ordered.length === 1 ? ordered[0].result : ordered.map(query => query.result);
   return paths.length === 1 ? found.get(paths[0]) : paths.map(name => found.get(name));
 }
 
-function readPreview(v) {
+function readPreview(v, tokens) {
   const allowed = ['read-preview', 'sha256', 'feature', 'scenario', 'section', 'check', 'compact', 'group-unmatched'];
   const sections = new Set(v.section);
-  if (v.scenario && (v.feature?.length !== 1 || v.scenario.some(id => !id.trim()))) {
-    throw new Error('--scenario <ID> 須搭配單一 --feature <路徑>');
-  }
+  const filters = previewScenarioFilters(v, tokens);
   if (v.check && (!sections.has('engineering-checks') || sections.has('engineering') || v.check.some(id => !id.trim()))) {
     throw new Error('--check <ID> 須搭配 --section engineering-checks');
   }
@@ -153,7 +190,7 @@ function readPreview(v) {
   if (!Array.isArray(plan?.selected) || !Array.isArray(plan.lint) || !Array.isArray(plan.unmatched) || typeof plan.staticPassed !== 'boolean' ||
       (plan.blockers !== undefined && !Array.isArray(plan.blockers)) ||
       !['BLOCKED', 'SKIPPED', 'PENDING'].includes(plan.bddStatus)) throw new Error('無效的選測預覽檔');
-  if (v.feature) return previewFeatures(plan.selected, v.feature, v.compact, v.scenario);
+  if (v.feature) return previewFeatures(plan.selected, v.feature, v.compact, filters);
   const { bddStatus, staticPassed, lint, unmatched, blockers = [] } = plan;
   const details = {};
   if (sections.has('features') || sections.has('requires-full-feature')) {
@@ -199,7 +236,7 @@ function readPreview(v) {
 }
 
 export function qualityPlan(args) {
-  const { values: v } = parseArgs({ args, options: {
+  const { values: v, tokens } = parseArgs({ args, tokens: args.some(arg => arg.startsWith('--scenario')), options: {
     repo: string, base: string, 'previous-verification': string, 'review-risk': string, 'issue-scope': string,
     output: string, 'run-id': string, 'engineering-checks': string, compact: boolean, 'preview-output': string, brief: boolean,
     'read-preview': string, sha256: string, feature: { type: 'string', multiple: true }, section: { type: 'string', multiple: true }, check: { type: 'string', multiple: true }, 'group-unmatched': boolean,
@@ -213,7 +250,7 @@ export function qualityPlan(args) {
   }
   if (v.brief && previewFile === undefined) throw new Error('--brief 須搭配 --preview-output');
   if (v['read-preview'] !== undefined || v.sha256 !== undefined || v.feature !== undefined || v.scenario !== undefined || v.section !== undefined || v.check !== undefined) {
-    console.log(JSON.stringify(readPreview(v)));
+    console.log(JSON.stringify(readPreview(v, tokens)));
     return 0;
   }
   v.repo ??= '.';

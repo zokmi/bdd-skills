@@ -11,7 +11,9 @@
 | 全文或分工路徑 | `counts.requiresFullFeature` 非零用 `--section requires-full-feature` 取全文路徑。分工用 `--section features` 取得兩份清單。 |
 | 工程斷言 | 單組用 `--section engineering-checks --check <ID>`，可重複 ID 參數。按原檔順序取動作、預期與證據，另附狀態與診斷計數。省略 `--check` 取全部工程項。需工程項及三類完整診斷才選 `--section engineering`。 |
 
-**逐項審 Feature** 與 section 分開查。重複 `--feature <完整路徑>` 可取多檔。單檔回物件，多檔依請求順序回陣列並保留重複。單檔可重複加 `--scenario <ID>` 按原序取列。指定的 Feature、情境或工程 ID 缺少即失敗。
+**逐項審 Feature** 與 section 分開查。重複 `--feature <完整路徑>` 可取多檔。單檔回物件，多檔依請求順序回陣列並保留重複。
+
+只審指定情境時，每個 Feature 後接一或多個 ID，如 `--feature orders.feature --scenario OR-01 --scenario OR-02 --feature returns.feature --scenario RT-01 --compact`。同一路徑可分組，每組按原序取列，單列多個 ID 命中只回一次。多檔篩選漏列任一組 ID，或指定的 Feature、情境或工程 ID 缺少，整次查詢失敗。
 
 兩種 Feature 查詢皆可加 `--compact`，保留全文旗標與未掛接標記。精簡列以明列的舊欄位優先。否則從 `tags` 依原序取符合 `^@[A-Z]{2,3}-\d{2,}$` 的 `ids` 與 `@UI`／`@API`／`@DB` 的 `methods`，去掉 `@` 並保留重複。整份計畫的 `--compact` 另將相同的 Feature `reason` 從計畫理由繼承。
 
