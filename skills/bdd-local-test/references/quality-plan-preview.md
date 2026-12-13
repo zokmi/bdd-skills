@@ -20,3 +20,5 @@
 兩種 Feature 查詢皆可加 `--compact`，保留全文旗標與未掛接標記。精簡列以明列的舊欄位優先。否則從 `tags` 依原序取符合 `^@[A-Z]{2,3}-\d{2,}$` 的 `ids` 與 `@UI`／`@API`／`@DB` 的 `methods`，去掉 `@` 並保留重複。整份計畫的 `--compact` 另將相同的 Feature `reason` 從計畫理由繼承。
 
 要交付含候選版本的批次選測檔時直接用[派工輸出](quality-gate-batch.md)，`--preview-output`、`--compact` 與批次 `--output` 分別使用。
+
+只有預覽檔與雜湊時，用 `--section counts` 取全案計數與狀態。分列已索引、未索引情境及需讀全文的 Feature 數。合併查詢時仍計全案。舊檔沒有 paths 時省略路徑數。

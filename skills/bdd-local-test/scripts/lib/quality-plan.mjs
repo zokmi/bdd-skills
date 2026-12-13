@@ -181,9 +181,9 @@ function readPreview(v, tokens) {
   if (!v['read-preview']?.trim() || !/^[a-f\d]{64}$/i.test(v.sha256 ?? '') ||
       v.feature?.some(name => !name.trim()) || (sections.size && v.feature && (sections.has('engineering') ||
         sections.has('features') || sections.has('requires-full-feature'))) ||
-      [...sections].some(section => !['engineering', 'engineering-checks', 'features', 'requires-full-feature', 'paths', 'mappings', ...diagnosticSections].includes(section)) ||
+      [...sections].some(section => !['engineering', 'engineering-checks', 'features', 'requires-full-feature', 'paths', 'mappings', 'counts', ...diagnosticSections].includes(section)) ||
       Object.keys(v).some(key => !allowed.includes(key))) {
-    throw new Error('請單獨使用 --read-preview <檔案> --sha256 <回執雜湊>，可重複指定 --feature <路徑> 或 --section engineering、engineering-checks、features、requires-full-feature、paths、mappings、lint、blockers、unmatched');
+    throw new Error('請單獨使用 --read-preview <檔案> --sha256 <回執雜湊>，可重複指定 --feature <路徑> 或 --section engineering、engineering-checks、features、requires-full-feature、paths、mappings、counts、lint、blockers、unmatched');
   }
   const bytes = fs.readFileSync(v['read-preview']);
   if (sha256Of(bytes) !== v.sha256.toLowerCase()) throw new Error('預覽檔 SHA-256 與回執不同');
@@ -192,6 +192,25 @@ function readPreview(v, tokens) {
       (plan.blockers !== undefined && !Array.isArray(plan.blockers)) ||
       !['BLOCKED', 'SKIPPED', 'PENDING'].includes(plan.bddStatus)) throw new Error('無效的選測預覽檔');
   const details = {};
+  if (sections.has('counts')) {
+    let indexedScenarios = 0, unindexedScenarios = 0, requiresFullFeature = 0;
+    for (const row of plan.selected) {
+      if (!Array.isArray(row?.scenarios) ||
+          (row.unindexedScenarios !== undefined && !Array.isArray(row.unindexedScenarios)) ||
+          (row.requiresFullFeature !== undefined && typeof row.requiresFullFeature !== 'boolean')) {
+        throw new Error('無效的選測預覽檔：情境計數來源');
+      }
+      indexedScenarios += row.scenarios.length;
+      unindexedScenarios += row.unindexedScenarios?.length ?? 0;
+      if (row.requiresFullFeature) requiresFullFeature++;
+    }
+    for (const key of ['paths', 'engineeringChecks']) {
+      if (plan[key] !== undefined && !Array.isArray(plan[key])) throw new Error('預覽檔計數來源須為陣列：' + key);
+    }
+    details.counts = { features: plan.selected.length, indexedScenarios, unindexedScenarios, requiresFullFeature,
+      engineeringChecks: plan.engineeringChecks?.length ?? 0, paths: plan.paths?.length,
+      lint: plan.lint.length, blockers: plan.blockers?.length ?? 0, unmatched: plan.unmatched.length };
+  }
   if (v.feature) {
     const selected = previewFeatures(plan.selected, v.feature, v.compact, filters);
     if (!sections.size) return selected;
@@ -230,7 +249,7 @@ function readPreview(v, tokens) {
     }
     details.engineeringChecks = engineeringChecks;
   }
-  if (sections.has('engineering-checks') || diagnosticSections.some(key => sections.has(key))) {
+  if (!details.counts && (sections.has('engineering-checks') || diagnosticSections.some(key => sections.has(key)))) {
     details.counts = { lint: lint.length, unmatched: unmatched.length, blockers: blockers.length };
   }
   const allDiagnostics = !sections.size || sections.has('engineering');
