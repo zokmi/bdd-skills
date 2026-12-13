@@ -7,7 +7,7 @@
 | 採納或複測需求 | 主代理讀取位置 |
 | --- | --- |
 | 初查 | 先用 [`parallel-summary --brief`](parallel-summary.md)。`issueCount` 為 1 讀 `firstIssue`，大於 1 優先讀 `summaryPath` 同目錄 `SUMMARY.md` 的 `## Adoption issues`，逐項處理。 |
-| 採納通過、需複測 | 以 `nonPassing` 定位，預期多組複測時初查用 `--limit 3` 保存雜湊。按組續測加 `--group <組別>`，用 matchedCount 核對範圍，避免把全案 counts 當成該組筆數。只處理阻塞時按[分頁指引](parallel-summary.md#分頁讀取既有彙總)用 `--read-summary` 搭配 `--status blocked`。全案須一起派回實測子代理時才用 `--all-non-passing`。 |
+| 採納通過、需複測 | 以 `nonPassing` 定位，預期多組複測時初查用 `--limit 3` 保存雜湊。只估各組複測量時用 `--read-summary` 帶雜湊與 `--group-counts`，不加分頁或狀態篩選。按組續測加 `--group <組別>`，用 matchedCount 核對範圍，避免把全案 counts 當成該組筆數。只處理阻塞時按[分頁指引](parallel-summary.md#分頁讀取既有彙總)用 `--read-summary` 搭配 `--status blocked`。全案須一起派回實測子代理時才用 `--all-non-passing`。 |
 | 核對全批 | 讀 `summaryPath` 的逐項結果與證據，總報告連回各組報告與驗證紀錄。主代理依實際工作區及情境清單以既有腳本記當輪總 verification.json。跨 repo／版本分開保留紀錄與 SHA，在總報告說明。 |
 
 **放行順序**
