@@ -41,6 +41,8 @@ codex plugin add bdd-skills@zokmi-bdd-skills
 - [`bdd-scenario-authoring`](skills/bdd-scenario-authoring/SKILL.md) — Write or revise Feature files and module specifications. For a documents-only request, deliver the reviewed scenarios with their execution status.
 - [`bdd-test-plan`](skills/bdd-test-plan/SKILL.md) — Select scenarios and engineering checks for a change. Deliver the candidate, selection rationale, assertions and gaps for review.
 - [`bdd-docker-config`](skills/bdd-docker-config/SKILL.md) — Create or repair Dockerfiles, Compose files and environment examples for the project under test. Report the static checks performed. Use `bdd-local-test` when the request also calls for live acceptance tests.
+- [`bdd-environment-prepare`](skills/bdd-environment-prepare/SKILL.md) — Check existing services, validate Docker settings and hand off verified endpoints.
+- [`bdd-fixture-prepare`](skills/bdd-fixture-prepare/SKILL.md) — Reuse fixtures and fill authorized gaps for the first scenario.
 - [`bdd-local-test`](skills/bdd-local-test/SKILL.md) — Reuse compatible services and default to Docker for new ones. [Validate Compose settings](skills/bdd-docker-config/references/compose-bdd.md#啟動前檢查) before starting services. Automatically create missing shared fixtures in verified test environments. After the final run, ask once whether to keep newly created fixtures, if any. Use the evidence report to [diagnose preparation time](skills/bdd-local-test/references/preparation-diagnosis.md).
 - [`bdd-verification-check`](skills/bdd-verification-check/SKILL.md) — Compare a previous verification round with the target checkout and identify what can be reused or needs a retest.
 - [`bdd-result-audit`](skills/bdd-result-audit/SKILL.md) — Independently check whether a local report’s evidence supports its conclusions for the tested revision.
@@ -48,3 +50,9 @@ codex plugin add bdd-skills@zokmi-bdd-skills
 - [`bdd-ui-design-spec`](skills/bdd-ui-design-spec/SKILL.md) — Turn a supplied design into a UI specification. Once the UI is implemented, compare the rendered screens and interactions with that specification and report discrepancies.
 - [`bdd-scenario-audit`](skills/bdd-scenario-audit/SKILL.md) — Audit scenario documents against requirements. Identify which scenarios cover each business rule and UI interaction, and report gaps with their locations and suggested fixes.
 - [`bdd-issue-reply-audit`](skills/bdd-issue-reply-audit/SKILL.md) — Verify the published issue reply and its attachments against the changes and BDD results before stopping services or asking how to handle the branch.
+
+## Prompt regression checks
+
+After `npm ci`, run `npm run check:prompts` or the full `npm test`. Add `-- --files` for character and token counts per document or `-- --base e48db57` to compare with the pre-split Git tree.
+
+The [reading lists and ceilings](tools/check-prompts.mjs) use `o200k_base` with LF line endings. Each role counts a file once. Discovery metadata is separate. The three-group example includes dispatch, three API workers and summary. Lists overlap, so avoid summing rows. These figures exclude runtime messages, evidence, tool calls and model output.

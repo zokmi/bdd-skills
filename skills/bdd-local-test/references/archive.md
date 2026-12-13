@@ -32,7 +32,7 @@
 | 本機封存庫 | 預設 `<使用者目錄>/bdd-archives/<主 checkout 資料夾名>/` | `<單號>/<輸出資料夾名>-<短 SHA>-<時間戳>.zip` 與 `index.jsonl` | 長期保存，只增不改 |
 | issue 附件 | 對應 issue | 與本機封存庫同一個 ZIP | 正式紀錄 |
 
-**封存庫不可放在受測 repo 的任何 worktree 內（主 checkout 也算）**。舊版建議的「worktree 上層 `bdd-archives/`」在 worktree 開在 `<repo>/.claude/worktrees/` 底下時，會落在主 checkout 的 `.claude/bdd-archives/`，造成未追蹤檔案、且清理主目錄時會一起被刪；新版腳本會直接拒絕這種位置。
+**封存庫須在受測 repo 的所有工作樹之外，含主 checkout。**
 
 ## 專案設定 `.bdd/config.json`（選用）
 

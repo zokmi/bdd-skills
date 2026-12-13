@@ -2,33 +2,22 @@
 
 先讀本 worktree 的 `.bdd/config.json`，優先用內建轉送、`createApi` 與已啟用的 `createDb`。工具缺少必要能力才寫本輪腳本。[內建實測工具](test-kit.md)
 
-只要求合併 develop 時執行[合併檢核](develop-merge.md)。另有 BDD 任務時依[分階段流程](execution-workflow.md)界定本批或整單，`rerun`／`no-record` 適用於該任務。已授權回寫且交付模式未定時，先驗開發回饋並階段回寫，Issue 回覆內容審核 PASS 後跑受影響回歸，再依[收尾模式](closeout-mode.md)處理服務與分支。
+純合併走[合併檢核](develop-merge.md)。另有 BDD 任務時依[驗證階段](execution-workflow.md)界定本批或整單。已授權回寫且交付模式未定時依[收尾模式](closeout-mode.md)先驗開發回饋，階段回寫審核 PASS 才驗受影響回歸。
 
 初測、修正後複測及同步後重跑，每輪都先做[執行模式判定](execution-mode.md)。環境確認後，兩組以上可獨立且有名額就[並行派工](parallel-bdd.md)，共享資源有衝突的組序列執行。情境未改可沿用撰寫審核。
 
-### 4. 執行前的安全確認
-
-實測或派工前，依[環境與資料庫確認](environment-confirmation.md)核對清單、實際目標與授權範圍。
-
-### 5. 準備環境
-
-範圍審核與環境確認後，先盤點現有測資與執行中的服務。管理者依[服務沿用條件](service-startup.md)交付就緒資訊，備料只處理[本批缺口](service-data-preparation.md)。
+範圍審核 PASS 且[環境與資料庫確認](environment-confirmation.md)完成後才實測。由 owner 核對[服務](service-startup.md)與[測資](service-data-preparation.md)。
 
 ### 6. 逐情境執行
 
-純 API 依[API 登入與身分核對](test-kit-api.md)操作；有瀏覽器前置或 UI 驗收時，依[登入自動化](authentication.md)確認真實帳號與角色。登入、登出及權限本身是驗收目標時，依情境明確建立初始狀態並實際操作要驗證的步驟。
+依[核准手段](verification-methods.md)逐項驗證。混合情境由同組執行，登入、登出與權限若屬驗收目標必須從指定狀態實際操作。
 
-依核准清單中[各斷言的手段](verification-methods.md)執行。混合情境由同一組完成原訂操作，依各列取證。API 可驗的服務端邊界可直接呼叫真實端點；要求實際點擊或觀察畫面的列使用 Playwright CLI。
+- `@UI` 或瀏覽器前置依[具名 Playwright CLI 與附圖](execution-ui.md)操作，核對可見結果。
+- `@API` 依[真實 API](test-kit-api.md)以指定身分呼叫，保留去敏請求與回應摘要，必要時依 ID 查回。
+- `@DB` 依[資料庫工具](test-kit-sql.md)只下查詢，留查詢語句及結果摘要。
 
-| 標籤 | 手段 | 證據 |
-|------|------|------|
-| `@UI` | 在受測工作區用同一個 `playwright-cli -s=<名稱>` 執行 `goto <受測網址>`、`snapshot`，再依最新畫面的元素 ref 執行 `fill`、`click` 等真實操作。用新的 `snapshot` 或 `run-code` 的 locator 斷言核對結果。共用 session 的操作依序執行 | 記錄實際操作、預期與觀察結果，依核准的清單保留截圖 |
-| `@API` | 使用內建 `createApi` 或專案的真實 API 工具，以情境指定身分直接呼叫端點 | 記錄經篩選的請求與回應摘要，必要時依同筆 ID 查回業務結果 |
-| `@DB` | 專案的查詢工具（如 `sqlcmd`、`psql`），**只下查詢**驗證結果 | 查詢語句與結果摘要寫進報告 |
-
-- 在 `REPORT.md#<情境編號>` 記錄操作、預期與觀察。文字或狀態由 locator／快照核對。安排已授權的階段或最終 issue 回寫時，執行前依[逐條回覆驗收標準](issue-reply-criteria.md)標出各 UI 子條件的必附畫面，派工時一併交代。截圖在結果可見時用同一個已驗證 session 擷取，逐張確認遮罩並登記。同張圖對應多項斷言時，各段引用同一份 `evidence/<情境編號>_<簡短中文描述>.webp` 或 `.png` 並指出細節。含個資的診斷圖擷取時遮罩，判讀後立即刪除。[截圖遮罩](screenshot-masking.md)
+- 在 `REPORT.md#<情境編號>` 記錄操作、預期與觀察。
 - 優先共用符合斷言前置與授權範圍的資料，前一情境的結果也可接續使用。確有缺口時用 UI／API 補建。無法走真實路徑且具寫入授權時才直接寫 DB 並註明。[序列備料與狀態核對](service-data-preparation.md#序列執行時提前準備測資)
-- UI 逐一執行受測操作及斷言。localhost 導覽失敗時核對服務、有效埠、HTTPS、CLI 主機、session 及 `configPath`，再探測。仍失敗時記錄錯誤、排查與解除條件。
 - 結果分通過、失敗、阻塞、未執行。真實路徑驗證成功才記通過。失敗列預期、實際及可疑的檔案行號，環境或前置不足記阻塞。模擬 API、token 或權限得到的畫面加 `@模擬` 標籤，備註已確認的畫面與待真實登入複測的項目。單元測試、唯讀資料檢查可列〈補充佐證〉，原情境保留阻塞。
 - 情境誤解需求時修訂模組 Feature，在〈情境修訂〉說明依據。維持需求預期，交[獨立情境審核](scenario-review.md)後重跑。`@已知缺陷` 照跑，若通過則說明原判斷與實際結果。
 

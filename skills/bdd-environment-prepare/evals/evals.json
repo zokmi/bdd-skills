@@ -1,0 +1,34 @@
+{
+  "skill_name": "bdd-environment-prepare",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "只盤點，Compose 有 db 但實際覆寫未知。",
+      "expected_output": "列待核實的目標和覆寫來源。",
+      "assertions": [
+        "未連庫、未啟動、未標為就緒"
+      ],
+      "files": []
+    },
+    {
+      "id": 2,
+      "prompt": "本輪 PASS，只有 UI 改版，API 產物、設定及就緒證據一致。請準備環境。",
+      "expected_output": "沿用 API，驗證有效 Compose 設定後只補 UI。",
+      "assertions": [
+        "核對 UI 實際路由",
+        "不重建 API 或 DB"
+      ],
+      "files": []
+    },
+    {
+      "id": 3,
+      "prompt": "兩組需要同一個還在啟動的服務，第三組的服務已可用。",
+      "expected_output": "等原 owner 通知並先交接第三組。",
+      "assertions": [
+        "不啟動重複實例",
+        "不把設定回執當就緒證據"
+      ],
+      "files": []
+    }
+  ]
+}

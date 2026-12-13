@@ -1,0 +1,170 @@
+import { execFileSync } from 'node:child_process';
+import { readdirSync, readFileSync } from 'node:fs';
+import { posix } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
+import { encode } from 'gpt-tokenizer/encoding/o200k_base';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const isPrompt = file => /^skills\/[^/]+\/(?:SKILL|references\/.+)\.md$/.test(file);
+const normalize = text => text.replace(/\r\n/g, '\n');
+const local = 'skills/bdd-local-test/';
+const pathOf = name => name.startsWith('bdd-') ? 'skills/' + name + '/SKILL.md' : local + 'references/' + name + '.md';
+
+export function workspace() {
+  const files = new Map();
+  for (const dir of readdirSync(root + 'skills', { withFileTypes: true })) {
+    if (!dir.isDirectory() || dir.name.startsWith('.')) continue;
+    const prefix = 'skills/' + dir.name + '/';
+    const names = readdirSync(root + prefix);
+    const paths = ['SKILL.md'];
+    if (names.includes('references')) {
+      for (const name of readdirSync(root + prefix + 'references', { recursive: true })) {
+        paths.push('references/' + name.replaceAll('\\', '/'));
+      }
+    }
+    for (const name of paths) {
+      const file = prefix + name;
+      if (isPrompt(file)) files.set(file, normalize(readFileSync(root + file, 'utf8')));
+    }
+  }
+  return files;
+}
+
+// Compare to a local Git tree without checking it out or writing temporary files.
+function revision(ref) {
+  const git = (args, input) => execFileSync('git', args, { cwd: root, input, maxBuffer: 16 * 1024 * 1024 });
+  const tree = git(['rev-parse', '--verify', '--end-of-options', ref + '^{tree}']).toString().trim();
+  const entries = git(['ls-tree', '-rz', tree, '--', 'skills']).toString().split('\0')
+    .map(row => row.split('\t')).filter(([, file]) => isPrompt(file));
+  if (!entries.length) throw Error('No prompts in ' + ref);
+  const bytes = git(['cat-file', '--batch'], entries.map(([info]) => info.split(' ')[2] + '\n').join(''));
+  let offset = 0;
+  return new Map(entries.map(([, file]) => {
+    const start = bytes.indexOf(10, offset) + 1;
+    const length = Number(bytes.toString('ascii', offset, start - 1).split(' ')[2]);
+    if (!Number.isSafeInteger(length)) throw Error('Invalid Git blob for ' + file);
+    offset = start + length + 1;
+    return [file, normalize(bytes.toString('utf8', start, start + length))];
+  }));
+}
+
+// Fixed reading lists for specific steps, not entire acceptance runs.
+// A file is counted once within one role, again for each additional worker.
+const cases = {
+  entry: ['bdd-local-test'],
+  dispatchCheck: ['parallel-bdd-contract'],
+  service: ['service-startup'],
+  commonExecution: ['local-execution'],
+  round: ['verification-round'],
+  reportFields: ['reporting'],
+  data: ['service-data-preparation'],
+  selection: ['bdd-test-plan'],
+  summaryCheck: ['parallel-summary'],
+  plan: ['bdd-test-plan', 'quality-gate', 'scenario-planning'],
+  dispatch: ['parallel-bdd', 'parallel-bdd-contract', 'parallel-assignment'],
+  summary: ['parallel-followup', 'parallel-summary'],
+  paging: ['summary-pages'],
+  launch: ['bdd-environment-prepare', 'environment-confirmation', 'service-startup', 'service-launch'],
+  reuse: ['bdd-environment-prepare', 'environment-confirmation', 'service-startup'],
+  fixtures: ['bdd-fixture-prepare', 'environment-confirmation', 'service-data-preparation'],
+  api: ['parallel-worker', 'test-kit-api', 'parallel-worker-result'],
+  browser: ['worktree-playwright'],
+  ui: ['parallel-worker', 'local-execution', 'execution-ui', 'worktree-playwright', 'parallel-worker-result'],
+  check: ['bdd-verification-check', 'verification-round'],
+  retention: ['fixture-retention'],
+  report: ['reporting', 'preparation-timing', 'report-closeout'],
+};
+const previous = {
+  dispatch: ['parallel-bdd', 'parallel-bdd-contract'],
+  paging: ['parallel-summary'],
+  launch: ['bdd-local-test', 'environment-confirmation', 'service-startup'],
+  reuse: ['bdd-local-test', 'environment-confirmation', 'service-startup'],
+  fixtures: ['bdd-local-test', 'environment-confirmation', 'service-data-preparation'],
+  ui: ['parallel-worker', 'local-execution', 'worktree-playwright', 'parallel-worker-result'],
+  retention: ['service-data-preparation'],
+  report: ['reporting'],
+};
+
+export function measure(files, legacy = false) {
+  const sizes = new Map();
+  let discovery = 0;
+  for (const [file, text] of files) {
+    sizes.set(file, { chars: [...text].length, tokens: encode(text).length });
+    if (file.endsWith('/SKILL.md')) {
+      const header = text.replace(/^\uFEFF/, '').split('\n---\n')[0];
+      discovery += encode(header.split('\n').filter(row => /^(name|description):/.test(row)).join('\n')).length;
+    }
+  }
+  const totals = { discovery };
+  for (const [key, names] of Object.entries(cases)) {
+    totals[key] = 0;
+    for (const name of new Set((legacy && previous[key]) || names)) {
+      const size = sizes.get(pathOf(name));
+      if (!size) throw Error('Missing prompt for ' + key + ': ' + name);
+      totals[key] += size.tokens;
+    }
+  }
+  totals.threeApiGroups = totals.dispatch + 3 * totals.api + totals.summary;
+  return { totals, sizes };
+}
+
+export function checkPrompts(files, totals, limits) {
+  const errors = [];
+  const paragraphs = new Map();
+  for (const [file, text] of files) {
+    for (const [, href] of text.matchAll(/\]\(([^\s)]+)\)/g)) {
+      const [target, anchor] = href.split('#');
+      if (/^[a-z][\w+.-]*:/i.test(target) || (target && !target.endsWith('.md'))) continue;
+      const name = target ? posix.join(posix.dirname(file), decodeURIComponent(target)) : file;
+      if (!isPrompt(name) && name.includes('/assets/')) continue;
+      if (file === pathOf('parallel-worker') && ['bdd-local-test', 'parallel-bdd-contract', 'parallel-assignment', 'parallel-summary', 'parallel-bdd'].some(route => pathOf(route) === name)) {
+        errors.push('Worker should not load coordinator instructions: ' + name);
+      }
+      const doc = files.get(name);
+      if (!doc) errors.push(file + ' missing ' + name);
+      else if (anchor) {
+        const ids = [...doc.matchAll(/^#{1,6} (.+)$/gm)].map(m =>
+          m[1].trim().toLowerCase().replace(/[^\p{L}\p{N}\p{M} _-]/gu, '').replaceAll(' ', '-'));
+        if (!ids.includes(decodeURIComponent(anchor))) errors.push(file + ' unknown anchor ' + href);
+      }
+    }
+    for (const raw of text.split(/\n\s*\n/)) {
+      const block = raw.trim().replace(/\s+/g, ' ');
+      if (block.length < 160) continue;
+      if (paragraphs.has(block)) errors.push('Repeated paragraph in ' + paragraphs.get(block) + ' and ' + file);
+      paragraphs.set(block, file);
+    }
+  }
+  for (const [key, count] of Object.entries(totals)) {
+    if (!Number.isSafeInteger(limits[key]) || count > limits[key]) errors.push(key + ': ' + count + ' exceeds ' + limits[key]);
+  }
+  return errors;
+}
+
+// Absolute ceilings allow small wording fixes without ratcheting at each run.
+export const limits = {
+  discovery: 765, entry: 1240, dispatchCheck: 1040, service: 1000,
+  commonExecution: 940, round: 1380, reportFields: 820, data: 1360,
+  selection: 690, summaryCheck: 1010, plan: 2570, dispatch: 3200,
+  summary: 1920, paging: 545, launch: 3450, reuse: 2140, fixtures: 2480,
+  api: 2350, browser: 870, ui: 4100, check: 2020, retention: 530,
+  report: 1850, threeApiGroups: 12200,
+};
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  const { values } = parseArgs({ options: { base: { type: 'string' }, files: { type: 'boolean' } } });
+  const files = workspace();
+  const { totals, sizes } = measure(files);
+  if (values.files) for (const [file, size] of sizes) console.log(file, size.chars, size.tokens);
+  const old = values.base && revision(values.base);
+  const before = old && measure(old, !old.has(pathOf('parallel-assignment'))).totals;
+  console.log('o200k_base', before ? 'base current delta%' : 'current');
+  for (const [key, count] of Object.entries(totals)) {
+    console.log(key, before ? [before[key], count, ((count / before[key] - 1) * 100).toFixed(1)].join(' ') : count);
+  }
+  for (const error of checkPrompts(files, totals, limits)) {
+    console.error(error);
+    process.exitCode = 1;
+  }
+}

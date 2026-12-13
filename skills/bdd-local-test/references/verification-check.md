@@ -23,7 +23,7 @@ node "<skill 目錄>/scripts/bdd.mjs" verification --check --brief-rerun --dir "
 | --- | --- |
 | 重測時列全部提交 | `--brief`。有效時只回兩端版本、原輪結果及 `sameCommitCount`。 |
 | 縮短相同 SHA | `--brief-rerun` 可與 `--brief` 併用，有效時同上。重測保留原因、路徑，有相同 SHA 才用 `sameCommitCount`、`commitExceptions` 縮短 `commits`。從[原輪提交](verification-round.md)按零起算 `index` 套例外，其餘保留原 `subject`，`source`、`target` 均為原 `sha`，狀態 `same`。 |
-| 例外多且接手者可讀原件 | `--check --compact-rerun` 可單用此回執選項，亦優先於上述兩項。重測保留原因、路徑與兩端版本，`commitMatches` 引用原輪索引。其餘判定同 `--brief`。將 UTF-8 JSON 回執交給接手者[還原](verification-round.md#還原精簡比對)，僅查例外時加 `--exceptions-only` 取索引、原標題與兩端版本。接手者無原件時，改交 `--check` 的完整對照。 |
+| 例外多且接手者可讀原件 | `--check --compact-rerun` 可單用此回執選項，亦優先於上述兩項。重測保留原因、路徑與兩端版本，`commitMatches` 引用原輪索引。其餘判定同 `--brief`。將 UTF-8 JSON 回執交給接手者[還原](verification-rerun.md)，僅查例外時加 `--exceptions-only` 取索引、原標題與兩端版本。接手者無原件時，改交 `--check` 的完整對照。 |
 
 **接續與重測**
 

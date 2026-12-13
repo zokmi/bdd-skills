@@ -42,6 +42,8 @@ codex plugin add bdd-skills@zokmi-bdd-skills
 - [`bdd-scenario-authoring`](skills/bdd-scenario-authoring/SKILL.md) — 新增或修訂 Feature 與模組規格。只要文件時，交付已審情境並註明執行狀態。
 - [`bdd-test-plan`](skills/bdd-test-plan/SKILL.md) — 依異動選取情境與工程檢查，交付候選版本、選入與略過理由、斷言及待補缺口。
 - [`bdd-docker-config`](skills/bdd-docker-config/SKILL.md) — 為受測專案新增或修正 Dockerfile、Compose 檔及環境參數範例，交付檔案與靜態檢查結果。另有本機驗收需求時接續 `bdd-local-test`。
+- [`bdd-environment-prepare`](skills/bdd-environment-prepare/SKILL.md) — 核對共用服務、驗證 Docker 設定並交付實際端點與就緒證據。
+- [`bdd-fixture-prepare`](skills/bdd-fixture-prepare/SKILL.md) — 按首案共用與補建已授權測資，交接 ID、狀態及缺口。
 - [`bdd-local-test`](skills/bdd-local-test/SKILL.md) — 本機實測與複測優先共用服務，新服務預設用 Docker，啟動前[驗證 Compose 設定](skills/bdd-docker-config/references/compose-bdd.md#啟動前檢查)。核實專用測試環境後[自動補建共用測資](skills/bdd-local-test/references/environment-confirmation.md#必要測資預設授權)，測後只問一次是否保留本次新增測資。可依報告[診斷準備耗時](skills/bdd-local-test/references/preparation-diagnosis.md)。
 - [`bdd-verification-check`](skills/bdd-verification-check/SKILL.md) — 將舊驗證輪次與目標工作區比對，列出可沿用的結果及需複測的範圍。
 - [`bdd-result-audit`](skills/bdd-result-audit/SKILL.md) — 獨立核對本機報告的證據是否支持受測版本的逐項結論。
@@ -49,3 +51,9 @@ codex plugin add bdd-skills@zokmi-bdd-skills
 - [`bdd-ui-design-spec`](skills/bdd-ui-design-spec/SKILL.md) — 依設計稿產生 UI 規範，實作完成後逐項比對實際畫面與互動，記錄差異。
 - [`bdd-scenario-audit`](skills/bdd-scenario-audit/SKILL.md) — 唯讀檢核情境文件，逐條對照業務規則、UI 互動及對應情境，回報缺口位置與修正建議。
 - [`bdd-issue-reply-audit`](skills/bdd-issue-reply-audit/SKILL.md) — 停止服務或詢問分支處理方式前，核對 issue 上實際刊登的回覆與附件是否符合本次調整與 BDD 實測結果。
+
+## 提示詞用量回歸檢查
+
+執行 `npm ci` 後可用 `npm run check:prompts`，完整 `npm test` 也會檢查。加 `-- --files` 列各檔字元與 token 數，加 `-- --base e48db57` 與拆分前的本機 Git 版本比較。
+
+[讀取清單與上限](tools/check-prompts.mjs)採用 `o200k_base` 並統一換行為 LF。同一角色每檔計一次，探索階段的名稱和描述另計。三組 API 範例含派工、三份實測組指引與彙總。各列有重疊，不宜加總。數值不含實際對話、證據、工具呼叫及模型輸出。

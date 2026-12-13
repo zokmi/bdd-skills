@@ -21,18 +21,7 @@ node "<skill 目錄>/scripts/bdd.mjs" verification-round --file "<verificationPa
 
 同輪查多項時重複指定 `--part`，只讀一次原件並合併欄位。例如 `--part counts --part scenarios --path 訂單.feature --part engineering --check DB-01` 一次核對計數、指定情境與工程來源，也能併查提交。任一篩選落空時整批不輸出。
 
-`round` 單獨使用，`commits` 與 `commit-subjects` 擇一。同時篩選兩類路徑可用 `--part scenarios --feature-path 訂單.feature --scenario ORD-02 --part files --file-path tool.sh`，兩個路徑選項各可重複，未篩選的投影保留全部資料。不可混用 `--path`。用 `--path` 時只選 `files` 或 `scenarios` 其中一種。篩選 `files` 並加選 `result` 時，共用的 `dirtyPaths` 只列指定檔案。
-
-## 還原精簡比對
-
-`--compact-rerun` 的 `rerun` 回執以 `verificationPath`、`roundIndex`、`recorded.head` 及 `roundSha256` 定位原輪。雜湊取自解析後 `JSON.stringify(round)` 的 UTF-8 內容，後續追加輪次仍可讀。
-
-```sh
-node "<skill 目錄>/scripts/bdd.mjs" verification-round --expand-rerun "<精簡比對回執.json>"
-```
-
-- **完整同步表**　依原序輸出 `source`、`target`、`status`、`subject`。`commitMatches.missing` 列零起算索引，`patch`、`subject` 列 `[索引, 目標 SHA]`。其餘為 `same`，兩端均為原 SHA。重複 SHA 依位置保留。
-- **只查例外**　加 `--exceptions-only`，只回上述三類例外及各自在原清單的 `index`，保留原順序與標題。原輪索引、HEAD、雜湊不符，或例外索引重複、越界時，以退出碼 2 停止，重新取得對應紀錄。
+`round` 單獨使用，`commits`、`commit-subjects`、`commit-shas` 三擇一。同時篩選兩類路徑可用 `--part scenarios --feature-path 訂單.feature --scenario ORD-02 --part files --file-path tool.sh`，兩個路徑選項各可重複，未篩選的投影保留全部資料。不可混用 `--path`。用 `--path` 時只選 `files` 或 `scenarios` 其中一種。篩選 `files` 並加選 `result` 時，共用的 `dirtyPaths` 只列指定檔案。
 
 持有重跑回執 `roundSha256` 時，加 `--round-sha256 <原輪雜湊>`。先驗整輪才選讀明細，即使 HEAD 未變也能攔截內容異動。此值與整份 verification.json 的檔案雜湊不同。
 
@@ -41,3 +30,5 @@ node "<skill 目錄>/scripts/bdd.mjs" verification-round --expand-rerun "<精簡
 `--part scenarios` 可加一次 `--role changed` 或 `--role regression`。只按角色查無符合列時回空陣列。指定的路徑與 ID 必須全部在該角色命中，否則整次查詢失敗。
 
 只核對版本用 `--part commit-shas`，回傳 `commits` 完整 SHA 字串陣列，保留原順序與重複列。可重複 `--commit` 限定範圍，與 `commits`、`commit-subjects` 三擇一。
+
+持有 `--compact-rerun` 且需同步對照時才[還原精簡比對](verification-rerun.md)。
