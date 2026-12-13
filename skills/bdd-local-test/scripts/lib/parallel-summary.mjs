@@ -619,7 +619,29 @@ export function parallelSummary(args) {
           !Object.keys(statusFields).every(k => Number.isSafeInteger(data.counts?.[k]) && data.counts[k] >= 0)) {
         throw new Error('Invalid summary');
       }
+      if (data.contractVersion !== 1 || (data.engineeringChecks !== undefined && !Array.isArray(data.engineeringChecks)) ||
+          data.issues.some(issue => typeof issue !== 'string')) throw new Error('Invalid summary version or rows');
+      const actual = counts();
+      for (const rows of [data.scenarios, data.engineeringChecks ?? []]) {
+        for (const row of rows) {
+          if (typeof row?.status !== 'string' || !Object.hasOwn(actual, row.status)) throw new Error('Invalid summary status');
+          actual[row.status]++;
+        }
+      }
+      const total = data.scenarios.length + (data.engineeringChecks?.length ?? 0);
+      if (!isDeepStrictEqual(data.counts, actual) ||
+          data.eligibleForReview !== (total > 0 && !data.issues.length && actual.passed === total)) {
+        throw new Error('Inconsistent summary counts or eligibility');
+      }
+      const start = offset ?? 0;
+      if (start && start >= (data.issues.length || total - actual.passed)) throw new Error('Offset outside summary');
       const page = briefSummary(data, path.dirname(file), false, { offset, limit });
+      if (data.issues.length) {
+        delete page.firstIssue;
+        page.issues = data.issues.slice(start, start + (limit ?? 3));
+        page.offset = start;
+        page.omitted = data.issues.length - start - page.issues.length;
+      }
       console.log(JSON.stringify({ ...page, summaryPath: file, sha256 }));
       return data.issues.length ? 1 : 0;
     }

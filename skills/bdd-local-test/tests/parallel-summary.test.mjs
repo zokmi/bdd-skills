@@ -1157,7 +1157,7 @@ test('brief summary limits cross scenario and engineering boundaries without rea
 });
 
 test('brief summary pages bind the exact saved bytes and avoid writing or adopting results again', t => {
-  const data = {runId:'R', eligibleForReview:true, issues:[], groups:[{groupId:'g',result:'r'}],
+  const data = {contractVersion:1,runId:'R', eligibleForReview:false, issues:[], groups:[{groupId:'g',result:'r'}],
     counts:{failed:2,passed:0,blocked:0,'not-run':0}, scenarios:['A','B'].map(id=>({id,status:'failed',groupId:'g',feature:'a'}))};
   const bytes = Buffer.from(JSON.stringify(data)+'\r\n');
   const sha = createHash('sha256').update(bytes).digest('hex');
@@ -1171,5 +1171,26 @@ test('brief summary pages bind the exact saved bytes and avoid writing or adopti
   assert.equal(JSON.parse(log.mock.calls[0].arguments[0]).nonPassing[0].items[0].id,'B');
   bytes[0]=0;
   assert.equal(page(),2);
+  assert.equal(log.mock.callCount(),1);
+});
+
+test('brief summary pages adoption issues first and rejects inconsistent totals', t => {
+  const data = {contractVersion:1,runId:'R',eligibleForReview:false,issues:['a','b','c'],groups:[],scenarios:[],
+    counts:{failed:0,blocked:0,passed:0,'not-run':0}};
+  t.mock.method(fs,'readFileSync',()=>Buffer.from(JSON.stringify(data)));
+  const log = t.mock.method(console,'log',()=>{});
+  t.mock.method(console,'error',()=>{});
+  const read = () => parallelSummary(['--read-summary','s','--sha256',createHash('sha256').update(JSON.stringify(data)).digest('hex'),
+    '--offset','1','--limit','1']);
+  assert.equal(read(),1);
+  const page=JSON.parse(log.mock.calls[0].arguments[0]);
+  assert.deepEqual(page.issues,['b']);
+  assert.equal(page.omitted,1);
+  assert.ok(!('firstIssue' in page));
+  data.counts.failed=1;
+  assert.equal(read(),2);
+  data.counts.failed=0;
+  data.eligibleForReview=true;
+  assert.equal(read(),2);
   assert.equal(log.mock.callCount(),1);
 });
