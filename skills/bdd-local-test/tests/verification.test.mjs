@@ -577,7 +577,8 @@ test('recorded worktrees retain rollback, untracked and scenario deltas across s
 test('records concurrent rounds without losing BOM-prefixed legacy data or top-level fields', async t => {
   const { repo, output, run, base, args, git } = fixture(t);
   const file = path.join(output, 'verification.json');
-  assert.equal(run(2, '--check').verdict, 'no-record');
+  const verify = localVerification(t, repo, output);
+  assert.equal((await verify(2, '--check')).verdict, 'no-record');
   fs.writeFileSync(file, '\uFEFF' + JSON.stringify({ source: 'legacy', rounds: [{ note: 'preserve' }] }));
   const notes = ['one', 'two', 'three'];
   const outputs = await Promise.all(notes.map((note, i) => runAsync(process.execPath,
@@ -604,7 +605,7 @@ test('records concurrent rounds without losing BOM-prefixed legacy data or top-l
   }
   delete doc.rounds.at(-1).scenarios;
   fs.writeFileSync(file, JSON.stringify(doc));
-  assert.equal(run(0, '--check').verdict, 'current');
+  assert.equal((await verify(0, '--check')).verdict, 'current');
   const malformed = '{"rounds":{}}';
   fs.writeFileSync(file, malformed);
   fs.writeFileSync(path.join(repo, 'new.js'), 'a different candidate');
@@ -645,7 +646,7 @@ test('brief checks retain the recorded outcome and return full diagnostics when 
   git('commit', '-qm', 'first change');
   fs.writeFileSync(source, 'second');
   git('commit', '-qam', 'second change');
-  const round = run(0, '--record', '--base', base, '--passed', '2', '--failed', '1');
+  const round = await verify(0, '--record', '--base', base, '--passed', '2', '--failed', '1');
   const selected = ['--index', '0', '--head', round.head.toUpperCase()];
   for (const args of [['--record', ...selected], ['--check', '--index', '0'], ['--check', '--index', '01', '--head', round.head],
     ['--check', '--index', '1', '--head', round.head], ['--check', '--index', '0', '--head', base]]) {
@@ -655,7 +656,7 @@ test('brief checks retain the recorded outcome and return full diagnostics when 
   const corrected = { ...round, result: { ...round.result, passed: 3, failed: 0 } };
   const history = JSON.stringify({ rounds: [round, corrected] });
   fs.writeFileSync(verificationPath, history);
-  const first = run(0, '--check', '--brief', ...selected);
+  const first = await check(0, '--brief', ...selected);
   assert.equal(first.roundIndex, 0);
   assert.equal(first.verificationPath, verificationPath);
   assert.equal(first.recorded.result.failed, 1);
@@ -788,7 +789,7 @@ test('records scoped scenario IDs and tracks dirty, new and changed features fro
   git('commit', '-qm', 'features');
   const record = ['--record', '--base', base, '--changed-scenarios', first,
     '--regression-scenarios', second + '::OR-05', '--passed', '3'];
-  const initial = run(0, ...record);
+  const initial = await verify(0, ...record);
   const [firstBlob, secondBlob] = git('rev-parse', 'HEAD:' + first, 'HEAD:' + second).split(/\r?\n/);
   assert.deepEqual(initial.scenarios, [
     { path: first, role: 'changed', ids: ['OR-01', 'OR-02'], blob: firstBlob },
