@@ -362,6 +362,7 @@ function impactMatcher(modules, fileCount, firstOnly = false) {
   }
 
   const byDirectory = new Map();
+  const exactPaths = new Map();
   const byGlob = new Map();
   const general = [];
   const unconditional = [];
@@ -369,6 +370,14 @@ function impactMatcher(modules, fileCount, firstOnly = false) {
     if (!firstOnly && module.paths.some(universalGlob)) { unconditional.push(index); continue; }
     for (const raw of module.paths) {
       const glob = normalizedGlob(raw);
+      // A manifest may enumerate hundreds of files in one directory. Only
+      // ASCII literals have the same case folding here as the non-Unicode /i.
+      if (!/[?*\u0080-\uFFFF]/.test(glob)) {
+        const key = glob.toLowerCase();
+        if (!exactPaths.has(key)) exactPaths.set(key, new Set());
+        if (!firstOnly) exactPaths.get(key).add(index);
+        continue;
+      }
       const existing = byGlob.get(glob);
       if (existing) {
         if (!firstOnly && existing.index !== index && existing.also?.at(-1) !== index) {
@@ -394,9 +403,12 @@ function impactMatcher(modules, fileCount, firstOnly = false) {
   }
   let previousDirectory, directoryRules, asciiDirectory, subtreeOnly, directoryResult;
   return file => {
+    const exact = exactPaths.size && /^[\x00-\x7f]*$/.test(file) && exactPaths.get(file.toLowerCase());
+    if (firstOnly && exact) return true;
     const directory = file.slice(0, file.lastIndexOf('/') + 1);
-    if (directory === previousDirectory && directoryResult !== undefined) return directoryResult;
+    if (!exact && directory === previousDirectory && directoryResult !== undefined) return directoryResult;
     const found = firstOnly ? null : new Set(unconditional);
+    if (exact) for (const index of exact) found.add(index);
     function check(rules, matchedAsciiDirectory = false) {
       for (const rule of rules) {
         if (!rule.also && found?.has(rule.index)) continue;
@@ -408,7 +420,6 @@ function impactMatcher(modules, fileCount, firstOnly = false) {
         }
       }
     }
-    if (check(general)) return true;
     // Sorted changes commonly share the same directory. Reuse its candidate buckets only.
     if (directory !== previousDirectory) {
       directoryRules = [];
@@ -420,12 +431,18 @@ function impactMatcher(modules, fileCount, firstOnly = false) {
         if (rules) directoryRules.push(rules);
       }
       previousDirectory = directory;
+      if (firstOnly && asciiDirectory && directoryRules.some(rules => rules.some(rule => rule.subtree))) {
+        // A complete subtree also covers siblings that have their own rules.
+        directoryResult = true;
+        return true;
+      }
       // Entire-subtree globs have identical results for every filename in this directory.
       subtreeOnly = !general.length && asciiDirectory && directoryRules.every(rules => rules.every(rule => rule.subtree));
     }
+    if (check(general)) return true;
     const covered = directoryRules.some(rules => check(rules, asciiDirectory));
     const result = firstOnly ? covered : [...found].sort((a, b) => a - b).map(i => modules[i]);
-    if (subtreeOnly) directoryResult = result;
+    if (subtreeOnly && !exact) directoryResult = result;
     return result;
   };
 }
@@ -458,22 +475,36 @@ function matchImpact(modules, files, brief = false, countUnmatched = false) {
   let unmatchedCount = 0;
   if (!files.length) return { modules: [], ...(countUnmatched ? { unmatchedCount } : { unmatched }) };
   const matches = impactMatcher(modules.filter(m => !m.error), files.length);
-  for (const file of files) {
-    const matching = matches(file);
-    if (!matching.length) {
-      if (countUnmatched) unmatchedCount++;
-      else unmatched.push(file);
-    }
+  function addHits(matching, file, count) {
     for (const { name } of matching) {
       let hit = hits.get(name);
       if (!hit) {
         hit = brief ? { name, fileCount: 0 } : { name, files: [] };
         hits.set(name, hit);
       }
-      if (brief) hit.fileCount++;
+      if (brief) hit.fileCount += count;
       else hit.files.push(file);
     }
   }
+  let previous, count = 0;
+  for (const file of files) {
+    const matching = matches(file);
+    if (!matching.length) {
+      if (countUnmatched) unmatchedCount++;
+      else unmatched.push(file);
+    } else if (!brief) {
+      addHits(matching, file);
+    } else {
+      // Directory hits share a result array, so update every module once per run.
+      if (matching !== previous) {
+        if (previous) addHits(previous, undefined, count);
+        previous = matching;
+        count = 0;
+      }
+      count++;
+    }
+  }
+  if (previous) addHits(previous, undefined, count);
   return { modules: [...hits.values()].sort((a, b) => compare(a.name, b.name)),
     ...(countUnmatched ? { unmatchedCount } : { unmatched }) };
 }
@@ -494,7 +525,8 @@ export function findUnmatched(modules, paths, { fromGit = false } = {}) {
 }
 
 export function repositoryImpact(repo, paths, { brief = false, countUnmatched = false, gitPaths = [] } = {}) {
-  const files = impactPaths(paths, gitPaths);
+  // A --base-only request already has a sorted, distinct changedPaths result.
+  const files = paths === undefined ? gitPaths.filter(file => !file.startsWith('.bdd/')) : impactPaths(paths, gitPaths);
   const modules = files.length ? moduleIndex(repo, { pathsOnly: true }).modules : [];
   return matchImpact(modules, files, brief, countUnmatched);
 }

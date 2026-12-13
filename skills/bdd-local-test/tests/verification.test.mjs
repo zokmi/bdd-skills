@@ -141,7 +141,24 @@ test('verification-round reads the selected receipt index and projects original 
   const reads = t.mock.method(fs, 'readFileSync');
   assert.throws(() => readVerificationRound(args('0', head, '--part', 'constructor')), /--part/);
   assert.throws(() => readVerificationRound(args('0', 'short', '--part', 'counts')), /HEAD/);
+  const project = (...opts) => readVerificationRound(args('0', head, '--part', 'counts', ...opts));
+  assert.throws(() => project('--part', 'round'), /round/);
+  assert.throws(() => project('--part', 'commits', '--part', 'commit-subjects'), /commit-subjects/);
+  assert.throws(() => project('--part', 'files', '--part', 'scenarios', '--path', 'tool.sh'), /擇一/);
+  assert.throws(() => project('--part', 'constructor', '--part', 'files'), /--part/);
   assert.equal(reads.mock.callCount(), 0);
+  const batch = ['--part', 'engineering', '--check', 'DB-01', '--part', 'counts',
+    '--part', 'scenarios', '--path', 'other.feature', '--part', 'commit-subjects', '--commit', sha256];
+  assert.equal(project(...batch), 0);
+  assert.equal(reads.mock.callCount(), 1);
+  assert.deepEqual(printed, { roundIndex: 0, head, result: round.result, engineeringChecks: ['DB-01'],
+    engineeringSources: [round.engineeringSources[1]], scenarios: [round.scenarios[1]], commits: [{ sha: sha256 }] });
+  printed = null;
+  assert.throws(() => project(...batch, '--path', 'unknown.feature'), /unknown.feature/);
+  assert.equal(printed, null);
+  selected('--part', 'result', '--path', 'tool.sh');
+  assert.deepEqual(printed.dirtyPaths, ['old -> tool.sh']);
+  assert.deepEqual(printed.result, round.result);
   reads.mock.restore();
   assert.equal(fs.readFileSync(file, 'utf8'), original);
 });
@@ -605,6 +622,27 @@ test('brief checks retain the recorded outcome and return full diagnostics when 
   fs.writeFileSync(source, 'second');
   git('commit', '-qam', 'second change');
   const round = run(0, '--record', '--base', base, '--passed', '2', '--failed', '1');
+  const selected = ['--index', '0', '--head', round.head.toUpperCase()];
+  for (const args of [['--record', ...selected], ['--check', '--index', '0'], ['--check', '--index', '01', '--head', round.head],
+    ['--check', '--index', '1', '--head', round.head], ['--check', '--index', '0', '--head', base]]) {
+    await assert.rejects(verificationCommand(['--dir', output, ...args]), /index|HEAD/i);
+  }
+  const original = fs.readFileSync(verificationPath);
+  const corrected = { ...round, result: { ...round.result, passed: 3, failed: 0 } };
+  const history = JSON.stringify({ rounds: [round, corrected] });
+  fs.writeFileSync(verificationPath, history);
+  const first = run(0, '--check', '--brief', ...selected);
+  assert.equal(first.roundIndex, 0);
+  assert.equal(first.verificationPath, verificationPath);
+  assert.equal(first.recorded.result.failed, 1);
+  assert.equal((await check(0, '--brief')).recorded.result.failed, 0);
+  fs.appendFileSync(source, 'temp');
+  const prior = await check(1, '--compact-rerun', ...selected);
+  assert.equal(prior.roundIndex, 0);
+  assert.equal(prior.roundSha256, createHash('sha256').update(JSON.stringify(round)).digest('hex'));
+  assert.equal(fs.readFileSync(verificationPath, 'utf8'), history);
+  fs.writeFileSync(verificationPath, original);
+  fs.writeFileSync(source, 'second');
   for (const verdict of ['current', 'still-valid']) {
     if (verdict === 'still-valid') git('commit', '--allow-empty', '-qm', 'later commit');
     const full = await check(0);

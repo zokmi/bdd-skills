@@ -9,7 +9,7 @@ description: 依指定單號或主題查詢 BDD 封存，建立或還原本機 Z
 
 | 本次要求 | 執行與交付 |
 |---|---|
-| 查舊封存或附件 | 用 `archive-index --list --repo <repo> --brief` 查封存庫，按要求加 `--issue <單號>` 或 `--topic <主題>`，兩者可併用。共用庫可能有其他 repo 的同名主題，依[索引指引](../bdd-local-test/references/archive-index.md)查各候選的來源後再交付。無命中或來源待確認時說明範圍。 |
+| 查舊封存或附件 | 用 `archive-index --list --repo <repo> --brief` 查封存庫，可併用 `--issue <單號>`、`--topic <主題>`。共用庫可能有其他 repo 的同名主題，依[索引指引](../bdd-local-test/references/archive-index.md)重複指定 `--entry` 一次核對各候選的來源後再交付。無命中或來源待確認時說明範圍。 |
 | 建立本機封存 | 依[封存建立流程](../bdd-local-test/references/archive.md#封存)核對報告、輪次與適用證據，封存庫設於所有受測 worktree 外。交付 ZIP 路徑、SHA-256 與索引狀態。只要求本機封存時到此交付。 |
 | 還原或維護指定 ZIP | 依[還原與維護](../bdd-local-test/references/archive-maintenance.md)選對應命令。還原用 `extract --archive <zip> --to <目標目錄>`，保留相衝突的既有檔案，回報還原結果或衝突路徑。匯入、搬移、重壓及標記狀態各依指定操作辦理。 |
 | 預覽可清理證據 | 用 `prune --repo <repo> --topic <完整主題目錄名>`。列哪些證據保留、哪些可清、涵蓋它們的封存與原因。省略 `--topic` 會掃所有主題。預覽完成即交付。 |

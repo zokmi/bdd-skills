@@ -16,3 +16,15 @@ ports:
 **依賴與資料**　共用 DB 或 API 已在外部運行時，設定其既有連線來源。Compose 自行管理的依賴需要就緒才可用時，以有效的 `healthcheck` 配合 `depends_on.condition: service_healthy`。評估專案名稱變更是否會讓既有具名資料卷改指新的空卷；保留原資料與來源。兩個工作樹需要不同 UI 時，仍可借用同一相容 API。[共用條件](../../bdd-local-test/references/service-startup.md) · [Compose 就緒條件](https://docs.docker.com/compose/how-tos/startup-order/)
 
 **核對有效設定**　先依專案的環境檔與參數執行 `config --quiet`，再從相同選項的 `config --format json` 在本機只取本次要驗的欄位。針對容器埠和宿主埠不同、兩份覆寫檔或兩個工作樹，分別核對最終綁定、服務內部上游與資料卷。交付時省略展開後的私密值。實際啟動時由服務負責者記 Compose project、service、容器 ID、版本與借用狀態。收尾僅處理本輪擁有且已釋放的容器；宿主的 Docker 轉送程序與共用資料卷保留。[Compose 設定檢查](https://docs.docker.com/reference/cli/docker/compose/config/) · [服務釋放條件](../../bdd-local-test/references/service-stop.md)
+
+## 啟動前檢查
+
+在受測專案根目錄依實際順序帶入所有 `-f`、`--profile`、`--env-file`、`-p` 及 `--project-directory` 選項。先跑 `docker compose <相同選項> config --quiet`。有本機 BDD HTTP 服務時，按服務再用下列工具檢查合併結果。
+
+```sh
+node "<bdd-docker-config 目錄>/scripts/check-compose.mjs" -f compose.yaml -f compose.bdd.yaml --env-file .env.bdd --service portal --publish 127.0.0.19:15200:8080 --upstream API_ORIGIN=http://catalog-shared-api:5000
+```
+
+`--publish` 用本輪 loopback IP、有效宿主埠與容器埠，含多個 TCP 映射時逐一列出。無發布埠的內部服務改用 `--internal`。工具只呼叫 `docker compose config --format json`，獨立版可指定可信的 `--compose-bin` 執行檔。成功只印服務與對應埠。退出碼 2 時排除解析、服務、額外綁定或不支援的網路模式等問題後再驗。
+
+已知上游由容器環境變數提供時，用 `--upstream` 逐項核對非敏感網址，勿帶密碼、查詢字串或 token。另在本機核對其他上游、volume、秘密來源、建置入口與健康檢查。預設 profile 未載入的服務不會出現在結果內，另驗會用到的 profile。保留檔案順序、profile、檢查結論與脫敏後的端點，禁止貼出插值後的完整 JSON。容器啟動後仍須核對實際路由與版本。

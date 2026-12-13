@@ -35,9 +35,8 @@ function briefArchive(root, { archive, issue, topic, status, exists, attachments
 
 async function listArchives(index, opts) {
   const root = path.dirname(index);
-  const archive = opts.entry && path.resolve(root, opts.entry);
-  const status = opts['only-status'] === undefined ? undefined : archiveStatus(opts['only-status']);
-  const filters = { archive, issue: opts.issue, topic: opts.topic, status };
+  const archive = opts.entry?.map(entry => path.resolve(root, entry));
+  const filters = { archive, issue: opts.issue, topic: opts.topic, status: opts['only-status'] };
   if (opts['count-by-status']) return countArchiveStatuses(index, filters);
   const archives = await readArchiveStates(index, { ...filters, brief: opts.brief });
   for (let start = 0; start < archives.length; start += 32) {
@@ -93,12 +92,15 @@ function archiveStatus(value) {
   return status;
 }
 
-async function markArchive(index, opts) {
+function markOptions(opts) {
   if (!opts.archive || !opts.status) throw new Error('--mark 需要 --archive 與 --status');
   const status = archiveStatus(opts.status);
   const attachments = (opts.attachment ?? []).flatMap(item => item.split(',')).map(item => item.trim()).filter(Boolean);
   if (status.startsWith('uploaded') && !attachments.length) throw new Error(status + ' 必須以 --attachment 指定 issue 附件 ID 或網址');
-  const archive = opts.archive;
+  return { archive: opts.archive, status, attachments, note: opts.note ?? '' };
+}
+
+async function markArchive(index, { archive, status, attachments, note }) {
   if (!(await exists(index))) throw new Error(`索引裡沒有這個封存檔：${archive}`);
   const registeredState = async (version, digest) => {
     const [state] = await readArchiveStates(index, { archive, digest, markOnly: true }, version);
@@ -130,7 +132,7 @@ async function markArchive(index, opts) {
     assertArchiveVersion(archive, verified, await archiveStat(archive));
     if (sha256 !== String(state.sha256).toUpperCase()) throw new Error(`封存檔 SHA-256 與建立時不同（建立 ${state.sha256}、目前 ${sha256}），拒絕登記`);
     await appendIndexEvents(index, version, [{ event: 'status', archive: state.archive, status, attachments,
-      note: opts.note ?? '', at: new Date().toISOString() }]);
+      note, at: new Date().toISOString() }]);
     return { archive: state.archive, previousStatus: state.status, status, attachments, sha256 };
   }, { bigint: true });
 }
@@ -196,7 +198,6 @@ async function removeImportedSource(source, verified, target, warnings) {
 }
 
 async function importArchive(root, index, opts, repoInfo) {
-  if (!opts.archive || !opts.issue || !opts.topic) throw new Error('--import 需要 --archive、--issue 與 --topic');
   const issue = safePathComponent(opts.issue);
   const source = opts.archive;
   const name = safePathComponent(path.basename(source));
@@ -269,7 +270,8 @@ async function importArchive(root, index, opts, repoInfo) {
 export async function archiveIndexCommand(args) {
   const flag = { type: 'boolean' }, string = { type: 'string' };
   const { values: opts } = parseArgs({ args, options: {
-    list: flag, brief: flag, 'count-by-status': flag, entry: string, mark: flag, import: flag, move: flag, commit: string, archive: string, status: string,
+    list: flag, brief: flag, 'count-by-status': flag, entry: { ...string, multiple: true },
+    mark: flag, import: flag, move: flag, commit: string, archive: string, status: string,
     attachment: { ...string, multiple: true }, note: string, 'archive-root': string, repo: string, issue: string, topic: string, 'only-status': string,
   } });
   if ([opts.list, opts.mark, opts.import].filter(Boolean).length !== 1) throw new Error('請擇一指定 --list、--mark 或 --import');
@@ -282,18 +284,22 @@ export async function archiveIndexCommand(args) {
   if (!opts.import && (opts.move || opts.commit !== undefined)) throw new Error('--move 與 --commit 僅適用於 --import');
   if (opts.mark && (opts.issue !== undefined || opts.topic !== undefined)) throw new Error('--issue 與 --topic 適用於 --import 或 --list');
   if (opts.list && opts.note !== undefined) throw new Error('--note 適用於 --import 或 --mark');
-  for (const key of ['repo', 'archive', 'archive-root', 'entry', 'issue', 'topic']) {
+  if (opts.entry?.some(entry => !entry.trim())) throw new Error('--entry 需要指定非空值');
+  for (const key of ['repo', 'archive', 'archive-root', 'issue', 'topic', 'status', 'only-status']) {
     if (opts[key] !== undefined && !opts[key].trim()) throw new Error('--' + key + ' 需要指定非空值');
   }
+  if (opts['only-status']) opts['only-status'] = archiveStatus(opts['only-status']);
+  if (opts.import && (!opts.archive || !opts.issue || !opts.topic)) throw new Error('--import 需要 --archive、--issue 與 --topic');
   for (const key of ['repo', 'archive', 'archive-root']) {
     if (opts[key]) opts[key] = path.resolve(opts[key].replace(/^~(?=[\\/]|$)/, () => os.homedir()));
   }
+  const mark = opts.mark && markOptions(opts);
   const repoInfo = opts.import && opts.repo ? (await import('./archive-store.mjs')).repository(opts.repo) : undefined;
   const root = await indexRoot(opts, repoInfo);
   const index = path.join(root, 'index.jsonl');
   let result;
   if (opts.list) result = await listArchives(index, opts);
-  else if (opts.mark) result = await markArchive(index, opts);
+  else if (mark) result = await markArchive(index, mark);
   else result = await importArchive(root, index, opts, repoInfo);
   console.log(JSON.stringify({ archiveRoot: root, ...result }));
   return 0;

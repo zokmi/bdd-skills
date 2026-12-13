@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { isCliEntry } from '../skills/bdd-local-test/scripts/lib/cli-entry.mjs';
+import { checkSkillFiles } from './check-skill-files.mjs';
 
 export function checkRelease(root, tag) {
   function readJson(file) {
@@ -15,17 +16,20 @@ export function checkRelease(root, tag) {
   }
   if (typeof name !== 'string' || !name.trim()) throw new Error('Missing plugin name in plugin.json');
   if (tag !== undefined && tag !== 'v' + version) throw new Error('Release tag must match plugin.json: expected v' + version);
+  let skills;
   for (const [file, marketplace] of [
     ['.claude-plugin/plugin.json', '.claude-plugin/marketplace.json'],
     ['.codex-plugin/plugin.json', '.agents/plugins/marketplace.json'],
   ]) {
     const client = readJson(file);
+    if (file === '.codex-plugin/plugin.json') skills = client.skills;
     if (client.version !== version || client.name !== name) throw new Error(file + ' name and version must match plugin.json');
     const plugins = readJson(marketplace)?.plugins;
     if (!Array.isArray(plugins) || plugins.filter(plugin => plugin?.name === name).length !== 1) {
       throw new Error(marketplace + ' must list ' + name + ' exactly once');
     }
   }
+  checkSkillFiles(root, skills);
   if (tag === undefined) return version;
   function git(args) {
     const result = spawnSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true });

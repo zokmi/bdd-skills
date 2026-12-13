@@ -29,6 +29,24 @@ export function readVerificationDocument(file) {
   return doc;
 }
 
+export function parseVerificationIndex(rawIndex, head) {
+  if (!fullCommit.test(head)) throw new Error('受測 HEAD 須為完整 Git SHA');
+  const index = Number(rawIndex);
+  if (!Number.isSafeInteger(index) || index < 0 || String(index) !== rawIndex) {
+    throw new Error('roundIndex 無效');
+  }
+  return index;
+}
+
+export function verifiedRound(rounds, index, head) {
+  if (index < 0 || index >= rounds.length) throw new Error('roundIndex 無效');
+  const recorded = rounds[index]?.head;
+  if (typeof recorded !== 'string' || recorded.toLowerCase() !== head.toLowerCase()) {
+    throw new Error('受測 HEAD 與回執不符');
+  }
+  return rounds[index];
+}
+
 async function expandRerun(file, exceptionsOnly) {
   const receipt = readJson(file);
   if (!receipt || typeof receipt !== 'object') throw new Error('需要 --compact-rerun 的 rerun 回執');
@@ -80,7 +98,7 @@ async function expandRerun(file, exceptionsOnly) {
 export function readVerificationRound(args) {
   const string = { type: 'string' };
   const { values } = parseArgs({ args, options: {
-    file: string, index: string, head: string, part: string,
+    file: string, index: string, head: string, part: { type: 'string', multiple: true },
     check: { type: 'string', multiple: true }, path: { type: 'string', multiple: true }, commit: { type: 'string', multiple: true },
     'expand-rerun': string, 'exceptions-only': { type: 'boolean' },
   } });
@@ -91,30 +109,36 @@ export function readVerificationRound(args) {
     return expandRerun(values['expand-rerun'], values['exceptions-only']);
   }
   if (values['exceptions-only']) throw new Error('--exceptions-only 須搭配 --expand-rerun');
-  if (values.check && values.part !== 'engineering') throw new Error('--check 須搭配 --part engineering');
-  if (values.path && !['files', 'scenarios'].includes(values.part)) throw new Error('--path 須搭配 --part files 或 scenarios');
-  if (values.commit && (!['commits', 'commit-subjects'].includes(values.part) ||
+  const selectedParts = new Set(values.part ?? ['round']);
+  for (const part of selectedParts) {
+    if (part !== 'round' && !Object.hasOwn(parts, part)) {
+      throw new Error('--part 須為 round、' + Object.keys(parts).join('、'));
+    }
+  }
+  if (selectedParts.has('round') && selectedParts.size > 1) throw new Error('--part round 須單獨使用');
+  const subjectsOnly = selectedParts.has('commit-subjects');
+  if (subjectsOnly && selectedParts.has('commits')) throw new Error('--part commits 與 commit-subjects 不可並用');
+  if (values.check && !selectedParts.has('engineering')) throw new Error('--check 須搭配 --part engineering');
+  if (values.path && selectedParts.has('files') === selectedParts.has('scenarios')) {
+    throw new Error('--path 須搭配 --part files 或 scenarios，兩者擇一');
+  }
+  if (values.commit && ((!selectedParts.has('commits') && !subjectsOnly) ||
       values.commit.some(sha => !fullCommit.test(sha)))) {
     throw new Error('--commit 須指定完整 SHA 並搭配 --part commits 或 commit-subjects');
   }
   if (!values.file || !values.head) throw new Error('請以 --file 與 --head 指定回執的驗證紀錄及受測 HEAD');
-  if (!fullCommit.test(values.head)) throw new Error('受測 HEAD 須為完整 Git SHA');
-  if (values.part !== undefined && values.part !== 'round' && !Object.hasOwn(parts, values.part)) {
-    throw new Error('--part 須為 round、result、counts、snapshot、commits、commit-subjects、scenarios、files 或 engineering');
-  }
-  const index = Number(values.index);
-  if (!Number.isSafeInteger(index) || index < 0 || String(index) !== values.index) throw new Error('roundIndex 無效');
+  const index = parseVerificationIndex(values.index, values.head);
   const doc = readVerificationDocument(values.file);
   if (!doc) throw new Error('找不到驗證紀錄：' + values.file);
-  if (index >= doc.rounds.length) throw new Error('roundIndex 無效');
-  const round = doc.rounds[index];
-  if (typeof round?.head !== 'string' || round.head.toLowerCase() !== values.head.toLowerCase()) throw new Error('受測 HEAD 與回執不符');
-  if (values.part === undefined || values.part === 'round') {
+  const round = verifiedRound(doc.rounds, index, values.head);
+  if (selectedParts.has('round')) {
     console.log(JSON.stringify(round));
     return 0;
   }
   const result = { roundIndex: index, head: round.head };
-  for (const field of parts[values.part]) result[field] = round[field];
+  for (const part of selectedParts) {
+    for (const field of parts[part]) result[field] = round[field];
+  }
   if (values.commit) {
     if (round.commits != null && !Array.isArray(round.commits)) throw new Error('驗證輪次的 commits 須為陣列');
     const requested = new Map();
@@ -124,11 +148,11 @@ export function readVerificationRound(args) {
       const sha = typeof row?.sha === 'string' && row.sha.toLowerCase();
       if (!requested.has(sha)) continue;
       requested.set(sha, true);
-      commits.push(values.part === 'commit-subjects' ? { sha: row.sha, subject: row.subject } : row);
+      commits.push(subjectsOnly ? { sha: row.sha, subject: row.subject } : row);
     }
     for (const [sha, found] of requested) if (!found) throw new Error('驗證輪次未記錄 commit：' + sha);
     result.commits = commits;
-  } else if (values.part === 'commit-subjects' && Array.isArray(result.commits)) {
+  } else if (subjectsOnly && Array.isArray(result.commits)) {
     result.commits = result.commits.map(({ sha, subject }) => ({ sha, subject }));
   }
   if (values.check) {
@@ -139,7 +163,8 @@ export function readVerificationRound(args) {
       if (!recorded.has(id)) throw new Error('驗證輪次未記錄工程檢查：' + id);
     }
     if (round.engineeringSources) result.engineeringSources = round.engineeringSources.filter(row => selected.has(row.id));
-  } else if (values.path && values.part === 'scenarios') {
+  }
+  if (values.path && selectedParts.has('scenarios')) {
     const paths = new Set(values.path);
     const found = new Set();
     result.scenarios = (round.scenarios ?? []).filter(row => {

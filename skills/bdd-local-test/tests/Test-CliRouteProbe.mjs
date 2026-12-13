@@ -36,7 +36,7 @@ test('one named CLI session probes before restoring state and reports command er
     assert.equal(args.shift(), '-s=${isolationId}');
     assert.equal(args.pop(), '--json');
     fs.appendFileSync('calls.jsonl', JSON.stringify(args) + '\\n');
-    if (args[0] === 'goto') {
+    if (args[0] === 'open' && !fs.existsSync('nested-error') && !fs.existsSync('fail-open')) {
       const url = new URL(args[1]);
       const host = url.host;
       url.hostname = '${ip}';
@@ -96,7 +96,7 @@ test('one named CLI session probes before restoring state and reports command er
   await assert.rejects(session.run('snapshot'), /closed or is closing/);
   const logPath = path.join(root, 'calls.jsonl');
   const calls = () => fs.readFileSync(logPath, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-  assert.deepEqual(calls(), [['list'], ['open', '--config=' + configPath], ['goto', session.probe.ready.url],
+  assert.deepEqual(calls(), [['list'], ['open', session.probe.ready.url, '--config=' + configPath],
     ['state-load', storageState], ['click', 'e1'], ['snapshot'], ['close'], ['close']]);
   fs.writeFileSync(logPath, '');
   fs.writeFileSync(path.join(root, 'active'), '');
@@ -107,7 +107,9 @@ test('one named CLI session probes before restoring state and reports command er
   fs.writeFileSync(logPath, '');
   fs.writeFileSync(path.join(root, 'nested-error'), '');
   await assert.rejects(openWorktreeCli(manifest), /nested open error/);
-  assert.deepEqual(calls(), [['list'], ['open', '--config=' + configPath], ['close']]);
+  const failedOpen = calls();
+  assert.deepEqual(failedOpen, [['list'], ['open', failedOpen[1][1], '--config=' + configPath], ['close']]);
+  assert.match(failedOpen[1][1], /^http:\/\/localhost:\d+\/bdd-cli-probe\//);
   fs.unlinkSync(path.join(root, 'nested-error'));
   fs.writeFileSync(path.join(root, 'fail-open'), '');
   fs.writeFileSync(path.join(root, 'fail-close'), '');
