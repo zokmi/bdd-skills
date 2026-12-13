@@ -90,6 +90,7 @@ export function check(argsIn, runCompose = spawnSync) {
   if (v.dependencies || v['startup-order'] || v['wait-conditions']) {
     const waitConditions = v['wait-conditions'] ? [] : null;
     const graph = v['startup-order'] && new Map();
+    const checkedHealth = new Set();
     const queue = new Set(v.service);
     const additional = [];
     for (const id of queue) {
@@ -106,20 +107,24 @@ export function check(argsIn, runCompose = spawnSync) {
         if (condition === 'service_completed_successfully' && ready.has(dependency)) {
           throw new Error('Readiness cannot replace successful completion for ' + dependency);
         }
-        if (condition === 'service_healthy') {
+        if (condition === 'service_healthy' && !checkedHealth.has(dependency)) {
           const health = config.services[dependency].healthcheck;
           // No explicit check may mean one inherited from the image.
           if (health !== undefined && (!record(health) || health.disable === true ||
               (health.disable !== undefined && typeof health.disable !== 'boolean') ||
               (health.test !== undefined && (!Array.isArray(health.test) ||
-                !['CMD', 'CMD-SHELL'].includes(health.test[0]) || !health.test[1]?.trim?.())))) {
+                !['CMD', 'CMD-SHELL'].includes(health.test[0]) || typeof health.test[1] !== 'string' || !health.test[1].trim() ||
+                health.test.some(arg => typeof arg !== 'string') || (health.test[0] === 'CMD-SHELL' && health.test.length !== 2))))) {
             throw new Error(id + ': invalid or disabled healthcheck on ' + dependency);
           }
+          checkedHealth.add(dependency);
         }
-        // Explicit depends_on precedes implicit links to the same service.
-        if (waits && !waits.has(dependency)) waits.set(dependency, {
-          service: id, dependency, condition: condition ?? 'service_started', optional,
-        });
+        if (waits) {
+          const prior = waits.get(dependency);
+          // A required namespace or volume reference strengthens an optional edge.
+          if (prior) prior.optional &&= optional;
+          else waits.set(dependency, { service: id, dependency, condition: condition ?? 'service_started', optional });
+        }
         if (graph) graph.get(id).add(dependency);
         if (queue.has(dependency)) continue;
         queue.add(dependency);

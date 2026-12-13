@@ -203,3 +203,15 @@ test('reuse cuts only exclusive subtrees without bypassing full validation', () 
   db.network_mode = 'host';
   assert.throws(() => check(args, run), /host networking/);
 });
+
+test('implicit requirements strengthen optional health edges without losing the condition', () => {
+  const run = test => check([...base,'--wait-conditions'], () => ok({
+    ui: { depends_on: { cache: { required: false, condition:'service_healthy' } }, ipc:'service:cache', links:['cache:c'] },
+    cache: { healthcheck:{ test } },
+  }));
+  assert.deepEqual(run(['CMD','probe','--ready']).waitConditions,
+    [{service:'ui',dependency:'cache',condition:'service_healthy',optional:false}]);
+  for (const bad of [['CMD',42],['CMD','probe',null],['CMD-SHELL','probe','extra']]) {
+    assert.throws(()=>run(bad), /healthcheck/);
+  }
+});
