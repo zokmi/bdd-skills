@@ -126,3 +126,17 @@ test('interleaved scopes reuse exact keys across reports and validate unseen bra
   assert.deepEqual(summarizeFixtures(docs).pending.map(g => g.tenant), rows.map(r => r.tenant));
   for (const key of ['target','tenant','type']) assert.throws(() => summary(row, { ...row, [key]: '' }), /index 1/);
 });
+
+test('conflicts-only locates contradictory evidence and decisions without disclosing fixture details', t => {
+  const docs = [report({ ...row, decision: 'keep' }, { ...row, state: 'in-use' }),
+    report(row, { ...row, proof: 'sensitive', decision: 'remove' }, { ...row, decision: 'asked' })];
+  const reads = t.mock.method(fs, 'readFileSync', () => Buffer.from(JSON.stringify(docs.shift())));
+  const log = t.mock.method(console, 'log', () => {});
+  const args = ['--file','a','--file','a','--file','b','--conflicts-only'];
+  assert.throws(() => fixtureSummary([...args, '--brief']), /separate/);
+  assert.equal(reads.mock.callCount(), 0);
+  fixtureSummary(args);
+  assert.equal(reads.mock.callCount(), 2);
+  assert.deepEqual(JSON.parse(log.mock.calls[0].arguments[0]), { runId: 'batch1', conflicts:
+    ['evidence','decision'].map(kind => ({ kind, first: { report: 1, index: 0 }, other: { report: 2, index: 1 } })) });
+});

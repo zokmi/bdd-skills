@@ -7,7 +7,8 @@ const decisions = new Map([['keep', 1], ['remove', 2], ['asked', 4]]);
 const origins = new Set(['created', 'existing', 'borrowed', 'unknown']);
 const states = new Set(['ready', 'in-use', 'removed', 'rolled-back', 'unknown']);
 
-export function summarizeFixtures(reports, brief = false, expectedRun, explain = false) {
+export function summarizeFixtures(reports, brief = false, expectedRun, explain = false, conflictsOnly = false) {
+  const conflicts = conflictsOnly ? [] : null;
   const entries = [];
   const targets = new Map();
   let scope;
@@ -40,6 +41,20 @@ export function summarizeFixtures(reports, brief = false, expectedRun, explain =
       if (entry?.excluded && !explain) continue;
       const flag = decision === undefined ? 0 : decisions.get(decision);
       const eligible = origin === 'created' && state === 'ready' && valid(owner) && valid(proof);
+      if (conflictsOnly) {
+        const at = { report: source, index };
+        const previous = entry?.origin;
+        if (previous) {
+          if (eligible && previous.created && !previous.evidenceConflict &&
+              (previous.created.owner !== owner || previous.created.proof !== proof)) previous.evidenceConflict = at;
+          if (flag && previous.decision && previous.decision.flag !== flag && !previous.decisionConflict) previous.decisionConflict = at;
+        }
+        const origin = previous ?? {};
+        if (eligible) origin.created ??= { at, owner, proof };
+        if (flag) origin.decision ??= { at, flag };
+        if (!entry) scope.items.set(id, { origin });
+        continue;
+      }
       if (entry) {
         if (!eligible || entry.owner !== owner || entry.proof !== proof) entry.excluded = true;
         entry.handled |= flag;
@@ -57,6 +72,15 @@ export function summarizeFixtures(reports, brief = false, expectedRun, explain =
     }
   }
   if (!source) throw new Error('No fixture reports');
+  if (conflictsOnly) {
+    for (const tenants of targets.values()) for (const types of tenants.values()) for (const scope of types.values()) {
+      for (const { origin } of scope.items.values()) {
+        if (origin.evidenceConflict) conflicts.push({ kind: 'evidence', first: origin.created.at, other: origin.evidenceConflict });
+        if (origin.decisionConflict) conflicts.push({ kind: 'decision', first: origin.decision.at, other: origin.decisionConflict });
+      }
+    }
+    return { runId, conflicts };
+  }
   const pending = brief ? null : [];
   const groups = brief ? [] : null;
   const reasons = ['unused', 'conflict', 'unverified', 'gone', 'inUse', 'notCreated'];
@@ -104,10 +128,12 @@ export function fixtureSummary(args) {
   let values;
   try {
     ({ values } = parseArgs({ args, options: {
-      explain: { type: 'boolean' }, brief: { type: 'boolean' }, file: { type: 'string', multiple: true },
+      'conflicts-only': { type: 'boolean' }, explain: { type: 'boolean' }, brief: { type: 'boolean' }, file: { type: 'string', multiple: true },
       'run-id': { type: 'string', multiple: true },
     } }));
   } catch { throw new Error('Invalid fixture-summary arguments'); }
+  const conflictsOnly = values['conflicts-only'];
+  if (conflictsOnly && (values.brief || values.explain)) throw new Error('--conflicts-only is a separate diagnostic view');
   const expected = values['run-id'];
   if (expected && (expected.length !== 1 || !valid(expected[0]))) throw new Error('Expected a single --run-id');
   if (!values.file?.length) throw new Error('Specify --file for each fixture report');
@@ -116,6 +142,6 @@ export function fixtureSummary(args) {
     if (!input.trim() || input.includes('\0')) throw new Error('Invalid fixture filename');
     files.add(path.resolve(input));
   }
-  console.log(JSON.stringify(summarizeFixtures(readReports([...files]), values.brief, expected?.[0], values.explain)));
+  console.log(JSON.stringify(summarizeFixtures(readReports([...files]), values.brief, expected?.[0], values.explain, conflictsOnly)));
   return 0;
 }
