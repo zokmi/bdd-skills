@@ -82,3 +82,16 @@ test('bind expected physical volume names to exact container paths before accept
   assert.throws(() => check([...base, '--volume', 'bad'], run), /Expected/);
   assert.equal(calls, 0);
 });
+
+test('dependency review catches indirect port collisions and exposed listeners', () => {
+  const port = { host_ip: '127.0.0.3', published: 80, target: 8080 };
+  const args = [...flags, '--publish', '127.0.0.3:80:8080', '--dependencies'];
+  const run = db => () => ok({ ui: { ports: [port], depends_on: { api: {} } },
+    api: { depends_on: { db: {} }, ports: [{ ...port, published: 81 }] }, db });
+  for (const p of [port, { ...port, published: 81 }]) {
+    assert.throws(() => check(args, run({ ports: [p] })), /conflicting dependency/);
+  }
+  assert.throws(() => check(args, run({ network_mode: 'host' })), /host networking/);
+  for (const host_ip of ['0.0.0.0', undefined]) assert.throws(() => check(args, run({ ports: [{ ...port, host_ip }] })), /loopback/);
+  assert.deepEqual(check(args, run({ ports: [{ ...port, host_ip: '127.0.0.4' }] })).additional, ['api', 'db']);
+});

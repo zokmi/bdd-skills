@@ -86,6 +86,15 @@ export function check(argsIn, runCompose = spawnSync) {
         additional.push(dependency);
       }
     }
+    for (const id of additional) {
+      const service = config.services[id];
+      if (service.network_mode === 'host') throw new Error(id + ': dependency uses host networking');
+      for (const binding of bindings(service, id)) {
+        const endpoint = binding.slice(0, binding.lastIndexOf(':'));
+        if (endpoints.has(endpoint)) throw new Error(id + ': conflicting dependency endpoint');
+        endpoints.add(endpoint);
+      }
+    }
     return { services: results, additional };
   }
   return groups.length === 1 ? results[0] : results;
@@ -156,16 +165,23 @@ function inspect(config, v) {
   if (service.network_mode === 'host' || service.network_mode?.match(/^(container|service):/)) {
     throw new Error('Shared network namespace requires separate route verification');
   }
-  const actual = (service.ports ?? []).map(p => {
-    if (!record(p) || typeof p.host_ip !== 'string' || !isIPv4(p.host_ip) ||
-        ![p.published, p.target].every(n => ['string', 'number'].includes(typeof n) && port(n))) {
-      throw new Error('Published ports must be explicit IPv4 bindings');
-    }
-    if ((p.protocol ?? 'tcp') !== 'tcp') throw new Error('Unexpected non-TCP port');
-    return [p.host_ip, p.published, p.target].join(':');
-  }).sort();
-  if (JSON.stringify(actual) !== JSON.stringify((v.publish ?? []).sort())) {
+  const actual = bindings(service, v.service).sort();
+  const expected = (v.publish ?? []).sort();
+  if (actual.length !== expected.length || actual.some((entry, i) => entry !== expected[i])) {
     throw new Error('Published ports differ from the requested loopback bindings. Check merged ports and overrides.');
   }
   return { service: v.service, bindings: actual, check: 'compose-config' };
+}
+
+function bindings(service, id) {
+  if (service.ports === undefined) return [];
+  if (!Array.isArray(service.ports)) throw new Error(id + ': invalid port list');
+  return service.ports.map(p => {
+    if (!record(p) || typeof p.host_ip !== 'string' || !isIPv4(p.host_ip) || !p.host_ip.startsWith('127.') ||
+        ![p.published, p.target].every(n => ['string', 'number'].includes(typeof n) && port(n))) {
+      throw new Error('Published ports must be explicit IPv4 loopback bindings for ' + id);
+    }
+    if ((p.protocol ?? 'tcp') !== 'tcp') throw new Error('Unexpected non-TCP port for ' + id);
+    return [p.host_ip, p.published, p.target].join(':');
+  });
 }
