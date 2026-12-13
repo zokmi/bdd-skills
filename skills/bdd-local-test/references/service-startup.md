@@ -8,7 +8,7 @@
 
 **新啟動預設 Docker，優先 Docker Compose**。使用者或專案明訂原生模式時遵從。純工程或不需新服務的組不為切換模式而重啟。相容的原生服務也可借用，記錄實際模式。
 
-1. 有容器服務時先依[Docker 設定驗證](../../bdd-docker-config/references/compose-bdd.md#啟動前檢查)核對本輪有效設定。送審時可先靜態解析，取得 slot 後用實際 IP、有效埠及同一組參數複核。Compose 檔、環境輸入、profile 或路由變動才重驗。共用服務由 owner 驗一次。多服務在同一次檢查用 `--startup-order --wait-conditions` 確認首案相依與放行條件。已核實可共用且就緒的服務加 `--ready-service <名稱>`，依 `pendingOrder` 補缺。啟動中服務等原 owner 通知，成功結束條件另驗退出結果。不可因另一條相依鏈較慢就延後已就緒的首案。
+1. 有容器服務時先依[Docker 設定驗證](../../bdd-docker-config/references/compose-bdd.md#啟動前檢查)核對本輪有效設定。送審時可先靜態解析，取得 slot 後用實際 IP、有效埠及同一組參數複核。Compose 檔、環境輸入、profile 或路由變動才重驗。共用服務由 owner 驗一次。多服務在同一次檢查用 `--startup-order --wait-conditions` 確認首案相依與放行條件。已核實可共用且就緒的服務加 `--ready-service <名稱>`，啟動中的服務等原 owner 通知。一次性前置須核對本輪目標、版本、成功退出及產物仍有效，才用 `--completed-service <名稱>`。只派待辦加 `--pending-only`，依 `pendingOrder` 補缺。實際啟動前核對 Compose 是否會連帶重跑已完成工作。不可因另一條相依鏈較慢就延後已就緒的首案。
 2. 設定缺漏或錯誤時依[Docker 設定](../../bdd-docker-config/SKILL.md)在修改範圍內補齊或修復，重新檢查，候選有變依變更範圍重審。缺必要工具、引擎或無法核實時列出具體阻塞，未經指定不自行改走原生啟動。只有 Dockerfile 時核對建置與執行參數後用 Docker 啟動。
 
 按斷言與前置列出需要的 UI、API 或上游。先從已知端點、就緒紀錄或 slot 的占用資訊找執行中的實例，逐服務核對實際產物、設定、授權資料目標及呼叫路由。符合就沿用，即使跨組、批次或 worktree。候選 SHA 不同時，用該服務的產物雜湊或可追溯的建置輸入（含依賴及未提交異動）證明對應。熱重載服務的來源在使用期間也須固定。派工與結果填實際版本及網址。
