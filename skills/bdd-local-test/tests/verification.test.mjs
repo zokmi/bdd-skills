@@ -92,6 +92,17 @@ test('verification-round reads the selected receipt index and projects original 
   assert.equal(missingCommit.status, 2);
   assert.equal(missingCommit.stdout, '');
   expectPart(1, 'commit-subjects', {});
+  expectPart(1, 'commit-shas', {});
+  expectPart(0, 'commit-shas', { commits: [head, sha256, head] });
+  selectedCommits(0, 'commit-shas', sha256.toUpperCase());
+  assert.deepEqual(printed.commits, [sha256]);
+  for (const view of ['commits', 'commit-subjects']) {
+    assert.throws(() => readVerificationRound(args('0', head, '--part', 'commit-shas', '--part', view)), /不可並用/);
+  }
+  fs.writeFileSync(file, JSON.stringify({ rounds: [{ head, commits: [{ sha: head }, { sha: 'short' }] }] }));
+  assert.throws(() => expectPart(0, 'commit-shas', {}), /SHA 無效/);
+  assert.equal(printed, null);
+  fs.writeFileSync(file, original);
   expectPart(0, 'snapshot', { repo: round.repo, recordedAt: round.recordedAt, worktreeSnapshot: round.worktreeSnapshot });
   expectPart(1, 'snapshot', {});
   expectPart(0, 'result', {

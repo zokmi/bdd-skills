@@ -39,3 +39,5 @@ node "<skill 目錄>/scripts/bdd.mjs" verification-round --expand-rerun "<精簡
 核對工程來源版本時，使用 `--part engineering --check DB-01 --part files --source-files`。可重複指定檢查 ID，依原輪來源自動選取檔案、模式和異動紀錄。舊輪缺來源時先單查 engineering，不猜測路徑。
 
 `--part scenarios` 可加一次 `--role changed` 或 `--role regression`。只按角色查無符合列時回空陣列。指定的路徑與 ID 必須全部在該角色命中，否則整次查詢失敗。
+
+只核對版本用 `--part commit-shas`，回傳 `commits` 完整 SHA 字串陣列，保留原順序與重複列。可重複 `--commit` 限定範圍，與 `commits`、`commit-subjects` 三擇一。

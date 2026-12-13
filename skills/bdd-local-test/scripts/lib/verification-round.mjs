@@ -11,6 +11,7 @@ const parts = {
   counts: ['result'],
   inventory: [],
   commits: ['commits'],
+  'commit-shas': ['commits'],
   'commit-subjects': ['commits'],
   scenarios: ['scenarios'],
   files: ['files', 'fileModes', 'fileScope', 'base', 'baseRef', 'dirtyPaths'],
@@ -161,7 +162,9 @@ export function readVerificationRound(args) {
   }
   if (selectedParts.has('round') && selectedParts.size > 1) throw new Error('--part round 須單獨使用');
   const subjectsOnly = selectedParts.has('commit-subjects');
-  if (subjectsOnly && selectedParts.has('commits')) throw new Error('--part commits 與 commit-subjects 不可並用');
+  const shasOnly = selectedParts.has('commit-shas');
+  const commitViews = ['commits', 'commit-subjects', 'commit-shas'].filter(view => selectedParts.has(view));
+  if (commitViews.length > 1) throw new Error('--part ' + commitViews.join(' 與 ') + ' 不可並用');
   if (values.role !== undefined && (!selectedParts.has('scenarios') || !['changed', 'regression'].includes(values.role))) {
     throw new Error('--role 須為 changed 或 regression 並搭配 --part scenarios');
   }
@@ -215,9 +218,9 @@ export function readVerificationRound(args) {
       if (!filled) throw new Error(invalid);
     }
   }
-  if (values.commit && ((!selectedParts.has('commits') && !subjectsOnly) ||
+  if (values.commit && (!commitViews.length ||
       values.commit.some(sha => !fullCommit.test(sha)))) {
-    throw new Error('--commit 須指定完整 SHA 並搭配 --part commits 或 commit-subjects');
+    throw new Error('--commit 須指定完整 SHA 並搭配 --part commits、commit-subjects 或 commit-shas');
   }
   if (!values.file || !values.head) throw new Error('請以 --file 與 --head 指定回執的驗證紀錄及受測 HEAD');
   const index = parseVerificationIndex(values.index, values.head);
@@ -234,6 +237,12 @@ export function readVerificationRound(args) {
   for (const part of selectedParts) {
     for (const field of parts[part]) result[field] = round[field];
   }
+  function projectCommit(row) {
+    if (!shasOnly) return subjectsOnly ? { sha: row.sha, subject: row.subject } : row;
+    if (typeof row?.sha !== 'string' || !fullCommit.test(row.sha)) throw new Error('驗證輪次的 commit SHA 無效');
+    return row.sha;
+  }
+  if (shasOnly && round.commits !== undefined && !Array.isArray(round.commits)) throw new Error('驗證輪次的 commits 須為陣列');
   if (values.commit) {
     if (round.commits != null && !Array.isArray(round.commits)) throw new Error('驗證輪次的 commits 須為陣列');
     const requested = new Map();
@@ -243,12 +252,12 @@ export function readVerificationRound(args) {
       const sha = typeof row?.sha === 'string' && row.sha.toLowerCase();
       if (!requested.has(sha)) continue;
       requested.set(sha, true);
-      commits.push(subjectsOnly ? { sha: row.sha, subject: row.subject } : row);
+      commits.push(projectCommit(row));
     }
     for (const [sha, found] of requested) if (!found) throw new Error('驗證輪次未記錄 commit：' + sha);
     result.commits = commits;
-  } else if (subjectsOnly && Array.isArray(result.commits)) {
-    result.commits = result.commits.map(({ sha, subject }) => ({ sha, subject }));
+  } else if ((subjectsOnly || shasOnly) && Array.isArray(result.commits)) {
+    result.commits = result.commits.map(projectCommit);
   }
   if (values.check) {
     const selected = new Set(values.check);
