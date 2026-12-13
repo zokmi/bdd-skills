@@ -109,6 +109,17 @@ test('verification-round reads the selected receipt index and projects original 
   assert.deepEqual(printed, { roundIndex: 0, head, scenarios: [round.scenarios[0], round.scenarios[2]] });
   scenarios('other.feature', '訂單.feature');
   assert.deepEqual(printed.scenarios, round.scenarios);
+  const byId = (...opts) => readVerificationRound(args('0', head, '--part', 'scenarios', '--path', '訂單.feature', ...opts));
+  byId('--scenario', 'ORD-02', '--scenario', 'ORD-02');
+  assert.deepEqual(printed.scenarios, [round.scenarios[2]]);
+  byId('--scenario', 'ORD-02', '--scenario', 'ORD-01');
+  assert.deepEqual(printed.scenarios, [round.scenarios[0], round.scenarios[2]]);
+  printed = null;
+  assert.throws(() => byId('--scenario', 'ORD-01', '--scenario', 'OTHER-01'), /0 .*訂單.feature OTHER-01/);
+  assert.throws(() => byId('--scenario', ' '), /--scenario/);
+  assert.throws(() => byId('--scenario', 'ORD-01', '--path', 'other.feature'), /單一/);
+  assert.throws(() => readVerificationRound(['--scenario', 'ORD-01']), /--scenario/);
+  assert.equal(printed, null);
   printed = null;
   assert.throws(() => scenarios('訂單.feature', 'missing.feature'), /missing.feature/);
   assert.equal(printed, null);

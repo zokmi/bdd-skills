@@ -99,6 +99,7 @@ export function readVerificationRound(args) {
   const string = { type: 'string' };
   const { values } = parseArgs({ args, options: {
     file: string, index: string, head: string, part: { type: 'string', multiple: true },
+    scenario: { type: 'string', multiple: true },
     check: { type: 'string', multiple: true }, path: { type: 'string', multiple: true }, commit: { type: 'string', multiple: true },
     'expand-rerun': string, 'exceptions-only': { type: 'boolean' },
   } });
@@ -121,6 +122,11 @@ export function readVerificationRound(args) {
   if (values.check && !selectedParts.has('engineering')) throw new Error('--check 須搭配 --part engineering');
   if (values.path && selectedParts.has('files') === selectedParts.has('scenarios')) {
     throw new Error('--path 須搭配 --part files 或 scenarios，兩者擇一');
+  }
+  const ids = values.scenario && new Set(values.scenario);
+  if (ids && (!selectedParts.has('scenarios') || new Set(values.path).size !== 1 ||
+      !values.path[0].trim() || values.scenario.some(id => !id.trim()))) {
+    throw new Error('--scenario 須搭配 --part scenarios、單一 Feature 路徑及非空 ID');
   }
   if (values.commit && ((!selectedParts.has('commits') && !subjectsOnly) ||
       values.commit.some(sha => !fullCommit.test(sha)))) {
@@ -167,14 +173,26 @@ export function readVerificationRound(args) {
   if (values.path && selectedParts.has('scenarios')) {
     const paths = new Set(values.path);
     const found = new Set();
+    const missing = ids && new Set(ids);
     result.scenarios = (round.scenarios ?? []).filter(row => {
       if (!paths.has(row?.path)) return false;
       found.add(row.path);
+      if (ids) {
+        if (!Array.isArray(row.ids)) throw new Error('情境缺少 ID 清單：' + row.path);
+        let matched = false;
+        for (const id of row.ids) {
+          if (!ids.has(id)) continue;
+          missing.delete(id);
+          matched = true;
+        }
+        return matched;
+      }
       return true;
     });
     for (const name of paths) {
       if (!found.has(name)) throw new Error('驗證輪次未記錄情境路徑：' + name);
     }
+    if (missing?.size) throw new Error('驗證輪次 ' + index + ' 未記錄情境：' + values.path[0] + ' ' + [...missing].join('、'));
   } else if (values.path) {
     for (const entries of [round.files, round.fileModes]) {
       if (entries != null && (typeof entries !== 'object' || Array.isArray(entries))) throw new Error('驗證輪次的檔案版本須為路徑對照表');
