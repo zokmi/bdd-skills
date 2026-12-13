@@ -595,10 +595,34 @@ export function parallelSummary(args) {
   try {
     const { values } = parseArgs({ args, options: {
       assignment: { type: 'string', multiple: true, default: [] }, plan: { type: 'string' }, 'output-dir': { type: 'string' },
+      'read-summary': { type: 'string', multiple: true }, sha256: { type: 'string', multiple: true },
+      offset: { type: 'string', multiple: true },
       limit: { type: 'string', multiple: true }, brief: { type: 'boolean' }, 'all-non-passing': { type: 'boolean' },
     } });
     const limit = pageNumber(values.limit, 'limit', 1);
     if (limit && values['all-non-passing']) throw new Error('--limit conflicts with --all-non-passing');
+    if (values['read-summary'] || values.sha256 || values.offset) {
+      const offset = pageNumber(values.offset, 'offset', 0);
+      const files = values['read-summary'];
+      if (files?.length !== 1 || !files[0].trim() || values.sha256?.length !== 1 ||
+          !/^[a-f0-9]{64}$/i.test(values.sha256[0]) || values.assignment.length ||
+          values.plan !== undefined || values['output-dir'] !== undefined || values['all-non-passing']) {
+        throw new Error('Use --read-summary with --sha256 and optional --offset or --limit only');
+      }
+      const file = path.resolve(files[0]);
+      const bytes = fs.readFileSync(file);
+      const sha256 = createHash('sha256').update(bytes).digest('hex');
+      if (sha256 !== values.sha256[0].toLowerCase()) throw new Error('Summary SHA-256 mismatch');
+      const data = JSON.parse(new TextDecoder('utf8', { fatal: true }).decode(bytes));
+      if (!Array.isArray(data?.issues) || !Array.isArray(data.groups) || !Array.isArray(data.scenarios) ||
+          typeof data.eligibleForReview !== 'boolean' || typeof data.runId !== 'string' ||
+          !Object.keys(statusFields).every(k => Number.isSafeInteger(data.counts?.[k]) && data.counts[k] >= 0)) {
+        throw new Error('Invalid summary');
+      }
+      const page = briefSummary(data, path.dirname(file), false, { offset, limit });
+      console.log(JSON.stringify({ ...page, summaryPath: file, sha256 }));
+      return data.issues.length ? 1 : 0;
+    }
     if ((!values.assignment.length && !values.plan) || values.assignment.some(file => !file) || values.plan === '' || !values['output-dir']) {
       throw new Error('Expected --assignment or --plan, and --output-dir.');
     }
@@ -607,7 +631,11 @@ export function parallelSummary(args) {
     const summary = summarize(values.assignment, dir, values.plan);
     const json = writeSummary(dir, summary);
     const compact = limit || values.brief || values['all-non-passing'];
-    console.log(compact ? JSON.stringify(briefSummary(summary, dir, values['all-non-passing'], { limit })) : json);
+    if (compact) {
+      const receipt = briefSummary(summary, dir, values['all-non-passing'], { limit });
+      if (limit) receipt.sha256 = createHash('sha256').update(json).update(EOL).digest('hex');
+      console.log(JSON.stringify(receipt));
+    } else console.log(json);
     return summary.issues.length ? 1 : 0;
   } catch (err) {
     console.error(err.message);

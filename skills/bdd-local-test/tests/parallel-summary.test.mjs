@@ -1155,3 +1155,21 @@ test('brief summary limits cross scenario and engineering boundaries without rea
   assert.equal(page.offset,1);
   assert.throws(()=>briefSummary(summary,'.',false,{offset:3}),/Offset/);
 });
+
+test('brief summary pages bind the exact saved bytes and avoid writing or adopting results again', t => {
+  const data = {runId:'R', eligibleForReview:true, issues:[], groups:[{groupId:'g',result:'r'}],
+    counts:{failed:2,passed:0,blocked:0,'not-run':0}, scenarios:['A','B'].map(id=>({id,status:'failed',groupId:'g',feature:'a'}))};
+  const bytes = Buffer.from(JSON.stringify(data)+'\r\n');
+  const sha = createHash('sha256').update(bytes).digest('hex');
+  const reads = t.mock.method(fs,'readFileSync',()=>bytes);
+  const log = t.mock.method(console,'log',()=>{});
+  t.mock.method(console,'error',()=>{});
+  const page = (...args)=>parallelSummary(['--read-summary','original.json','--sha256',sha,...args]);
+  for (const flags of [['--offset','-1'],['--limit','0'],['--output-dir','out'],['--sha256',sha]]) assert.equal(page(...flags),2);
+  assert.equal(reads.mock.callCount(),0);
+  assert.equal(page('--limit','1','--offset','1'),0);
+  assert.equal(JSON.parse(log.mock.calls[0].arguments[0]).nonPassing[0].items[0].id,'B');
+  bytes[0]=0;
+  assert.equal(page(),2);
+  assert.equal(log.mock.callCount(),1);
+});

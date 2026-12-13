@@ -41,3 +41,5 @@ node --test "<skill 目錄>/tests/parallel-contracts.test.mjs" "<skill 目錄>/t
 ```
 
 只需前幾筆未通過項目時，可用 `--limit 5` 代替 `--brief` 的預設三筆。先列情境再列工程項目，略過已通過項目。不可同時要求 `--all-non-passing`。
+
+建立時指定 `--limit` 可一併取得 summary.json 的 sha256。後續用 `parallel-summary --read-summary <summaryPath> --sha256 <sha256> --offset 3 --limit 3` 唯讀下一頁。offset 從零起算，只計未通過列。此查詢不重驗現況，原件變更時停止。
