@@ -191,3 +191,15 @@ test('streaming counts agree with grouped counts after late decisions, duplicate
     assert.deepEqual(JSON.parse(log.mock.calls.at(-1).arguments[0]),expected);
   }
 });
+
+test('terminal borrowed veto wins once, regardless of conflicting earlier evidence', () => {
+  const a = { ...row, decision:'keep' }, b = { ...row, origin:'existing' };
+  const c = { ...row, state:'in-use' };
+  for (const list of [[a,b,b,c],[b,c,a,b],[a,c,b,b]]) {
+    const result = summarizeFixtures([report(...list,{...b,id:'two'})],true,'batch1',true);
+    assert.equal(result.total,2);
+    assert.equal(result.excluded,2);
+    assert.deepEqual(result.breakdown,{excluded:{notCreated:2},handled:{}});
+    assert.throws(()=>summarizeFixtures([report(...list,{...a,decision:'typo'})],true,'batch1',true), /decision/);
+  }
+});

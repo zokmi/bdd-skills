@@ -28,6 +28,7 @@ function summarize(reports, { brief, expectedRun, explain, conflictsOnly, counts
   const entries = tally || conflictsOnly ? null : [];
   let counted = 0, decided = 0;
   const veto = { excluded: true };
+  let borrowed = 0;
   let skipped = 0;
   const targets = new Map();
   let scope;
@@ -43,7 +44,8 @@ function summarize(reports, { brief, expectedRun, explain, conflictsOnly, counts
       if (!valid(id) || !origins.has(origin) || !states.has(state)) {
         throw new Error('Invalid fixture item at index ' + index + ' in report #' + source);
       }
-      if (decision !== undefined && !decisions.has(decision)) throw new Error('Invalid decision at index ' + index + ' in report #' + source);
+      const flag = decision === undefined ? 0 : decisions.get(decision);
+      if (flag === undefined) throw new Error('Invalid decision at index ' + index + ' in report #' + source);
       if (!scope || scope.target !== target || scope.tenant !== tenant || scope.type !== type) {
         let tenants = targets.get(target);
         let types = tenants?.get(tenant);
@@ -57,8 +59,20 @@ function summarize(reports, { brief, expectedRun, explain, conflictsOnly, counts
         }
       }
       let entry = scope.items.get(id);
-      if (entry?.excluded && !explain) continue;
-      const flag = decision === undefined ? 0 : decisions.get(decision);
+      if (entry === veto || (entry?.excluded && !explain)) continue;
+      if (!conflictsOnly && explain && origin !== 'created') {
+        // This is the highest-priority veto. No later evidence can change it.
+        scope.items.set(id, veto);
+        if (!entry) {
+          borrowed++;
+          skipped++;
+        } else {
+          entry.excluded = true;
+          entry.reason = 5;
+          entry.owner = entry.proof = undefined;
+        }
+        continue;
+      }
       const eligible = origin === 'created' && state === 'ready' && valid(owner) && valid(proof);
       if (!conflictsOnly && !explain && !eligible && !entry) {
         // An initial veto is final, but later occurrences must still be validated.
@@ -102,7 +116,7 @@ function summarize(reports, { brief, expectedRun, explain, conflictsOnly, counts
       }
       if (explain && entry.excluded) {
         // Prefer an explicit veto over a mismatch in proof, independent of group order.
-        const reason = origin !== 'created' ? 5 : state === 'in-use' ? 4 :
+        const reason = state === 'in-use' ? 4 :
           state === 'removed' || state === 'rolled-back' ? 3 : !eligible ? 2 : 1;
         entry.reason = Math.max(entry.reason ?? 0, reason);
       }
@@ -116,6 +130,7 @@ function summarize(reports, { brief, expectedRun, explain, conflictsOnly, counts
   const groups = brief ? [] : null;
   const reasons = ['unused', 'conflict', 'unverified', 'gone', 'inUse', 'notCreated'];
   const breakdown = explain ? { excluded: {}, handled: {} } : null;
+  if (borrowed) breakdown.excluded.notCreated = borrowed;
   let excluded = skipped, handled = 0;
   for (const item of entries) {
     if (item.excluded || item.handled) {
