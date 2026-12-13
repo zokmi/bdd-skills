@@ -2177,3 +2177,20 @@ test('preview counts scan beyond matches while standalone reads stop early', t =
   assert.throws(()=>query('--section','counts'),/計數來源/);
   assert.equal(log.mock.callCount(),2);
 });
+
+test('preview feature counts give dispatch sizes without leaking scenario text', t => {
+  const secret = 'not-in-inventory';
+  const data = {selected:[{feature:'b',scenarios:[{title:secret}],unindexedScenarios:[{}],requiresFullFeature:true},
+    {feature:'a',scenarios:[]}],lint:[],unmatched:[],staticPassed:true,bddStatus:'BLOCKED',blockers:['hold']};
+  const bytes = Buffer.from(JSON.stringify(data));
+  const reads=t.mock.method(fs,'readFileSync',()=>bytes);
+  const log=t.mock.method(console,'log',()=>{});
+  qualityPlan(['--read-preview','p','--sha256',createHash('sha256').update(bytes).digest('hex'),'--section','feature-counts']);
+  const out=log.mock.calls[0].arguments[0];
+  assert.ok(!out.includes(secret));
+  const result=JSON.parse(out);
+  assert.deepEqual(result.featureCounts,[{feature:'b',indexed:1,unindexed:1,requiresFullFeature:true},{feature:'a',indexed:0,unindexed:0}]);
+  assert.equal(result.bddStatus,'BLOCKED');
+  assert.equal(result.counts.blockers,1);
+  assert.equal(reads.mock.callCount(),1);
+});

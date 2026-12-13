@@ -126,9 +126,9 @@ function readPreview(v, tokens) {
   if (!v['read-preview']?.trim() || !/^[a-f\d]{64}$/i.test(v.sha256 ?? '') ||
       v.feature?.some(name => !name.trim()) || (sections.size && v.feature && (sections.has('engineering') ||
         sections.has('features') || sections.has('requires-full-feature'))) ||
-      [...sections].some(section => !['engineering', 'engineering-checks', 'features', 'requires-full-feature', 'paths', 'mappings', 'counts', ...diagnosticSections].includes(section)) ||
+      [...sections].some(section => !['engineering', 'engineering-checks', 'features', 'requires-full-feature', 'paths', 'mappings', 'counts', 'feature-counts', ...diagnosticSections].includes(section)) ||
       Object.keys(v).some(key => !allowed.includes(key))) {
-    throw new Error('請單獨使用 --read-preview <檔案> --sha256 <回執雜湊>，可重複指定 --feature <路徑> 或 --section engineering、engineering-checks、features、requires-full-feature、paths、mappings、counts、lint、blockers、unmatched');
+    throw new Error('請單獨使用 --read-preview <檔案> --sha256 <回執雜湊>，可重複指定 --feature <路徑> 或 --section engineering、engineering-checks、features、requires-full-feature、paths、mappings、counts、feature-counts、lint、blockers、unmatched');
   }
   const bytes = fs.readFileSync(v['read-preview']);
   if (sha256Of(bytes) !== v.sha256.toLowerCase()) throw new Error('預覽檔 SHA-256 與回執不同');
@@ -137,7 +137,9 @@ function readPreview(v, tokens) {
       (plan.blockers !== undefined && !Array.isArray(plan.blockers)) ||
       !['BLOCKED', 'SKIPPED', 'PENDING'].includes(plan.bddStatus)) throw new Error('無效的選測預覽檔');
   const details = {};
-  const withCounts = sections.has('counts');
+  const byFeature = sections.has('feature-counts');
+  if (byFeature) details.featureCounts = [];
+  const withCounts = byFeature || sections.has('counts');
   const withPaths = sections.has('features') || sections.has('requires-full-feature');
   const selector = v.feature && featureSelector(v.feature, v.compact, filters);
   if (withCounts || withPaths || selector) {
@@ -164,6 +166,10 @@ function readPreview(v, tokens) {
           (row.unindexedScenarios !== undefined && !Array.isArray(row.unindexedScenarios))) {
         throw new Error('無效的選測預覽檔：情境計數來源');
       }
+      if (byFeature) details.featureCounts.push({
+        feature: row.feature, indexed: row.scenarios.length, unindexed: row.unindexedScenarios?.length ?? 0,
+        ...(row.requiresFullFeature && { requiresFullFeature: true }),
+      });
       indexedScenarios += row.scenarios.length;
       unindexedScenarios += row.unindexedScenarios?.length ?? 0;
     }
