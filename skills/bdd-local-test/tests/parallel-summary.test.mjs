@@ -1211,3 +1211,17 @@ test('brief summary pages adoption issues first and rejects inconsistent totals'
   assert.equal(read(),2);
   assert.equal(log.mock.callCount(),1);
 });
+
+test('brief summary read CLI uses only the lightweight reader', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'bdd-summary-reader-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const file = path.join(dir,'summary.json');
+  const bytes = JSON.stringify({contractVersion:1,runId:'r',issues:[],groups:[],scenarios:[],
+    eligibleForReview:false,counts:{passed:0,failed:0,blocked:0,'not-run':0}});
+  fs.writeFileSync(file,bytes);
+  const result = spawnSync(process.execPath,[cli,'parallel-summary','--read-summary',file,
+    '--sha256',createHash('sha256').update(bytes).digest('hex')],{encoding:'utf8',env:{...process.env,NODE_DEBUG:'esm'}});
+  assert.equal(result.status,0,result.stderr);
+  assert.equal(JSON.parse(result.stdout).runId,'r');
+  assert.doesNotMatch(result.stderr,/parallel-summary\.mjs|summary-evidence\.mjs|parallel-plan\.mjs/);
+});

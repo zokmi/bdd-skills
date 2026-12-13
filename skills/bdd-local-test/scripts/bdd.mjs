@@ -59,8 +59,8 @@ async function dispatch(command, args) {
       return parallelPlan(args);
     }
     case 'parallel-summary': {
-      const { parallelSummary } = await import('./lib/parallel-summary.mjs');
-      return parallelSummary(args);
+      const { summaryCommand } = await import('./lib/summary-cli.mjs');
+      return summaryCommand(args);
     }
     case 'modules': {
       const { modulesCommand } = await import('./lib/module-query.mjs');
