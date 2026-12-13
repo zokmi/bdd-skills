@@ -18,6 +18,10 @@ node "<skill 目錄>/scripts/bdd.mjs" verification-round --file "<verificationPa
 
 各投影附 `roundIndex`、`head`，舊輪未記的欄位維持省略。`--commit`、`--path`、`--check` 均可依表中投影重複指定。任何指定值未記錄、輪次索引或 HEAD 不符，整批以退出碼 2 停止。需要完整單輪才省略 `--part` 或選 `round`。
 
+同輪查多項時重複指定 `--part`，只讀一次原件並合併欄位。例如 `--part counts --part scenarios --path 訂單.feature --part engineering --check DB-01` 一次核對計數、指定情境與工程來源，也能併查提交。任一篩選落空時整批不輸出。
+
+`round` 單獨使用，`commits` 與 `commit-subjects` 擇一。用 `--path` 時只選 `files` 或 `scenarios` 其中一種。篩選 `files` 並加選 `result` 時，共用的 `dirtyPaths` 只列指定檔案。
+
 ## 還原精簡比對
 
 `--compact-rerun` 的 `rerun` 回執以 `verificationPath`、`roundIndex`、`recorded.head` 及 `roundSha256` 定位原輪。雜湊取自解析後 `JSON.stringify(round)` 的 UTF-8 內容，後續追加輪次仍可讀。

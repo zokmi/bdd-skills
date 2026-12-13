@@ -141,7 +141,24 @@ test('verification-round reads the selected receipt index and projects original 
   const reads = t.mock.method(fs, 'readFileSync');
   assert.throws(() => readVerificationRound(args('0', head, '--part', 'constructor')), /--part/);
   assert.throws(() => readVerificationRound(args('0', 'short', '--part', 'counts')), /HEAD/);
+  const project = (...opts) => readVerificationRound(args('0', head, '--part', 'counts', ...opts));
+  assert.throws(() => project('--part', 'round'), /round/);
+  assert.throws(() => project('--part', 'commits', '--part', 'commit-subjects'), /commit-subjects/);
+  assert.throws(() => project('--part', 'files', '--part', 'scenarios', '--path', 'tool.sh'), /擇一/);
+  assert.throws(() => project('--part', 'constructor', '--part', 'files'), /--part/);
   assert.equal(reads.mock.callCount(), 0);
+  const batch = ['--part', 'engineering', '--check', 'DB-01', '--part', 'counts',
+    '--part', 'scenarios', '--path', 'other.feature', '--part', 'commit-subjects', '--commit', sha256];
+  assert.equal(project(...batch), 0);
+  assert.equal(reads.mock.callCount(), 1);
+  assert.deepEqual(printed, { roundIndex: 0, head, result: round.result, engineeringChecks: ['DB-01'],
+    engineeringSources: [round.engineeringSources[1]], scenarios: [round.scenarios[1]], commits: [{ sha: sha256 }] });
+  printed = null;
+  assert.throws(() => project(...batch, '--path', 'unknown.feature'), /unknown.feature/);
+  assert.equal(printed, null);
+  selected('--part', 'result', '--path', 'tool.sh');
+  assert.deepEqual(printed.dirtyPaths, ['old -> tool.sh']);
+  assert.deepEqual(printed.result, round.result);
   reads.mock.restore();
   assert.equal(fs.readFileSync(file, 'utf8'), original);
 });
