@@ -150,3 +150,17 @@ test('report conflicts in discovery order even across scopes and retire each sou
   assert.deepEqual(result.conflicts.map(c => [c.kind, c.first.index, c.other.index]),
     [['evidence', 2, 3], ['evidence', 1, 4], ['decision', 5, 6]]);
 });
+
+test('an initial veto counts once and cannot be reversed or bypass validation', () => {
+  const borrowed = { ...row, origin: 'borrowed' };
+  for (const brief of [true,false]) {
+    for (const pair of [[borrowed,row],[row,borrowed]]) {
+      const docs = [report(...pair, borrowed, { ...row, tenant: 'other' })];
+      const { breakdown, ...expected } = summarizeFixtures(docs, brief, undefined, true);
+      assert.deepEqual(summarizeFixtures(docs, brief), expected);
+      assert.equal(expected.excluded, 1);
+      assert.equal(expected.total, 2);
+    }
+  }
+  assert.throws(() => summary(borrowed, { ...row, decision: 'bad' }), /decision/);
+});

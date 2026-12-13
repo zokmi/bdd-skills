@@ -21,6 +21,8 @@ function compareSource(conflicts, entry, kind, report, index, value, proof) {
 export function summarizeFixtures(reports, brief = false, expectedRun, explain = false, conflictsOnly = false) {
   const conflicts = conflictsOnly ? [] : null;
   const entries = [];
+  const veto = { excluded: true };
+  let skipped = 0;
   const targets = new Map();
   let scope;
   let runId = expectedRun, source = 0;
@@ -52,6 +54,12 @@ export function summarizeFixtures(reports, brief = false, expectedRun, explain =
       if (entry?.excluded && !explain) continue;
       const flag = decision === undefined ? 0 : decisions.get(decision);
       const eligible = origin === 'created' && state === 'ready' && valid(owner) && valid(proof);
+      if (!conflictsOnly && !explain && !eligible && !entry) {
+        // An initial veto is final, but later occurrences must still be validated.
+        scope.items.set(id, veto);
+        skipped++;
+        continue;
+      }
       if (conflictsOnly) {
         if (!eligible && !flag) continue;
         if (!entry) scope.items.set(id, entry = {});
@@ -60,7 +68,10 @@ export function summarizeFixtures(reports, brief = false, expectedRun, explain =
         continue;
       }
       if (entry) {
-        if (!eligible || entry.owner !== owner || entry.proof !== proof) entry.excluded = true;
+        if (!eligible || entry.owner !== owner || entry.proof !== proof) {
+          entry.excluded = true;
+          entry.owner = entry.proof = undefined;
+        }
         entry.handled |= flag;
       } else {
         entry = { scope, id, owner, proof, excluded: !eligible, handled: flag };
@@ -81,7 +92,7 @@ export function summarizeFixtures(reports, brief = false, expectedRun, explain =
   const groups = brief ? [] : null;
   const reasons = ['unused', 'conflict', 'unverified', 'gone', 'inUse', 'notCreated'];
   const breakdown = explain ? { excluded: {}, handled: {} } : null;
-  let excluded = 0, handled = 0;
+  let excluded = skipped, handled = 0;
   for (const item of entries) {
     if (item.excluded || item.handled) {
       if (item.excluded) excluded++;
@@ -103,8 +114,9 @@ export function summarizeFixtures(reports, brief = false, expectedRun, explain =
       groups.push(scope.group);
     }
   }
-  const count = entries.length - excluded - handled;
-  const common = { runId, total: entries.length, excluded, handled, needsQuestion: count > 0 };
+  const total = entries.length + skipped;
+  const count = total - excluded - handled;
+  const common = { runId, total, excluded, handled, needsQuestion: count > 0 };
   if (breakdown) common.breakdown = breakdown;
   return brief ? { ...common, pendingCount: count, groups } : { ...common, pending };
 }
