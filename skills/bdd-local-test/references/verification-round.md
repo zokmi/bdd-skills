@@ -37,3 +37,5 @@ node "<skill 目錄>/scripts/bdd.mjs" verification-round --expand-rerun "<精簡
 持有重跑回執 `roundSha256` 時，加 `--round-sha256 <原輪雜湊>`。先驗整輪才選讀明細，即使 HEAD 未變也能攔截內容異動。此值與整份 verification.json 的檔案雜湊不同。
 
 核對工程來源版本時，使用 `--part engineering --check DB-01 --part files --source-files`。可重複指定檢查 ID，依原輪來源自動選取檔案、模式和異動紀錄。舊輪缺來源時先單查 engineering，不猜測路徑。
+
+`--part scenarios` 可加一次 `--role changed` 或 `--role regression`。只按角色查無符合列時回空陣列。指定的路徑與 ID 必須全部在該角色命中，否則整次查詢失敗。

@@ -110,6 +110,18 @@ test('verification-round reads the selected receipt index and projects original 
   assert.deepEqual(printed, { roundIndex: 0, head, result: round.result });
   expectPart(1, 'counts', {});
   expectPart(0, 'scenarios', { scenarios: round.scenarios });
+  const byRole = (...flags) => readVerificationRound(args('0', head, '--part', 'scenarios', '--role', ...flags));
+  byRole('regression');
+  assert.deepEqual(printed.scenarios, round.scenarios.slice(1));
+  byRole('changed', '--feature-path', '訂單.feature', '--scenario', 'ORD-01');
+  assert.deepEqual(printed.scenarios, round.scenarios.slice(0, 1));
+  printed = null;
+  assert.throws(() => byRole('changed', '--path', '訂單.feature', '--scenario', 'ORD-02'), /ORD-02/);
+  assert.throws(() => byRole('changed', '--path', 'other.feature'), /未記錄/);
+  assert.throws(() => byRole('all'), /role/);
+  assert.throws(() => byRole('changed', '--role', 'regression'), /role/);
+  assert.throws(() => readVerificationRound(args('0', head, '--role', 'changed')), /role/);
+  assert.equal(printed, null);
   const scenarios = (...names) => readVerificationRound(args('0', head, '--part', 'scenarios', ...names.flatMap(name => ['--path', name])));
   scenarios('訂單.feature', '訂單.feature');
   assert.deepEqual(printed, { roundIndex: 0, head, scenarios: [round.scenarios[0], round.scenarios[2]] });

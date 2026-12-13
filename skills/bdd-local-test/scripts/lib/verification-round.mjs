@@ -137,11 +137,11 @@ export function readVerificationRound(args) {
   const { values, tokens } = parseArgs({ args, tokens: true, options: {
     'round-sha256': { type: 'string', multiple: true }, file: string, index: string, head: string, part: { type: 'string', multiple: true },
     'source-files': { type: 'boolean' }, 'feature-path': { type: 'string', multiple: true }, 'file-path': { type: 'string', multiple: true },
-    scenario: { type: 'string', multiple: true },
+    role: string, scenario: { type: 'string', multiple: true },
     check: { type: 'string', multiple: true }, path: { type: 'string', multiple: true }, commit: { type: 'string', multiple: true },
     'expand-rerun': string, 'exceptions-only': { type: 'boolean' },
   } });
-  requireUniqueReceiptOptions(tokens, ["file","head","index","expand-rerun"]);
+  requireUniqueReceiptOptions(tokens, ["file","head","index","expand-rerun","role"]);
   if (values['expand-rerun'] !== undefined) {
     if (Object.keys(values).some(key => !['expand-rerun', 'exceptions-only'].includes(key))) {
       throw new Error('--expand-rerun 須單獨使用或搭配 --exceptions-only');
@@ -162,6 +162,9 @@ export function readVerificationRound(args) {
   if (selectedParts.has('round') && selectedParts.size > 1) throw new Error('--part round 須單獨使用');
   const subjectsOnly = selectedParts.has('commit-subjects');
   if (subjectsOnly && selectedParts.has('commits')) throw new Error('--part commits 與 commit-subjects 不可並用');
+  if (values.role !== undefined && (!selectedParts.has('scenarios') || !['changed', 'regression'].includes(values.role))) {
+    throw new Error('--role 須為 changed 或 regression 並搭配 --part scenarios');
+  }
   if (values.check && !selectedParts.has('engineering')) throw new Error('--check 須搭配 --part engineering');
   if (values.path && selectedParts.has('files') === selectedParts.has('scenarios')) {
     throw new Error('--path 須搭配 --part files 或 scenarios，兩者擇一');
@@ -265,11 +268,12 @@ export function readVerificationRound(args) {
       if (selected.size) throw new Error('驗證輪次缺少工程來源：' + selected.values().next().value);
     }
   }
-  if (featurePaths) {
-    const paths = featurePaths;
+  if (featurePaths || values.role) {
+    const paths = featurePaths ?? new Set();
     const found = new Set();
     result.scenarios = (round.scenarios ?? []).filter(row => {
-      if (!paths.has(row?.path)) return false;
+      if (values.role && row?.role !== values.role) return false;
+      if (paths.size && !paths.has(row?.path)) return false;
       found.add(row.path);
       if (queries.size) {
         const { ids, missing } = queries.get(row.path);
