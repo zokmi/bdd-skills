@@ -2,7 +2,7 @@
 
 ### 先決定驗證階段，再派工
 
-有 BDD 驗收任務才依[品質閘門](quality-gate.md)選測。先定本批回饋或整單驗收，再依風險選 TARGETED／FULL。派工明列開發回饋或最終完整驗證及情境清單；最終完整驗證須在該版本跑完核准範圍。
+有 BDD 驗收任務才依[品質閘門](quality-gate.md)選測。先定本批回饋或整單驗收，再依風險選 TARGETED／FULL。FAST 僅限純文件白名單，記略過理由。派工明列開發回饋或最終完整驗證及情境清單；最終完整驗證須在該版本跑完核准範圍。
 
 | 交付狀態 | 在哪個版本做什麼 |
 |---|---|
@@ -13,21 +13,8 @@
 
 純合併、同步 develop 或解衝突免派 BDD。另有驗收要求時依指定版本、時機及範圍實測，`rerun`／`no-record` 適用於該驗收。整理既有報告沿用原輪、版本與證據。只留報告時保留成果。
 
-### 實測範圍審核
-
-提交清單與版本，由獨立審核者依[實測範圍審核指引](execution-scope-review.md)確認本輪覆蓋。
-
-### Issue 優先驗證與回寫
-
-核心異動與必要前置先行，其餘核准項依[實測順序及階段回寫條件](execution-order.md)執行。授權回寫時逐階段核對同版證據與獨立審核結果。
-
-### 每輪實測的執行模式判定
-
-依[執行模式](execution-mode.md)核對分組、資源、報告與依賴。各階段按需選讀，腳本參數、輸出與錯誤處理以該階段指引為準。
-
-1. **範圍與情境**　依[範圍及版本比對](workflow-and-scenarios.md)確認任務。若只要 Feature 或模組規格，依[情境撰寫](../../bdd-scenario-authoring/SKILL.md)完成文件與獨立審核，在交付摘要標示「產品未實測」即結束。
-2. **執行與複測**　依[本機實測](local-execution.md)逐情境留證、[記錄本輪結果與版本](verification-record.md)。worktree 先確認[隔離 IP 與服務](worktree-loopback.md)；操作或前置涉及 UI 再讀[Playwright 工作階段](worktree-playwright.md)。失敗依[修正與複測](fix-and-retest.md)處理。
-3. **報告**　依[報告欄位與證據](reporting.md)撰寫，新報告用[完整範本](../assets/REPORT-template.md)，既有報告只查更新章節。最終實測後送[結果報告審核](result-report-review.md)，只要報告時通過即可交付。
-4. **收尾**　授權回寫者在該階段 Issue 回覆內容審核 PASS 後依[停止條件](service-stop.md)處理服務與測試瀏覽器；回寫不適用者依本機條件。依已選模式收尾，回覆前核對程序及埠。處理截圖讀[遮罩指引](screenshot-masking.md)，封存或清理舊資料讀[封存指引](archive.md)。
-
 建立 `.bdd` 輸出前用 `gitignore` 核對並補齊規則。切換 repo／worktree 或整合後重查。衝突依[忽略規則檢查](gitignore-preflight.md)，已追蹤產物依[遷移流程](tracked-output-migration.md)。
+
+按[範圍及版本](workflow-and-scenarios.md)固定候選，依[實測順序](execution-order.md)標明核心、前置及回歸。提交清單與版本供[獨立審核](execution-scope-review.md)。通過後按[執行模式](execution-mode.md)分組。隔離 worktree 先確認[IP 與服務](worktree-loopback.md)。
+
+完成後依[報告](reporting.md)與[結果審核](result-report-review.md)交付。只交報告者審核通過即交付，不回寫。依[收尾條件](report-closeout.md)核對回寫、服務、瀏覽器與埠。

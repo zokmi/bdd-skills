@@ -52,6 +52,10 @@ function revision(ref) {
 // Fixed reading lists for specific steps, not entire acceptance runs.
 // A file is counted once within one role, again for each additional worker.
 const cases = {
+  planning: ['execution-workflow', 'execution-mode', 'execution-order'],
+  sharedFix: ['fix-and-retest', 'parallel-rerun'],
+  continueDispatch: ['resume-run', 'parallel-scheduling'],
+  issueStage: ['execution-order', 'stage-writeback'],
   entry: ['bdd-local-test'],
   dispatchCheck: ['parallel-bdd-contract'],
   service: ['service-startup'],
@@ -76,6 +80,7 @@ const cases = {
   report: ['reporting', 'preparation-timing', 'report-closeout'],
 };
 const previous = {
+  continueDispatch: ['parallel-bdd', 'parallel-followup', 'parallel-bdd-contract'],
   dispatch: ['parallel-bdd', 'parallel-bdd-contract'],
   paging: ['parallel-summary'],
   launch: ['bdd-local-test', 'environment-confirmation', 'service-startup'],
@@ -86,7 +91,7 @@ const previous = {
   report: ['reporting'],
 };
 
-export function measure(files, legacy = false) {
+export function measure(files, legacy = false, baseline = false) {
   const sizes = new Map();
   let discovery = 0;
   for (const [file, text] of files) {
@@ -96,8 +101,14 @@ export function measure(files, legacy = false) {
       discovery += encode(header.split('\n').filter(row => /^(name|description):/.test(row)).join('\n')).length;
     }
   }
+  // Before the routing split, recovery guidance lived in the coordinator documents.
+  const routes = { ...cases };
+  if (baseline && !files.has(pathOf('resume-run')) && !files.has(pathOf('stage-writeback'))) {
+    routes.continueDispatch = ['parallel-bdd', 'parallel-followup', 'parallel-scheduling'];
+    routes.issueStage = ['execution-order'];
+  }
   const totals = { discovery };
-  for (const [key, names] of Object.entries(cases)) {
+  for (const [key, names] of Object.entries(routes)) {
     totals[key] = 0;
     for (const name of new Set((legacy && previous[key]) || names)) {
       const size = sizes.get(pathOf(name));
@@ -112,13 +123,18 @@ export function measure(files, legacy = false) {
 export function checkPrompts(files, totals, limits) {
   const errors = [];
   const paragraphs = new Map();
+  const workers = new Set(['parallel-worker', 'local-execution'].map(pathOf));
+  const coordinator = new Set([
+    'execution-mode', 'execution-workflow', 'parallel-followup', 'resume-run', 'bdd-local-test',
+    'parallel-bdd-contract', 'parallel-assignment', 'parallel-summary', 'parallel-bdd',
+  ].map(pathOf));
   for (const [file, text] of files) {
     for (const [, href] of text.matchAll(/\]\(([^\s)]+)\)/g)) {
       const [target, anchor] = href.split('#');
       if (/^[a-z][\w+.-]*:/i.test(target) || (target && !target.endsWith('.md'))) continue;
       const name = target ? posix.join(posix.dirname(file), decodeURIComponent(target)) : file;
       if (!isPrompt(name) && name.includes('/assets/')) continue;
-      if (file === pathOf('parallel-worker') && ['bdd-local-test', 'parallel-bdd-contract', 'parallel-assignment', 'parallel-summary', 'parallel-bdd'].some(route => pathOf(route) === name)) {
+      if (workers.has(file) && coordinator.has(name)) {
         errors.push('Worker should not load coordinator instructions: ' + name);
       }
       const doc = files.get(name);
@@ -144,12 +160,13 @@ export function checkPrompts(files, totals, limits) {
 
 // Absolute ceilings allow small wording fixes without ratcheting at each run.
 export const limits = {
+  planning: 1450, sharedFix: 1250, continueDispatch: 900, issueStage: 800,
   discovery: 765, entry: 1240, dispatchCheck: 1040, service: 1000,
-  commonExecution: 940, round: 1380, reportFields: 820, data: 1360,
-  selection: 690, summaryCheck: 1010, plan: 2570, dispatch: 3200,
-  summary: 1920, paging: 545, launch: 3450, reuse: 2140, fixtures: 2480,
+  commonExecution: 610, round: 1380, reportFields: 820, data: 1360,
+  selection: 690, summaryCheck: 1010, plan: 2570, dispatch: 2650,
+  summary: 1480, paging: 545, launch: 3450, reuse: 2140, fixtures: 2480,
   api: 2350, browser: 870, ui: 4100, check: 2020, retention: 530,
-  report: 1850, threeApiGroups: 12200,
+  report: 1850, threeApiGroups: 11000,
 };
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
@@ -158,7 +175,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   const { totals, sizes } = measure(files);
   if (values.files) for (const [file, size] of sizes) console.log(file, size.chars, size.tokens);
   const old = values.base && revision(values.base);
-  const before = old && measure(old, !old.has(pathOf('parallel-assignment'))).totals;
+  const before = old && measure(old, !old.has(pathOf('parallel-assignment')), true).totals;
   console.log('o200k_base', before ? 'base current delta%' : 'current');
   for (const [key, count] of Object.entries(totals)) {
     console.log(key, before ? [before[key], count, ((count / before[key] - 1) * 100).toFixed(1)].join(' ') : count);

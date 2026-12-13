@@ -37,3 +37,28 @@ test('standalone preparation routes reach target checks and keep execution and c
   assert.ok(from('fixture-prepare').includes('fixture-retention.md'));
   assert.ok(!from('fixture-prepare').includes('service-launch.md'));
 });
+
+test('recovery and issue routing stay independent of worker instructions', () => {
+  const docs = workspace();
+  const prefix = 'skills/bdd-local-test/references/';
+  const links = name => [...docs.get(prefix + name + '.md').matchAll(/\]\(([^)#]+)/g)].map(match => match[1]);
+  assert.ok(links('parallel-followup').includes('resume-run.md'));
+  assert.ok(links('resume-run').includes('parallel-scheduling.md'));
+  assert.ok(links('execution-order').includes('stage-writeback.md'));
+  assert.ok(links('fix-and-retest').includes('parallel-rerun.md'));
+  assert.ok(!links('parallel-rerun').includes('fix-and-retest.md'));
+  docs.set(prefix + 'local-execution.md', '[accidental handoff](execution-mode.md)');
+  assert.ok(checkPrompts(docs, {}, {}).some(error => error.includes('coordinator')));
+});
+
+test('pre-split baselines count scheduling in the original dispatch contract', () => {
+  const prefix = 'skills/bdd-local-test/references/';
+  const docs = workspace();
+  for (const name of ['parallel-assignment', 'parallel-scheduling', 'resume-run', 'stage-writeback']) {
+    docs.delete(prefix + name + '.md');
+  }
+  const { totals, sizes } = measure(docs, true, true);
+  assert.equal(totals.continueDispatch, totals.dispatch + sizes.get(prefix + 'parallel-followup.md').tokens);
+  assert.equal(totals.issueStage, sizes.get(prefix + 'execution-order.md').tokens);
+  assert.throws(() => measure(docs), /Missing prompt/);
+});
