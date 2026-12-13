@@ -115,7 +115,7 @@ function featureSelector(paths, compact, filters) {
 }
 
 function readPreview(v, tokens) {
-  const allowed = ['read-preview', 'sha256', 'feature', 'scenario', 'section', 'check', 'compact', 'group-unmatched'];
+  const allowed = ['expect-head', 'read-preview', 'sha256', 'feature', 'scenario', 'section', 'check', 'compact', 'group-unmatched'];
   const sections = new Set(v.section);
   const filters = previewScenarioFilters(v, tokens);
   if (v.check && (!sections.has('engineering-checks') || sections.has('engineering') || v.check.some(id => !id.trim()))) {
@@ -130,12 +130,19 @@ function readPreview(v, tokens) {
       Object.keys(v).some(key => !allowed.includes(key))) {
     throw new Error('請單獨使用 --read-preview <檔案> --sha256 <回執雜湊>，可重複指定 --feature <路徑> 或 --section engineering、engineering-checks、features、requires-full-feature、paths、mappings、counts、feature-counts、lint、blockers、unmatched');
   }
+  const expected = v['expect-head'];
+  if (expected !== undefined && !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(expected)) {
+    throw new Error('--expect-head 須為完整 Git SHA');
+  }
   const bytes = fs.readFileSync(v['read-preview']);
   if (sha256Of(bytes) !== v.sha256.toLowerCase()) throw new Error('預覽檔 SHA-256 與回執不同');
   const plan = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
   if (!Array.isArray(plan?.selected) || !Array.isArray(plan.lint) || !Array.isArray(plan.unmatched) || typeof plan.staticPassed !== 'boolean' ||
       (plan.blockers !== undefined && !Array.isArray(plan.blockers)) ||
       !['BLOCKED', 'SKIPPED', 'PENDING'].includes(plan.bddStatus)) throw new Error('無效的選測預覽檔');
+  if (expected && (typeof plan.head !== 'string' || plan.head.toLowerCase() !== expected.toLowerCase())) {
+    throw new Error('預覽 HEAD 與指定受測版本不同');
+  }
   const details = {};
   const byFeature = sections.has('feature-counts');
   if (byFeature) details.featureCounts = [];
@@ -233,18 +240,18 @@ export function qualityCommand(args, create) {
   const { values: v, tokens } = parseArgs({ args, tokens: true, options: {
     repo: string, base: string, 'previous-verification': string, 'review-risk': string, 'issue-scope': string,
     output: string, 'run-id': string, 'engineering-checks': string, compact: boolean, 'preview-output': string, brief: boolean,
-    'read-preview': string, sha256: string, feature: { type: 'string', multiple: true }, section: { type: 'string', multiple: true }, check: { type: 'string', multiple: true }, 'group-unmatched': boolean,
+    'expect-head': string, 'read-preview': string, sha256: string, feature: { type: 'string', multiple: true }, section: { type: 'string', multiple: true }, check: { type: 'string', multiple: true }, 'group-unmatched': boolean,
     scenario: { type: 'string', multiple: true },
     'review-reason': string, 'static-passed': boolean, 'impact-complete': boolean, issue: string, full: boolean,
     'impact-scenario': { type: 'string', multiple: true }, 'batch-path': { type: 'string', multiple: true },
   } });
-  requireUniqueReceiptOptions(tokens, ["read-preview","sha256"]);
+  requireUniqueReceiptOptions(tokens, ['read-preview','sha256','expect-head','preview-output','output','run-id','previous-verification','engineering-checks']);
   const previewFile = v['preview-output'];
   if (v['group-unmatched'] && (!v['read-preview'] || (v.feature && !v.section) || (v.section && !v.section.some(section => section === 'engineering' || section === 'unmatched')))) {
     throw new Error('--group-unmatched 須搭配 --read-preview 的診斷查詢或 --section engineering／unmatched');
   }
   if (v.brief && previewFile === undefined) throw new Error('--brief 須搭配 --preview-output');
-  if (v['read-preview'] !== undefined || v.sha256 !== undefined || v.feature !== undefined || v.scenario !== undefined || v.section !== undefined || v.check !== undefined) {
+  if (v['expect-head'] !== undefined || v['read-preview'] !== undefined || v.sha256 !== undefined || v.feature !== undefined || v.scenario !== undefined || v.section !== undefined || v.check !== undefined) {
     console.log(JSON.stringify(readPreview(v, tokens)));
     return 0;
   }

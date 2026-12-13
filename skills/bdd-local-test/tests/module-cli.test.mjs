@@ -2194,3 +2194,23 @@ test('preview feature counts give dispatch sizes without leaking scenario text',
   assert.equal(result.counts.blockers,1);
   assert.equal(reads.mock.callCount(),1);
 });
+
+test('preview binds expected revision independently of a correct digest', t => {
+  const data={selected:[],staticPassed:true,bddStatus:'PENDING',lint:[],unmatched:[]};
+  const reads=t.mock.method(fs,'readFileSync',()=>Buffer.from(JSON.stringify(data)));
+  const log=t.mock.method(console,'log',()=>{});
+  const read=head=>qualityPlan(['--read-preview','p','--sha256',createHash('sha256').update(JSON.stringify(data)).digest('hex'),
+    '--expect-head',head,'--section','counts']);
+  for(const key of ['expect-head','preview-output','output','run-id','previous-verification','engineering-checks']) {
+    assert.throws(()=>qualityPlan(['--'+key,'a','--'+key+'=b']),/不可重複/);
+  }
+  assert.throws(()=>read('abc'),/完整/);
+  assert.equal(reads.mock.callCount(),0);
+  assert.throws(()=>read('a'.repeat(40)),/HEAD/);
+  for (const length of [40,64]) {
+    data.head='a'.repeat(length);
+    assert.throws(()=>read('b'.repeat(length)),/HEAD/);
+    assert.equal(read(data.head.toUpperCase()),0);
+  }
+  assert.equal(log.mock.callCount(),2);
+});
