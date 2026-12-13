@@ -203,3 +203,13 @@ test('terminal borrowed veto wins once, regardless of conflicting earlier eviden
     assert.throws(()=>summarizeFixtures([report(...list,{...a,decision:'typo'})],true,'batch1',true), /decision/);
   }
 });
+
+test('reuse validated keys only and still check every mutable field after a veto', () => {
+  for (const patch of [{id:1},{id:' 01'},{origin:'bad'},{state:'bad'},{decision:'bad'}]) {
+    assert.throws(()=>summary({...row,origin:'borrowed'},{...row,...patch}), /index 1/);
+  }
+  for (const proof of [undefined,'',' bad']) {
+    const docs = [report({...row,proof},{...row,proof},row)];
+    assert.equal(summarizeFixtures(docs,true,undefined,true).breakdown.excluded.unverified,1);
+  }
+});

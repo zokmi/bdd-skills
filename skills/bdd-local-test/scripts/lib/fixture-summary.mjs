@@ -41,7 +41,7 @@ function summarize(reports, { brief, expectedRun, explain, conflictsOnly, counts
     for (let index = 0; index < report.items.length; index++) {
       const row = report.items[index];
       const { target, tenant, type, id, origin, state, owner, proof, decision } = row ?? {};
-      if (!valid(id) || !origins.has(origin) || !states.has(state)) {
+      if (!origins.has(origin) || !states.has(state)) {
         throw new Error('Invalid fixture item at index ' + index + ' in report #' + source);
       }
       const flag = decision === undefined ? 0 : decisions.get(decision);
@@ -58,7 +58,10 @@ function summarize(reports, { brief, expectedRun, explain, conflictsOnly, counts
           types.set(type, scope);
         }
       }
+      // Every stored key has passed exact string validation. Even vetoed rows
+      // still validate their own origin, state and decision above.
       let entry = scope.items.get(id);
+      if (!entry && !valid(id)) throw new Error('Invalid fixture item at index ' + index + ' in report #' + source);
       if (entry === veto || (entry?.excluded && !explain)) continue;
       if (!conflictsOnly && explain && origin !== 'created') {
         // This is the highest-priority veto. No later evidence can change it.
@@ -73,7 +76,10 @@ function summarize(reports, { brief, expectedRun, explain, conflictsOnly, counts
         }
         continue;
       }
-      const eligible = origin === 'created' && state === 'ready' && valid(owner) && valid(proof);
+      const created = origin === 'created' && state === 'ready';
+      const sameProof = created && entry && !conflictsOnly && !entry.excluded &&
+        entry.owner === owner && entry.proof === proof;
+      const eligible = created && (sameProof || (valid(owner) && valid(proof)));
       if (!conflictsOnly && !explain && !eligible && !entry) {
         // An initial veto is final, but later occurrences must still be validated.
         scope.items.set(id, veto);
@@ -92,7 +98,7 @@ function summarize(reports, { brief, expectedRun, explain, conflictsOnly, counts
           counted++;
           if (flag) decided++;
           scope.items.set(id, { owner, proof, handled: flag });
-        } else if (!eligible || entry.owner !== owner || entry.proof !== proof) {
+        } else if (!sameProof) {
           if (entry.handled) decided--;
           counted--;
           skipped++;
@@ -104,7 +110,7 @@ function summarize(reports, { brief, expectedRun, explain, conflictsOnly, counts
         continue;
       }
       if (entry) {
-        if (!eligible || entry.owner !== owner || entry.proof !== proof) {
+        if (!sameProof) {
           entry.excluded = true;
           entry.owner = entry.proof = undefined;
         }
