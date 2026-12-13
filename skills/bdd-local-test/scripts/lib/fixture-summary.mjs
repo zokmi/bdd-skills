@@ -24,7 +24,9 @@ export function summarizeFixtures(reports, brief = false, expectedRun, explain =
 
 function summarize(reports, { brief, expectedRun, explain, conflictsOnly, countsOnly }) {
   const conflicts = conflictsOnly ? [] : null;
-  const entries = [];
+  const tally = countsOnly && !explain;
+  const entries = tally || conflictsOnly ? null : [];
+  let counted = 0, decided = 0;
   const veto = { excluded: true };
   let skipped = 0;
   const targets = new Map();
@@ -71,6 +73,22 @@ function summarize(reports, { brief, expectedRun, explain, conflictsOnly, counts
         if (flag) compareSource(conflicts, entry, 'decision', source, index, flag);
         continue;
       }
+      if (tally) {
+        if (!entry) {
+          counted++;
+          if (flag) decided++;
+          scope.items.set(id, { owner, proof, handled: flag });
+        } else if (!eligible || entry.owner !== owner || entry.proof !== proof) {
+          if (entry.handled) decided--;
+          counted--;
+          skipped++;
+          scope.items.set(id, veto);
+        } else if (flag && !entry.handled) {
+          decided++;
+          entry.handled = flag;
+        }
+        continue;
+      }
       if (entry) {
         if (!eligible || entry.owner !== owner || entry.proof !== proof) {
           entry.excluded = true;
@@ -92,6 +110,8 @@ function summarize(reports, { brief, expectedRun, explain, conflictsOnly, counts
   }
   if (!source) throw new Error('No fixture reports');
   if (conflictsOnly) return { runId, conflicts };
+  if (tally) return { runId, total: counted + skipped, excluded: skipped, handled: decided,
+    needsQuestion: counted > decided, pendingCount: counted - decided };
   const pending = brief || countsOnly ? null : [];
   const groups = brief ? [] : null;
   const reasons = ['unused', 'conflict', 'unverified', 'gone', 'inUse', 'notCreated'];

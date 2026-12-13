@@ -178,3 +178,16 @@ test('counts-only omits all fixture identities and preserves decisions and reaso
     breakdown: { excluded: { unverified: 1 }, handled: { asked: 1 } },
   });
 });
+
+test('streaming counts agree with grouped counts after late decisions, duplicate decisions and vetoes', t => {
+  let docs;
+  t.mock.method(fs,'readFileSync',()=>Buffer.from(JSON.stringify(docs.shift())));
+  const log = t.mock.method(console,'log',()=>{});
+  const patches = [{},{owner:'b'},{decision:'asked'},{decision:'remove'},{state:'removed'},{origin:'borrowed'}];
+  for (const a of patches) for (const b of patches) {
+    docs = [report({...row,...a}, {...row,id:'other'}),report({...row,...b},{...row,...b})];
+    const {groups,...expected} = summarizeFixtures(docs,true);
+    fixtureSummary(['--counts-only','--file','a','--file','b']);
+    assert.deepEqual(JSON.parse(log.mock.calls.at(-1).arguments[0]),expected);
+  }
+});
