@@ -1185,7 +1185,7 @@ test('verification records named engineering checks without feature files and ke
 });
 
 test('engineering assignment binds selected source paths to this checkout even with an empty commit range', async t => {
-  const { output, repo, git, args, base } = fixture(t);
+  const { output, repo, git, base } = fixture(t);
   const verify = localVerification(t, repo, output);
   const assignment = contractExample('assignment');
   const check = (id, file) => ({ id, path: file, action: 'Inspect source', expected: 'Matches config', evidence: 'Log' });
@@ -1241,29 +1241,36 @@ test('engineering assignment binds selected source paths to this checkout even w
     assert.match((await verify(1, '--check')).reasons.join(' '), /工程檢查/);
   }
   const saved = fs.readFileSync(recordFile);
-  const reject = (...extra) => {
-    const res = spawnSync(process.execPath, args(...extra), { cwd: repo, encoding: 'utf8' });
-    assert.equal(res.status, 2, res.stdout + res.stderr);
-    assert.deepEqual(fs.readFileSync(recordFile), saved);
-    return res.stderr;
+  const reject = async (expected, ...extra) => {
+    const cwd = process.cwd();
+    const log = t.mock.method(console, 'log', () => {});
+    try {
+      process.chdir(repo);
+      await assert.rejects(verificationCommand(['--dir', output, ...flags, ...extra]), expected);
+      assert.equal(log.mock.callCount(), 0);
+      assert.deepEqual(fs.readFileSync(recordFile), saved);
+    } finally {
+      process.chdir(cwd);
+      log.mock.restore();
+    }
   };
   for (const mode of [['--check'], ['--record', '--base', 'HEAD']]) {
     await assert.rejects(verificationCommand(['--dir', output, ...mode, '--engineering-assignment', file]),
       /--engineering-assignment 須與 --record 及 --engineering-check/);
     assert.deepEqual(fs.readFileSync(recordFile), saved);
   }
-  reject(...flags, '--engineering-check', 'unknown');
-  reject(...flags, '--head', base);
+  await reject(/派工未指定工程檢查.*unknown/, '--engineering-check', 'unknown');
+  await reject(/--engineering-assignment 的 checkout/, '--head', base);
   git('init', '--quiet', '--template=', nested);
-  assert.match(reject(...flags), /--engineering-assignment 的 checkout/);
+  await reject(/--engineering-assignment 的 checkout/);
   assignment.target.workDir = repo;
   assignment.target.head = base;
   save();
-  reject(...flags);
+  await reject(/--engineering-assignment 的 checkout/);
   assignment.target.head = head;
   assignment.target.repo = output;
   save();
-  reject(...flags);
+  await reject(/--engineering-assignment 的 checkout/);
 });
 
 test('verification-round expands a bound compact rerun receipt and rejects conflicting mappings', async t => {
