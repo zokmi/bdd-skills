@@ -228,3 +228,16 @@ test('only verified completion edges can skip one-shot work', () => {
   assert.throws(()=>check(args,()=>ok({ui:{links:['seed']},seed:{}})),/running/);
   assert.throws(()=>check([...args,'--service','seed','--internal'],run),/separate/);
 });
+
+test('pending view retains full validation but emits only actionable waits', () => {
+  const args = [...base,'--startup-order','--wait-conditions','--pending-only'];
+  const graph = {ui:{links:['api','db']},api:{links:['db']},db:{}};
+  const run = () => ok(graph);
+  assert.deepEqual(check(args,run).pendingOrder,[['db'],['api'],['ui']]);
+  assert.deepEqual(check([...args,'--ready-service','db'],run), {pendingOrder:[['api'],['ui']],
+    waitConditions:[{service:'ui',dependency:'api',condition:'service_started',optional:false}]});
+  assert.deepEqual(check([...args,'--ready-service','ui'],run),{pendingOrder:[],waitConditions:[]});
+  graph.db.links=['api'];
+  assert.throws(()=>check([...args,'--ready-service','ui'],run),/cycle/);
+  assert.throws(()=>check([...base,'--pending-only'],run),/startup-order/);
+});

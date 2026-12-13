@@ -11,7 +11,7 @@ export function check(argsIn, runCompose = spawnSync) {
   const { values: v, tokens } = parseArgs({ args: argsIn, tokens: true, options: {
     file: { ...many, short: 'f' }, profile: many, 'env-file': many, 'project-directory': string,
     'project-name': { ...string, short: 'p' }, service: many, publish: many,
-    internal: { type: 'boolean' }, dependencies: { type: 'boolean' }, 'startup-order': { type: 'boolean' }, 'ready-service': many, 'completed-service': many, 'wait-conditions': { type: 'boolean' }, 'compose-bin': string, upstream: many, volume: many, 'volume-ro': many, 'volume-rw': many, image: many, 'expect-project': string,
+    internal: { type: 'boolean' }, dependencies: { type: 'boolean' }, 'startup-order': { type: 'boolean' }, 'pending-only': { type: 'boolean' }, 'ready-service': many, 'completed-service': many, 'wait-conditions': { type: 'boolean' }, 'compose-bin': string, upstream: many, volume: many, 'volume-ro': many, 'volume-rw': many, image: many, 'expect-project': string,
   } });
   const single = new Set();
   for (const { name } of tokens) {
@@ -21,6 +21,8 @@ export function check(argsIn, runCompose = spawnSync) {
   }
   if (v['compose-bin'] !== undefined && !v['compose-bin'].trim()) throw new Error('Missing Compose executable');
   if (!v.file?.length || !v.service?.length) throw new Error('Specify -f and --service');
+  const pendingOnly = v['pending-only'];
+  if (pendingOnly && !v['startup-order']) throw new Error('--pending-only requires --startup-order');
   const ready = new Set(v['ready-service']);
   const completed = new Set(v['completed-service']);
   for (const id of completed) {
@@ -168,14 +170,24 @@ export function check(argsIn, runCompose = spawnSync) {
         }
         remaining.set(id, deps);
       }
+      if (pendingOnly && waitConditions) {
+        let count = 0;
+        for (const row of waitConditions) {
+          if (remaining.has(row.service) && remaining.has(row.dependency)) waitConditions[count++] = row;
+        }
+        waitConditions.length = count;
+      }
       pending = { reused: [...ready], ...(completed.size && { completed: [...completed] }), pendingOrder: startupOrder(remaining) };
     }
-    return { services: results, additional, ...pending, ...(waitConditions && { waitConditions }), ...(graph && { startupOrder: startupOrder(graph) }) };
+    const order = graph && startupOrder(graph, !pendingOnly || !pending);
+    const waits = waitConditions && { waitConditions };
+    if (pendingOnly) return { pendingOrder: pending?.pendingOrder ?? order, ...waits };
+    return { services: results, additional, ...pending, ...waits, ...(graph && { startupOrder: order }) };
   }
   return groups.length === 1 ? results[0] : results;
 }
 
-function startupOrder(graph) {
+function startupOrder(graph, collect = true) {
   const consumers = new Map();
   let ready = [];
   for (const [id, deps] of graph) {
@@ -187,7 +199,7 @@ function startupOrder(graph) {
   }
   const layers = [];
   while (ready.length) {
-    layers.push(ready);
+    if (collect) layers.push(ready);
     const next = [];
     for (const id of ready) {
       graph.delete(id);

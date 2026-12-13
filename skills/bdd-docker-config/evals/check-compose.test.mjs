@@ -60,6 +60,8 @@ test('resolve actual Compose overlays and reject stale or extra publications wit
     const reuse = inspect([...full, '--service', 'api', '--internal', '--startup-order',
       '--ready-service', 'db', '--wait-conditions'], () => raw);
     assert.deepEqual(reuse.pendingOrder, [['api']]);
+    assert.deepEqual(inspect([...full, '--service', 'api', '--internal', '--startup-order',
+      '--ready-service', 'db', '--wait-conditions', '--pending-only'], () => raw), { pendingOrder: [['api']], waitConditions: [] });
     assert.equal(reuse.waitConditions[0].dependency, 'db');
     const dbArgs = [...full, '--service', 'db', '--internal'];
     const storage = 'orders-data=/var/lib/postgresql/data';
