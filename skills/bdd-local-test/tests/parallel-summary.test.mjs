@@ -1211,3 +1211,101 @@ test('brief summary pages adoption issues first and rejects inconsistent totals'
   assert.equal(read(),2);
   assert.equal(log.mock.callCount(),1);
 });
+
+test('brief summary read CLI uses only the lightweight reader', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'bdd-summary-reader-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const file = path.join(dir,'summary.json');
+  const bytes = JSON.stringify({contractVersion:1,runId:'r',issues:[],groups:[],scenarios:[],
+    eligibleForReview:false,counts:{passed:0,failed:0,blocked:0,'not-run':0}});
+  fs.writeFileSync(file,bytes);
+  const result = spawnSync(process.execPath,[cli,'parallel-summary','--read-summary',file,
+    '--sha256',createHash('sha256').update(bytes).digest('hex')],{encoding:'utf8',env:{...process.env,NODE_DEBUG:'esm'}});
+  assert.equal(result.status,0,result.stderr);
+  assert.equal(JSON.parse(result.stdout).runId,'r');
+  assert.doesNotMatch(result.stderr,/parallel-summary\.mjs|summary-evidence\.mjs|parallel-plan\.mjs/);
+});
+
+test('brief summary validates the tail even after selecting a deep page', t => {
+  const rows = Array.from({length:101},(_,i)=>({id:String(i),feature:'f',groupId:'a',status:'blocked'}));
+  const data = {contractVersion:1,runId:'R',eligibleForReview:false,issues:[],groups:[{groupId:'a',result:'path'}],
+    scenarios:rows,counts:{passed:0,failed:0,blocked:101,'not-run':0}};
+  t.mock.method(fs,'readFileSync',()=>Buffer.from(JSON.stringify(data)));
+  const log = t.mock.method(console,'log',()=>{});
+  t.mock.method(console,'error',()=>{});
+  const read = ()=>parallelSummary(['--read-summary','s','--sha256',createHash('sha256').update(JSON.stringify(data)).digest('hex'),
+    '--limit','1','--offset','98','--status','blocked']);
+  assert.equal(read(),0);
+  const page = JSON.parse(log.mock.calls[0].arguments[0]);
+  assert.equal(page.nonPassing[0].items[0].id,'98');
+  assert.equal(page.omitted,2);
+  rows.at(-1).status='invalid';
+  assert.equal(read(),2);
+  assert.equal(log.mock.callCount(),1);
+});
+
+test('brief summary scopes paging to requested groups, retaining global counts', t => {
+  const groups=['a','b','c'].map(groupId=>({groupId,result:groupId}));
+  const data={contractVersion:1,runId:'r',eligibleForReview:false,issues:[],groups,
+    counts:{passed:1,failed:2,blocked:1,'not-run':0},scenarios:[
+      {groupId:'a',status:'failed',id:'x'}, {groupId:'b',status:'failed',id:'y'},
+      {groupId:'b',status:'blocked',id:'z'},{groupId:'c',status:'passed',id:'p'}]};
+  const bytes=Buffer.from(JSON.stringify(data));
+  t.mock.method(fs,'readFileSync',()=>bytes);
+  const page=(...args)=>runParallelCommand(t,parallelSummary,['--read-summary','file','--sha256',
+    createHash('sha256').update(bytes).digest('hex'),...args]);
+  const got=JSON.parse(page('--group','b','--group','b','--offset','1').stdout);
+  assert.deepEqual(got.groupIds,['b']);
+  assert.equal(got.matchedCount,2);
+  assert.equal(got.nonPassing[0].items[0].id,'z');
+  assert.deepEqual(got.counts,data.counts);
+  assert.equal(JSON.parse(page('--group','c').stdout).matchedCount,0);
+  assert.equal(page('--group','a','--group','bad').status,2);
+  assert.equal(page('--group','b','--status','failed','--offset','1').status,2);
+});
+
+test('brief summary rejects ambiguous publication inputs before checking paths', t => {
+  const calls=t.mock.method(fs,'lstatSync',()=>assert.fail());
+  for (const name of ['plan','output-dir']) {
+    const res=runParallelCommand(t,parallelSummary,['--'+name,'a','--'+name+'=b']);
+    assert.equal(res.status,2);
+    assert.match(res.stderr,/不可重複/);
+  }
+  assert.equal(calls.mock.callCount(),0);
+});
+
+test('brief summary group counts preserve global status and omit row details', t => {
+  const data={contractVersion:1,runId:'R',eligibleForReview:false,issues:[],groups:[{groupId:'b'},{groupId:'a'}],
+    counts:{passed:1,failed:1,blocked:1,'not-run':0},scenarios:[{groupId:'a',status:'passed',feature:'secret'},
+    {groupId:'b',status:'blocked'}],engineeringChecks:[{groupId:'b',status:'failed'}]};
+  const bytes=()=>Buffer.from(JSON.stringify(data));
+  t.mock.method(fs,'readFileSync',bytes);
+  const read=(...args)=>runParallelCommand(t,parallelSummary,['--read-summary','s','--sha256',createHash('sha256').update(bytes()).digest('hex'),'--group-counts',...args]);
+  const result=read();
+  assert.ok(!result.stdout.includes('secret'));
+  const page=JSON.parse(result.stdout);
+  assert.deepEqual(page.counts,data.counts);
+  assert.deepEqual(page.groupCounts.map(x=>[x.groupId,x.counts.failed,x.counts.blocked,x.counts.passed]),[['b',1,1,0],['a',0,0,1]]);
+  assert.equal(JSON.parse(read('--group','a').stdout).groupCounts.length,1);
+  assert.equal(read('--limit','2').status,2);
+  data.scenarios[0].groupId='unknown';
+  assert.equal(read().status,2);
+});
+
+test('brief summary rejects ambiguous or missing group identities outside a filtered page', t => {
+  const data={contractVersion:1,runId:'r',eligibleForReview:false,issues:[],
+    groups:[{groupId:'a',result:'ra'},{groupId:'b',result:'rb'}],
+    counts:{passed:1,failed:1,blocked:0,'not-run':0},scenarios:[{groupId:'a',status:'failed'},{groupId:'b',status:'passed'}]};
+  t.mock.method(fs,'readFileSync',()=>Buffer.from(JSON.stringify(data)));
+  const read=()=>runParallelCommand(t,parallelSummary,['--read-summary','s','--sha256',
+    createHash('sha256').update(JSON.stringify(data)).digest('hex'),'--group','a']);
+  assert.equal(read().status,0);
+  data.groups.push(data.groups[1]);
+  assert.equal(read().status,2);
+  data.groups.pop();
+  data.scenarios[1].groupId='c';
+  assert.equal(read().status,2);
+  data.scenarios[1].groupId='b';
+  data.groups[0].result='';
+  assert.equal(read().stdout,'');
+});

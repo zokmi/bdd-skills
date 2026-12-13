@@ -29,23 +29,4 @@ node $cli parallel-summary --brief --plan $plan @assignmentArgs --output-dir ./s
 | 複測 | 採納通過後讀 `nonPassing` 各組 `result` 與 `items`，依 `groupId`、`kind`、`feature` 或工程 `path`、`id`、`status` 定位。最多三項，`omitted` 表示剩餘筆數。事先需要全列用 `--all-non-passing`。 |
 | 已有回執 | 用 `runId` 確認輪次。從 `summaryPath` 指向的 JSON 擷取 `issues` 或按 `status` 篩選 `scenarios`、`engineeringChecks`，免重跑。省略精簡選項時 stdout 也輸出完整 JSON。 |
 
-| 提供的派工與清單 | 可核對的範圍 |
-| --- | --- |
-| 新派工 | 省略 `--plan` 仍讀派工綁定的清單。漏交整組會列組名、缺少情境記未執行、`eligibleForReview=false`。全部缺少時只傳 `--plan` 與 `--output-dir` 即可產生缺項摘要。 |
-| 歷史派工 | v1 派工沿用原指令，只核對所列派工檔。歷史彙總可讀 v1／v2 核准清單與當時紀錄。重新派工使用經審核的 v3 清單，v3 批次彙總一併提供受審選測檔。 |
-
-獨立整合測試會建立及清除唯一的暫存 Git fixture，與產品及服務隔離。
-
-```sh
-node --test "<skill 目錄>/tests/parallel-contracts.test.mjs" "<skill 目錄>/tests/parallel-summary.test.mjs"
-```
-
-## 分頁讀取既有彙總
-
-只需前幾筆未通過項目時，可用 `--limit 5` 代替 `--brief` 的預設三筆。先列情境再列工程項目，略過已通過項目。不可同時要求 `--all-non-passing`。
-
-建立時指定 `--limit` 可一併取得 summary.json 的 sha256。後續用 `parallel-summary --read-summary <summaryPath> --sha256 <sha256> --offset 3 --limit 3` 唯讀下一頁。offset 從零起算，只計未通過列。此查詢不重驗現況，原件變更時停止。
-
-有採認問題時，`--read-summary` 的 offset 與 limit 改以問題列計算，回傳 issues、omitted 並維持退出碼 1。先解決採認問題，不把這份結果當作已通過。讀取時核對格式、各狀態筆數及可審核標記。
-
-沒有採認問題時，加 `--status failed`、`--status blocked` 或 `--status not-run` 精準取回一種狀態。offset 與 omitted 僅計該狀態，counts 保留全案數量。
+新派工須覆蓋核准範圍。缺組、歷史派工或採納失敗查[異常處理](summary-diagnostics.md)。持有回執需分組或按狀態取回時用[分頁查詢](summary-pages.md)。

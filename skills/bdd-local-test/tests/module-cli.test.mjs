@@ -1129,9 +1129,10 @@ test('compact quality plans round-trip and previews keep the full plan and block
   });
   const readArgs = ['--read-preview', output];
   const verifiedArgs = [...readArgs, '--sha256', receipt.sha256];
-  const readCli = args => spawnSync(process.execPath, [cli, 'quality-plan', ...args], { cwd: os.tmpdir(), encoding: 'utf8' });
+  const readCli = args => spawnSync(process.execPath, [cli, 'quality-plan', ...args], { cwd: os.tmpdir(), encoding: 'utf8', env: { ...process.env, NODE_DEBUG: 'esm' } });
   const lists = readCli(['--read-preview', brief.previewPath, '--sha256', brief.sha256, '--section', 'features']);
   assert.equal(lists.status, 0, lists.stderr);
+  assert.doesNotMatch(lists.stderr, /quality-plan\.mjs|worktree-snapshot\.mjs|verification-git\.mjs/);
   assert.deepEqual(JSON.parse(lists.stdout), { features, requiresFullFeature });
   const selected = readCli([...verifiedArgs, '--feature', feature]);
   assert.equal(selected.status, 0, selected.stderr);
@@ -2155,4 +2156,61 @@ test('preview rejects duplicate receipt options before reading even when identic
   const read = t.mock.method(fs,'readFileSync',()=>assert.fail());
   for (const key of ['read-preview','sha256']) assert.throws(()=>qualityPlan(['--'+key,'x','--'+key+'=x']),/不可重複/);
   assert.equal(read.mock.callCount(),0);
+});
+
+test('preview counts scan beyond matches while standalone reads stop early', t => {
+  const rows = [{feature:'a',scenarios:[{ids:['A']}]},{feature:'a',scenarios:[]},{feature:'z',scenarios:[]}];
+  t.mock.method(fs,'readFileSync',()=>Buffer.from(bytes));
+  const log=t.mock.method(console,'log',()=>{});
+  let bytes;
+  const query=(...extra)=>{
+    bytes=JSON.stringify({selected:rows,bddStatus:'PENDING',staticPassed:true,lint:[],unmatched:[]});
+    return qualityPlan(['--read-preview','p','--sha256',createHash('sha256').update(bytes).digest('hex'),
+      '--feature','a','--scenario','A',...extra]);
+  };
+  query('--section','counts');
+  const page=JSON.parse(log.mock.calls[0].arguments[0]);
+  assert.equal(page.counts.features,3);
+  assert.equal(page.selected[0].scenarios.length,1);
+  rows[2].scenarios=null;
+  assert.equal(query(),0);
+  assert.throws(()=>query('--section','counts'),/計數來源/);
+  assert.equal(log.mock.callCount(),2);
+});
+
+test('preview feature counts give dispatch sizes without leaking scenario text', t => {
+  const secret = 'not-in-inventory';
+  const data = {selected:[{feature:'b',scenarios:[{title:secret}],unindexedScenarios:[{}],requiresFullFeature:true},
+    {feature:'a',scenarios:[]}],lint:[],unmatched:[],staticPassed:true,bddStatus:'BLOCKED',blockers:['hold']};
+  const bytes = Buffer.from(JSON.stringify(data));
+  const reads=t.mock.method(fs,'readFileSync',()=>bytes);
+  const log=t.mock.method(console,'log',()=>{});
+  qualityPlan(['--read-preview','p','--sha256',createHash('sha256').update(bytes).digest('hex'),'--section','feature-counts']);
+  const out=log.mock.calls[0].arguments[0];
+  assert.ok(!out.includes(secret));
+  const result=JSON.parse(out);
+  assert.deepEqual(result.featureCounts,[{feature:'b',indexed:1,unindexed:1,requiresFullFeature:true},{feature:'a',indexed:0,unindexed:0}]);
+  assert.equal(result.bddStatus,'BLOCKED');
+  assert.equal(result.counts.blockers,1);
+  assert.equal(reads.mock.callCount(),1);
+});
+
+test('preview binds expected revision independently of a correct digest', t => {
+  const data={selected:[],staticPassed:true,bddStatus:'PENDING',lint:[],unmatched:[]};
+  const reads=t.mock.method(fs,'readFileSync',()=>Buffer.from(JSON.stringify(data)));
+  const log=t.mock.method(console,'log',()=>{});
+  const read=head=>qualityPlan(['--read-preview','p','--sha256',createHash('sha256').update(JSON.stringify(data)).digest('hex'),
+    '--expect-head',head,'--section','counts']);
+  for(const key of ['expect-head','preview-output','output','run-id','previous-verification','engineering-checks']) {
+    assert.throws(()=>qualityPlan(['--'+key,'a','--'+key+'=b']),/不可重複/);
+  }
+  assert.throws(()=>read('abc'),/完整/);
+  assert.equal(reads.mock.callCount(),0);
+  assert.throws(()=>read('a'.repeat(40)),/HEAD/);
+  for (const length of [40,64]) {
+    data.head='a'.repeat(length);
+    assert.throws(()=>read('b'.repeat(length)),/HEAD/);
+    assert.equal(read(data.head.toUpperCase()),0);
+  }
+  assert.equal(log.mock.callCount(),2);
 });

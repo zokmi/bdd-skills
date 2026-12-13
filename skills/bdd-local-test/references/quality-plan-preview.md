@@ -22,3 +22,7 @@
 要交付含候選版本的批次選測檔時直接用[派工輸出](quality-gate-batch.md)，`--preview-output`、`--compact` 與批次 `--output` 分別使用。
 
 只有預覽檔與雜湊時，用 `--section counts` 取全案計數與狀態。分列已索引、未索引情境及需讀全文的 Feature 數。合併查詢時仍計全案。舊檔沒有 paths 時省略路徑數。
+
+預估每組工作量可用 `--section feature-counts` 取全案 counts 和原序 featureCounts。逐檔列 indexed、unindexed，須讀全文才標 requiresFullFeature。數量用於分工，審核仍須查對應情境。
+
+已知受測提交時加 `--expect-head <完整 SHA>`。檔案雜湊一致但 HEAD 不同或缺漏時停止。此選項只核對原件，不讀取工作樹或確認未提交異動。

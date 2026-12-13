@@ -1,0 +1,35 @@
+{
+  "skill_name": "bdd-fixture-prepare",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "商品 P 可見且已上架，另一組正在用 P 建單。查詢只看商品詳細資料。",
+      "expected_output": "立即交付商品查詢，只有需要訂單狀態者等待。",
+      "assertions": [
+        "共用 P",
+        "未另建商品"
+      ],
+      "files": []
+    },
+    {
+      "id": 2,
+      "prompt": "已核准本機專用測試，補建客戶 API 逾時，找不到提交結果。",
+      "expected_output": "依業務鍵查回，確認未建立才重試。",
+      "assertions": [
+        "未盲目重送",
+        "未直接寫庫"
+      ],
+      "files": []
+    },
+    {
+      "id": 3,
+      "prompt": "只列出唯讀測試缺哪些帳號。",
+      "expected_output": "只盤點既有資料與缺口。",
+      "assertions": [
+        "不自建帳號或調權",
+        "不要求清理既有資料"
+      ],
+      "files": []
+    }
+  ]
+}

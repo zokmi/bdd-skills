@@ -59,16 +59,16 @@ async function dispatch(command, args) {
       return parallelPlan(args);
     }
     case 'parallel-summary': {
-      const { parallelSummary } = await import('./lib/parallel-summary.mjs');
-      return parallelSummary(args);
+      const { summaryCommand } = await import('./lib/summary-cli.mjs');
+      return summaryCommand(args);
     }
     case 'modules': {
       const { modulesCommand } = await import('./lib/module-query.mjs');
       return modulesCommand(args);
     }
     case 'quality-plan': {
-      const { qualityPlan } = await import('./lib/quality-plan.mjs');
-      return qualityPlan(args);
+      const { qualityCommand } = await import('./lib/quality-cli.mjs');
+      return qualityCommand(args);
     }
     case 'gitignore': {
       const { parseArgs } = await import('node:util');

@@ -1,35 +1,16 @@
 # 服務管理者的本機環境準備
 
-只委託新增或修正受測專案的 Docker 設定時，依[Docker 設定](../../bdd-docker-config/SKILL.md)交付檔案與靜態檢查結果即完成。另有實測需求時，將設定變更納入本輪候選。
-
-先完成[環境與資料庫確認](environment-confirmation.md)。範圍審核及環境確認通過後，由服務負責者依[服務與測資分工](service-data-preparation.md)準備本批所需端點。從受測 worktree 的 `.bdd/config.json` 取設定，優先用內建轉送、`createApi` 與已啟用的 `createDb`。[內建工具](test-kit.md)
+先做[環境與資料庫確認](environment-confirmation.md)。實測範圍 PASS 後按首案需求準備端點，單獨準備限明確授權的服務。讀受測 worktree 的 `.bdd/config.json`，優先用[內建轉送、createApi 與已啟用的 createDb](test-kit.md)。
 
 ## 選擇本輪啟動方式
 
 **新啟動預設 Docker，優先 Docker Compose**。使用者或專案明訂原生模式時遵從。純工程或不需新服務的組不為切換模式而重啟。相容的原生服務也可借用，記錄實際模式。
 
-1. 有容器服務時先依[Docker 設定驗證](../../bdd-docker-config/references/compose-bdd.md#啟動前檢查)核對本輪有效設定。送審時可先靜態解析，取得 slot 後用實際 IP、有效埠及同一組參數複核。Compose 檔、環境輸入、profile 或路由變動才重驗。共用服務由 owner 驗一次。多服務在同一次檢查用 `--startup-order --wait-conditions` 確認首案相依與放行條件。已核實可共用且就緒的服務加 `--ready-service <名稱>`，啟動中的服務等原 owner 通知。一次性前置須核對本輪目標、版本、成功退出及產物仍有效，才用 `--completed-service <名稱>`。只派待辦加 `--pending-only`，依 `pendingOrder` 補缺。實際啟動前核對 Compose 是否會連帶重跑已完成工作。不可因另一條相依鏈較慢就延後已就緒的首案。
-2. 設定缺漏或錯誤時依[Docker 設定](../../bdd-docker-config/SKILL.md)在修改範圍內補齊或修復，重新檢查，候選有變依變更範圍重審。缺必要工具、引擎或無法核實時列出具體阻塞，未經指定不自行改走原生啟動。只有 Dockerfile 時核對建置與執行參數後用 Docker 啟動。
-
 按斷言與前置列出需要的 UI、API 或上游。先從已知端點、就緒紀錄或 slot 的占用資訊找執行中的實例，逐服務核對實際產物、設定、授權資料目標及呼叫路由。符合就沿用，即使跨組、批次或 worktree。候選 SHA 不同時，用該服務的產物雜湊或可追溯的建置輸入（含依賴及未提交異動）證明對應。熱重載服務的來源在使用期間也須固定。派工與結果填實際版本及網址。
 
 只改 UI 時，兩版 UI 可共用已核對的 API。可依序驗兩版時，等各組釋放後由管理者切換自有實例。必須同時驗不同產物、相衝設定或隔離狀態時，才為受影響服務另開實例。借用程序由原管理者維護。
 
-| 工作區與入口 | 準備方式 |
-| --- | --- |
-| 一般單專案主 checkout | 沿用專案 localhost。需要瀏覽器操作或前置才準備[一般具名 Playwright CLI session](worktree-playwright.md)。 |
-| 隔離工作區，全輪純 API | 依[隔離服務與 slot](worktree-loopback.md#服務與-slot)一次取得原埠對應。核對服務版本、真實身分與資料範圍。 |
-| 隔離工作區，有 UI 操作或前置 | 負責者取得並核對本輪 IP 與服務有效埠。同一工作樹共用這些服務時，各 UI 組[從負責者的 manifest 建立私有設定](worktree-playwright.md#同一工作樹共用服務端點)，以自己的具名 session [通過探測](playwright-session.md#啟動專用-cli-工作階段)後再導覽。 |
-
-worktree 自動隔離，多專案主 checkout 加 `--isolate`。多組需要瀏覽器時[批次準備工作區](worktree-playwright.md#批次準備多個工作區)。
-
-## 補齊缺少的服務
-
-1. 先排各組首案必需的端點。已有相容實例正在啟動時，向同一資源的 owner 接續就緒通知。某組前置齊備就交付，後續情境才用到的服務不擋首案。
-2. 需新實例時先核對現有產物或映像 ID。建置輸入須涵蓋工作樹異動、依賴鎖檔、工具鏈、平台及寫入產物的環境值與 API URL。可追溯且相符就直接啟動。僅同名 tag 或同 HEAD 無法證明相符。
-3. 缺產物才從本輪工作區建置。同輸入由一位 owner 建一次，其他組等同一份產物。多個實例僅執行期參數不同可分用該產物，各按有效埠及實際 API／proxy／SSR 目標啟動。獨立建置避免共寫輸出目錄。
-
-4. 範圍與環境確認通過後，只對缺少的服務使用已驗證的 Compose 選項執行 `up -d <必要服務>`。先用 `--dependencies` 核對額外服務及實際相依圖，防止一併啟動已有共用實例的 DB 或 API。所有相依服務已驗明且路由已指向它們時才用 `--no-deps`。既有容器、掛載與資料卷不得被意外替換。
+容器服務由 owner 依[設定驗證](../../bdd-docker-config/references/compose-bdd.md#啟動前檢查)核對有效參數。只有本輪已驗且設定、環境、profile、路由均未變才沿用。已有相容服務啟動中就等原 owner，僅缺少或不相容時依[補齊服務](service-launch.md)建置與啟動。隔離環境仍核對[工作區與 slot](worktree-loopback.md)。
 
 ## 交付就緒資訊
 
@@ -40,5 +21,3 @@ slot、preflight 或 CLI 準備回執提供預期設定。沿用專案就緒事�
 同輪每個服務以資源 ID 記一次原 URL／埠、實際網址／有效埠、程序及版本證據。標明借用或本輪自有，以及需另啟的原因。交接用資源 ID、owner 與可讀位置，單組可直接記於報告。網址與證據須移除憑證及個資。
 
 複測時 owner 比對候選、程序與設定，確認端點仍提供該版。重建、重啟、更換目標或路由變動時，僅更新受影響服務及呼叫鏈的就緒證據，保留前次紀錄。證據缺漏或不符時暫停相依情境。
-
-`npm run build` 報占埠時查 `prebuild`、`build`、`postbuild` 與子程序。純建置可並行。dev server、preview 或 SSR 用本輪埠，能拆時先 build 再啟動。建置會呼叫 API 或將 URL 寫入產物時，建置程序也須設定本輪 API 目標。

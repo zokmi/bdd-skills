@@ -281,7 +281,7 @@ test('dispatch validates dependency names and cycles while permitting a known la
   });
   assert.match(f.run('--template', a).stderr, /Unknown dependency: A depends on absent/);
   writeJson(a, { ...first, dependsOn: ['A'] });
-  assert.match(f.run('--template', a).stderr, /dependency cycle: A/);
+  assert.match(f.run('--template', a).stderr, /dependency cycle: A -> A/);
   assert.equal(featureReads, 0, 'invalid templates need no live Feature read');
   observe.mock.restore();
   writeJson(a, { ...first, dependsOn: ['B'] });
@@ -301,6 +301,12 @@ test('dispatch validates dependency names and cycles while permitting a known la
   assert.deepEqual(JSON.parse(ordered.stdout).dispatchOrder,[['B'],['A']]);
   const ready = (...flags) => f.run('--ready-only','--brief',...flags,...records.flatMap(file => ['--assignment',file]));
   assert.deepEqual(JSON.parse(ready('--active-group','B').stdout).readyGroups,[]);
+  assert.deepEqual(JSON.parse(ready('--show-waiting','--active-group','B').stdout).waiting,
+    [{groupId:'A',running:['B'],pending:[]}]);
+  assert.deepEqual(JSON.parse(ready('--show-waiting').stdout).waiting,
+    [{groupId:'A',running:[],pending:['B']}]);
+  assert.deepEqual(JSON.parse(ready('--show-waiting','--completed-group','B').stdout).waiting,[]);
+  assert.match(f.run('--show-waiting','--assignment',records[0]).stderr,/requires --ready-only/);
   assert.deepEqual(JSON.parse(ready('--completed-group','B').stdout).readyGroups,['A']);
   assert.match(ready('--completed-group','A').stderr,/Unmet/);
   assert.match(ready('--active-group','B','--completed-group','B').stderr,/conflicting/);
@@ -309,7 +315,7 @@ test('dispatch validates dependency names and cycles while permitting a known la
   writeJson(records[1], { ...secondRecord, dependsOn: ['A'] });
   const preflight = f.run('--brief', ...records.flatMap(file => ['--assignment', file]));
   assert.equal(preflight.status, 1);
-  assert.match(JSON.parse(preflight.stdout).firstIssue, /dependency cycle/);
+  assert.match(JSON.parse(preflight.stdout).firstIssue, /dependency cycle: A -> B -> A/);
   assert.equal(JSON.parse(dispatch().stdout).dispatchOrder, undefined);
 });
 
@@ -1293,4 +1299,14 @@ test('one batch selection covers the union of assignments in linked worktrees at
   plan.groups.pop();
   writeJson(file, plan);
   assert.match(run('--report').stderr, /Missing selected scenario: .*OR-02/);
+});
+
+test('dispatch validates dependency inputs before reading conflicting plan paths', t => {
+  const reads=t.mock.method(fs,'readFileSync',()=>assert.fail());
+  for (const name of ['plan','revision','template','templates','output','output-dir']) {
+    const res=runParallelCommand(t,parallelPlan,['--'+name,'a','--'+name+'=b']);
+    assert.equal(res.status,2);
+    assert.match(res.stderr,/不可重複/);
+  }
+  assert.equal(reads.mock.callCount(),0);
 });

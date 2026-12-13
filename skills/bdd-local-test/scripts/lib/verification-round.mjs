@@ -9,7 +9,9 @@ const parts = {
   result: ['recordedAt', 'repo', 'branch', 'base', 'baseRef', 'result', 'dirtyPaths', 'revision', 'note'],
   snapshot: ['repo', 'recordedAt', 'worktreeSnapshot'],
   counts: ['result'],
+  inventory: [],
   commits: ['commits'],
+  'commit-shas': ['commits'],
   'commit-subjects': ['commits'],
   scenarios: ['scenarios'],
   files: ['files', 'fileModes', 'fileScope', 'base', 'baseRef', 'dirtyPaths'],
@@ -102,16 +104,45 @@ async function expandRerun(file, exceptionsOnly) {
   return 0;
 }
 
+function roundInventory(round) {
+  const inventory = {};
+  for (const key of ['commits', 'engineeringChecks', 'engineeringSources', 'dirtyPaths']) {
+    if (!Object.hasOwn(round, key)) continue;
+    if (!Array.isArray(round[key])) throw new Error('驗證輪次的 ' + key + ' 須為陣列');
+    inventory[key] = round[key].length;
+  }
+  if (Object.hasOwn(round, 'files')) {
+    if (!round.files || typeof round.files !== 'object' || Array.isArray(round.files)) throw new Error('無效的檔案對照表');
+    inventory.files = Object.keys(round.files).length;
+  }
+  if (Object.hasOwn(round, 'scenarios')) {
+    if (!Array.isArray(round.scenarios)) throw new Error('無效的情境清單');
+    const paths = new Set();
+    let ids = 0, complete = true;
+    for (const row of round.scenarios) {
+      if (typeof row?.path !== 'string' || !row.path) throw new Error('無效的情境路徑');
+      paths.add(row.path);
+      if (row.ids === undefined) complete = false;
+      else if (!Array.isArray(row.ids)) throw new Error('無效的情境 ID 清單');
+      else ids += row.ids.length;
+    }
+    inventory.features = paths.size;
+    inventory.scenarioRows = round.scenarios.length;
+    if (complete) inventory.scenarioIdEntries = ids;
+  }
+  return inventory;
+}
+
 export function readVerificationRound(args) {
   const string = { type: 'string' };
   const { values, tokens } = parseArgs({ args, tokens: true, options: {
     'round-sha256': { type: 'string', multiple: true }, file: string, index: string, head: string, part: { type: 'string', multiple: true },
-    'feature-path': { type: 'string', multiple: true }, 'file-path': { type: 'string', multiple: true },
-    scenario: { type: 'string', multiple: true },
+    'source-files': { type: 'boolean' }, 'feature-path': { type: 'string', multiple: true }, 'file-path': { type: 'string', multiple: true },
+    role: string, scenario: { type: 'string', multiple: true },
     check: { type: 'string', multiple: true }, path: { type: 'string', multiple: true }, commit: { type: 'string', multiple: true },
     'expand-rerun': string, 'exceptions-only': { type: 'boolean' },
   } });
-  requireUniqueReceiptOptions(tokens, ["file","head","index","expand-rerun"]);
+  requireUniqueReceiptOptions(tokens, ["file","head","index","expand-rerun","role"]);
   if (values['expand-rerun'] !== undefined) {
     if (Object.keys(values).some(key => !['expand-rerun', 'exceptions-only'].includes(key))) {
       throw new Error('--expand-rerun 須單獨使用或搭配 --exceptions-only');
@@ -131,7 +162,12 @@ export function readVerificationRound(args) {
   }
   if (selectedParts.has('round') && selectedParts.size > 1) throw new Error('--part round 須單獨使用');
   const subjectsOnly = selectedParts.has('commit-subjects');
-  if (subjectsOnly && selectedParts.has('commits')) throw new Error('--part commits 與 commit-subjects 不可並用');
+  const shasOnly = selectedParts.has('commit-shas');
+  const commitViews = ['commits', 'commit-subjects', 'commit-shas'].filter(view => selectedParts.has(view));
+  if (commitViews.length > 1) throw new Error('--part ' + commitViews.join(' 與 ') + ' 不可並用');
+  if (values.role !== undefined && (!selectedParts.has('scenarios') || !['changed', 'regression'].includes(values.role))) {
+    throw new Error('--role 須為 changed 或 regression 並搭配 --part scenarios');
+  }
   if (values.check && !selectedParts.has('engineering')) throw new Error('--check 須搭配 --part engineering');
   if (values.path && selectedParts.has('files') === selectedParts.has('scenarios')) {
     throw new Error('--path 須搭配 --part files 或 scenarios，兩者擇一');
@@ -145,7 +181,13 @@ export function readVerificationRound(args) {
     return paths ? new Set(paths) : null;
   }
   const featurePaths = pathsFor('scenarios', 'feature-path');
-  const filePaths = pathsFor('files', 'file-path');
+  let filePaths = pathsFor('files', 'file-path');
+  if (values['source-files']) {
+    if (!values.check || !selectedParts.has('files') || filePaths || values.check.some(id => !id.trim())) {
+      throw new Error('--source-files 須搭配 --check 和 --part files，不能另指定檔案路徑');
+    }
+    filePaths = new Set();
+  }
   const queries = new Map();
   if (values.scenario) {
     const invalid = '--scenario 須搭配單一 --path 或在每個 --feature-path 後指定非空 ID';
@@ -176,9 +218,9 @@ export function readVerificationRound(args) {
       if (!filled) throw new Error(invalid);
     }
   }
-  if (values.commit && ((!selectedParts.has('commits') && !subjectsOnly) ||
+  if (values.commit && (!commitViews.length ||
       values.commit.some(sha => !fullCommit.test(sha)))) {
-    throw new Error('--commit 須指定完整 SHA 並搭配 --part commits 或 commit-subjects');
+    throw new Error('--commit 須指定完整 SHA 並搭配 --part commits、commit-subjects 或 commit-shas');
   }
   if (!values.file || !values.head) throw new Error('請以 --file 與 --head 指定回執的驗證紀錄及受測 HEAD');
   const index = parseVerificationIndex(values.index, values.head);
@@ -191,9 +233,16 @@ export function readVerificationRound(args) {
     return 0;
   }
   const result = { roundIndex: index, head: round.head };
+  if (selectedParts.has('inventory')) result.inventory = roundInventory(round);
   for (const part of selectedParts) {
     for (const field of parts[part]) result[field] = round[field];
   }
+  function projectCommit(row) {
+    if (!shasOnly) return subjectsOnly ? { sha: row.sha, subject: row.subject } : row;
+    if (typeof row?.sha !== 'string' || !fullCommit.test(row.sha)) throw new Error('驗證輪次的 commit SHA 無效');
+    return row.sha;
+  }
+  if (shasOnly && round.commits !== undefined && !Array.isArray(round.commits)) throw new Error('驗證輪次的 commits 須為陣列');
   if (values.commit) {
     if (round.commits != null && !Array.isArray(round.commits)) throw new Error('驗證輪次的 commits 須為陣列');
     const requested = new Map();
@@ -203,12 +252,12 @@ export function readVerificationRound(args) {
       const sha = typeof row?.sha === 'string' && row.sha.toLowerCase();
       if (!requested.has(sha)) continue;
       requested.set(sha, true);
-      commits.push(subjectsOnly ? { sha: row.sha, subject: row.subject } : row);
+      commits.push(projectCommit(row));
     }
     for (const [sha, found] of requested) if (!found) throw new Error('驗證輪次未記錄 commit：' + sha);
     result.commits = commits;
-  } else if (subjectsOnly && Array.isArray(result.commits)) {
-    result.commits = result.commits.map(({ sha, subject }) => ({ sha, subject }));
+  } else if ((subjectsOnly || shasOnly) && Array.isArray(result.commits)) {
+    result.commits = result.commits.map(projectCommit);
   }
   if (values.check) {
     const selected = new Set(values.check);
@@ -218,12 +267,22 @@ export function readVerificationRound(args) {
       if (!recorded.has(id)) throw new Error('驗證輪次未記錄工程檢查：' + id);
     }
     if (round.engineeringSources) result.engineeringSources = round.engineeringSources.filter(row => selected.has(row.id));
+    if (values['source-files']) {
+      for (const row of result.engineeringSources ?? []) {
+        if (!selected.delete(row.id) || typeof row.path !== 'string' || !row.path.trim()) {
+          throw new Error('工程來源重複或路徑無效：' + row.id);
+        }
+        filePaths.add(row.path);
+      }
+      if (selected.size) throw new Error('驗證輪次缺少工程來源：' + selected.values().next().value);
+    }
   }
-  if (featurePaths) {
-    const paths = featurePaths;
+  if (featurePaths || values.role) {
+    const paths = featurePaths ?? new Set();
     const found = new Set();
     result.scenarios = (round.scenarios ?? []).filter(row => {
-      if (!paths.has(row?.path)) return false;
+      if (values.role && row?.role !== values.role) return false;
+      if (paths.size && !paths.has(row?.path)) return false;
       found.add(row.path);
       if (queries.size) {
         const { ids, missing } = queries.get(row.path);
