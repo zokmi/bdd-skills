@@ -87,7 +87,7 @@ function selectPreviewScenarios(feature, queries, compact) {
   }
 }
 
-function previewFeatures(selected, paths, compact, filters) {
+function featureSelector(paths, compact, filters) {
   // Whole-feature reads share a single result per path without per-group lists.
   const pending = filters ? new Map() : new Set(paths);
   const found = filters ? null : new Map();
@@ -97,19 +97,21 @@ function previewFeatures(selected, paths, compact, filters) {
     pending.get(name).push(query);
     return query;
   });
-  for (const row of selected) {
-    if (typeof row?.feature !== 'string' || !row.feature.trim()) {
-      throw new Error('無效的選測預覽檔：Feature 路徑無效');
-    }
-    const queries = filters && pending.get(row.feature);
-    if (!pending.delete(row.feature)) continue;
-    if (queries) selectPreviewScenarios(row, queries, compact);
-    else found.set(row.feature, compact ? compactFeature(row, compactStoredRow) : row);
-    if (!pending.size) break;
-  }
-  if (pending.size) throw new Error('計畫未選入指定 Feature：' + pending.keys().next().value);
-  if (ordered) return ordered.length === 1 ? ordered[0].result : ordered.map(query => query.result);
-  return paths.length === 1 ? found.get(paths[0]) : paths.map(name => found.get(name));
+  return {
+    accept(row) {
+      if (!pending.size) return true;
+      const queries = filters && pending.get(row.feature);
+      if (!pending.delete(row.feature)) return false;
+      if (queries) selectPreviewScenarios(row, queries, compact);
+      else found.set(row.feature, compact ? compactFeature(row, compactStoredRow) : row);
+      return !pending.size;
+    },
+    result() {
+      if (pending.size) throw new Error('計畫未選入指定 Feature：' + pending.keys().next().value);
+      if (ordered) return ordered.length === 1 ? ordered[0].result : ordered.map(query => query.result);
+      return paths.length === 1 ? found.get(paths[0]) : paths.map(name => found.get(name));
+    },
+  };
 }
 
 function readPreview(v, tokens) {
@@ -137,14 +139,20 @@ function readPreview(v, tokens) {
   const details = {};
   const withCounts = sections.has('counts');
   const withPaths = sections.has('features') || sections.has('requires-full-feature');
-  if (withCounts || withPaths) {
+  const selector = v.feature && featureSelector(v.feature, v.compact, filters);
+  if (withCounts || withPaths || selector) {
     if (sections.has('features')) details.features = [];
     if (withPaths) details.requiresFullFeature = [];
     let indexedScenarios = 0, unindexedScenarios = 0, requiresFullFeature = 0;
     for (const row of plan.selected) {
       if (typeof row?.feature !== 'string' || !row.feature.trim() ||
-          (row.requiresFullFeature !== undefined && typeof row.requiresFullFeature !== 'boolean')) {
+          ((withCounts || withPaths) && row.requiresFullFeature !== undefined && typeof row.requiresFullFeature !== 'boolean')) {
         throw new Error('無效的選測預覽檔：Feature 路徑或 requiresFullFeature 標記無效');
+      }
+      const done = selector?.accept(row);
+      if (!withCounts && !withPaths) {
+        if (done) break;
+        continue;
       }
       details.features?.push(row.feature);
       if (row.requiresFullFeature) {
@@ -169,7 +177,7 @@ function readPreview(v, tokens) {
     }
   }
   if (v.feature) {
-    const selected = previewFeatures(plan.selected, v.feature, v.compact, filters);
+    const selected = selector.result();
     if (!sections.size) return selected;
     details.selected = v.feature.length === 1 ? [selected] : selected;
   }

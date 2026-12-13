@@ -2157,3 +2157,23 @@ test('preview rejects duplicate receipt options before reading even when identic
   for (const key of ['read-preview','sha256']) assert.throws(()=>qualityPlan(['--'+key,'x','--'+key+'=x']),/不可重複/);
   assert.equal(read.mock.callCount(),0);
 });
+
+test('preview counts scan beyond matches while standalone reads stop early', t => {
+  const rows = [{feature:'a',scenarios:[{ids:['A']}]},{feature:'a',scenarios:[]},{feature:'z',scenarios:[]}];
+  t.mock.method(fs,'readFileSync',()=>Buffer.from(bytes));
+  const log=t.mock.method(console,'log',()=>{});
+  let bytes;
+  const query=(...extra)=>{
+    bytes=JSON.stringify({selected:rows,bddStatus:'PENDING',staticPassed:true,lint:[],unmatched:[]});
+    return qualityPlan(['--read-preview','p','--sha256',createHash('sha256').update(bytes).digest('hex'),
+      '--feature','a','--scenario','A',...extra]);
+  };
+  query('--section','counts');
+  const page=JSON.parse(log.mock.calls[0].arguments[0]);
+  assert.equal(page.counts.features,3);
+  assert.equal(page.selected[0].scenarios.length,1);
+  rows[2].scenarios=null;
+  assert.equal(query(),0);
+  assert.throws(()=>query('--section','counts'),/計數來源/);
+  assert.equal(log.mock.callCount(),2);
+});
