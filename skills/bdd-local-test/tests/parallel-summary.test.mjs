@@ -1291,3 +1291,21 @@ test('brief summary group counts preserve global status and omit row details', t
   data.scenarios[0].groupId='unknown';
   assert.equal(read().status,2);
 });
+
+test('brief summary rejects ambiguous or missing group identities outside a filtered page', t => {
+  const data={contractVersion:1,runId:'r',eligibleForReview:false,issues:[],
+    groups:[{groupId:'a',result:'ra'},{groupId:'b',result:'rb'}],
+    counts:{passed:1,failed:1,blocked:0,'not-run':0},scenarios:[{groupId:'a',status:'failed'},{groupId:'b',status:'passed'}]};
+  t.mock.method(fs,'readFileSync',()=>Buffer.from(JSON.stringify(data)));
+  const read=()=>runParallelCommand(t,parallelSummary,['--read-summary','s','--sha256',
+    createHash('sha256').update(JSON.stringify(data)).digest('hex'),'--group','a']);
+  assert.equal(read().status,0);
+  data.groups.push(data.groups[1]);
+  assert.equal(read().status,2);
+  data.groups.pop();
+  data.scenarios[1].groupId='c';
+  assert.equal(read().status,2);
+  data.scenarios[1].groupId='b';
+  data.groups[0].result='';
+  assert.equal(read().stdout,'');
+});

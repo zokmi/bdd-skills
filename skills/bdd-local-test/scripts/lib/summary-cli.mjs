@@ -5,7 +5,7 @@ import path from 'node:path';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 export const statusFields = { passed: 'passed', failed: 'failed', blocked: 'blocked', 'not-run': 'notRun' };
 export const counts = () => ({ passed: 0, failed: 0, blocked: 0, 'not-run': 0 });
-export function briefSummary(summary, dir, allNonPassing, { offset = 0, limit: size = 3, status: filter, selected, matches } = {}) {
+export function briefSummary(summary, dir, allNonPassing, { offset = 0, limit: size = 3, status: filter, selected, matches, sources } = {}) {
   const { runId, eligibleForReview, counts, issues } = summary;
   const brief = {
     runId, eligibleForReview, counts, issueCount: issues.length, firstIssue: issues[0], summaryPath: path.join(dir, 'summary.json'),
@@ -37,6 +37,14 @@ export function briefSummary(summary, dir, allNonPassing, { offset = 0, limit: s
       if (++shown === limit) break;
     }
     if (shown === limit) break;
+  }
+  if (sources) {
+    for (const [id, group] of groups) {
+      const file = sources.get(id)?.result;
+      if (typeof file !== 'string' || !file.trim()) throw new Error('Missing result path for ' + id);
+      group.result = file;
+    }
+    return brief;
   }
   // Resolve paths only for displayed groups, stopping once every one has a result.
   for (const source of summary.groups) {
@@ -100,15 +108,17 @@ export function summaryCommand(args, publish) {
       if (data.contractVersion !== 1 || (data.engineeringChecks !== undefined && !Array.isArray(data.engineeringChecks)) ||
           data.issues.some(issue => typeof issue !== 'string')) throw new Error('Invalid summary version or rows');
       const totals = byGroup && new Map();
-      if (byGroup || requested.size) {
-        if (data.issues.length) throw new Error('Resolve adoption issues before filtering by group');
+      if ((byGroup || requested.size) && data.issues.length) throw new Error('Resolve adoption issues before filtering by group');
+      const sources = new Map();
+      if (!data.issues.length) {
         const missing = new Set(requested);
         for (const group of data.groups) {
           const id = group?.groupId;
           if (typeof id !== 'string' || !id.trim()) throw new Error('Invalid summary group');
+          if (sources.has(id)) throw new Error('Duplicate summary group');
+          sources.set(id, group);
           missing.delete(id);
           if (byGroup && (!requested.size || requested.has(id))) {
-            if (totals.has(id)) throw new Error('Duplicate summary group');
             totals.set(id, counts());
           }
         }
@@ -122,11 +132,11 @@ export function summaryCommand(args, publish) {
       for (const rows of [data.scenarios, data.engineeringChecks ?? []]) {
         for (const row of rows) {
           if (typeof row?.status !== 'string' || !Object.hasOwn(actual, row.status)) throw new Error('Invalid summary status');
+          if (!data.issues.length && !sources.has(row.groupId)) throw new Error('Unknown result group');
           actual[row.status]++;
           if (byGroup) {
             if (requested.size && !requested.has(row.groupId)) continue;
             const group = totals.get(row.groupId);
-            if (!group) throw new Error('Unknown result group');
             group[row.status]++;
             continue;
           }
@@ -152,7 +162,7 @@ export function summaryCommand(args, publish) {
       }
       const start = offset ?? 0;
       if (start && start >= (data.issues.length || matches)) throw new Error('Offset outside summary');
-      const page = briefSummary(data, path.dirname(file), false, { offset, limit, status, selected, matches });
+      const page = briefSummary(data, path.dirname(file), false, { offset, limit, status, selected, matches, sources });
       if (requested.size) Object.assign(page, { groupIds: [...requested], matchedCount: matches });
       if (data.issues.length) {
         delete page.firstIssue;
