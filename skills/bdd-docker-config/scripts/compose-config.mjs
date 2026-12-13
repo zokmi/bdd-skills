@@ -11,11 +11,11 @@ export function check(argsIn, runCompose = spawnSync) {
   const { values: v, tokens } = parseArgs({ args: argsIn, tokens: true, options: {
     file: { ...many, short: 'f' }, profile: many, 'env-file': many, 'project-directory': string,
     'project-name': { ...string, short: 'p' }, service: many, publish: many,
-    internal: { type: 'boolean' }, dependencies: { type: 'boolean' }, 'compose-bin': string, upstream: many,
+    internal: { type: 'boolean' }, dependencies: { type: 'boolean' }, 'compose-bin': string, upstream: many, volume: many,
   } });
   const single = new Set();
   for (const { name } of tokens) {
-    if (['file', 'service', 'internal', 'profile', 'env-file', 'publish', 'upstream'].includes(name)) continue;
+    if (['file', 'service', 'internal', 'profile', 'env-file', 'publish', 'upstream', 'volume'].includes(name)) continue;
     if (single.has(name)) throw new Error('Repeated Compose option: --' + name);
     single.add(name);
   }
@@ -27,7 +27,7 @@ export function check(argsIn, runCompose = spawnSync) {
   let index = 0;
   for (const { name, value } of tokens) {
     if (name === 'service') current = groups[index++];
-    if (!['internal', 'publish', 'upstream'].includes(name)) continue;
+    if (!['internal', 'publish', 'upstream', 'volume'].includes(name)) continue;
     if (!current) throw new Error('Place --service before its options in batch mode');
     if (name === 'internal') {
       if (current.internal) throw new Error('Repeated --internal');
@@ -104,6 +104,15 @@ function validate(v, endpoints) {
     if (endpoints.has(endpoint)) throw new Error('Repeated host endpoint');
     endpoints.add(endpoint);
   }
+  const mounts = new Map();
+  for (const input of v.volume ?? []) {
+    const match = /^([a-zA-Z0-9][a-zA-Z0-9_.-]*)=(\/[^\x00-\x1f]*)$/.exec(input);
+    if (!match) throw new Error('Expected --volume NAME=/container/path');
+    const [, volume, target] = match;
+    if (mounts.has(target)) throw new Error('Repeated volume target');
+    mounts.set(target, volume);
+  }
+  v.mounts = mounts;
   const upstreams = new Map();
   for (const input of v.upstream ?? []) {
     const split = input.indexOf('=');
@@ -124,6 +133,20 @@ function inspect(config, v) {
   if (!record(service) || (service.ports !== undefined && !Array.isArray(service.ports)) ||
       (service.network_mode !== undefined && typeof service.network_mode !== 'string')) {
     throw new Error('Invalid Compose service or port list');
+  }
+  if (v.mounts.size) {
+    if (!Array.isArray(service.volumes) || !record(config.volumes)) throw new Error('Missing named volumes');
+    const seen = new Set();
+    for (const mount of service.volumes) {
+      if (!v.mounts.has(mount?.target)) continue;
+      const { target, source, type } = mount;
+      if (seen.has(target) || type !== 'volume' || typeof source !== 'string' ||
+          !Object.hasOwn(config.volumes, source) || config.volumes[source]?.name !== v.mounts.get(target)) {
+        throw new Error('Named volume differs from expected storage');
+      }
+      seen.add(target);
+    }
+    if (seen.size !== v.mounts.size) throw new Error('Missing requested volume target');
   }
   if (v.publish && service.network_mode === 'none') throw new Error('Cannot publish from a disconnected service');
   if (v.upstreams.size && !record(service.environment)) throw new Error('Missing upstream environment');

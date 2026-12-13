@@ -64,3 +64,21 @@ test('dependency review lists only additional active services once without print
   assert.throws(() => check(args, run), /Missing required/);
   assert.throws(() => check(args, () => ok({ ui: { depends_on: [] } })), /Invalid depends_on/);
 });
+
+test('bind expected physical volume names to exact container paths before accepting a batch', () => {
+  const args = [...base, '--volume', 'existing=/data'];
+  const spec = { type: 'volume', source: 'alias', target: '/data' };
+  const render = (volumes, name = 'existing') => () => ({ status: 0, stdout: JSON.stringify({
+    services: { ui: { volumes } }, volumes: { alias: { name } },
+  }) });
+  assert.equal(check(args, render([spec])).service, 'ui');
+  assert.throws(() => check(args, render([spec], 'newproject_alias')), /volume differs/);
+  for (const volumes of [[], [spec, spec], [{ ...spec, target: '/other' }], [{ ...spec, type: 'bind' }], [{ ...spec, source: 'missing' }]]) {
+    assert.throws(() => check(args, render(volumes)), /volume/);
+  }
+  let calls = 0;
+  const run = () => { calls++; };
+  assert.throws(() => check([...args, '--volume', 'other=/data'], run), /Repeated/);
+  assert.throws(() => check([...base, '--volume', 'bad'], run), /Expected/);
+  assert.equal(calls, 0);
+});

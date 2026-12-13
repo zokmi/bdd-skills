@@ -57,6 +57,9 @@ test('resolve actual Compose overlays and reject stale or extra publications wit
     const result = inspect([...full, '--service', 'portal', '--publish', spec, '--upstream', upstream,
       '--service', 'api', '--internal', '--dependencies'], () => raw);
     assert.deepEqual(result.additional, ['db']);
+    const db = [...full, '--service', 'db', '--internal', '--volume'];
+    assert.equal(inspect([...db, 'orders-data=/var/lib/postgresql/data'], () => raw).service, 'db');
+    assert.throws(() => inspect([...db, 'other-data=/var/lib/postgresql/data'], () => raw), /volume differs/);
     assert.deepEqual(result.services[1].bindings, []);
     assert.throws(() => inspect([...full, '--service', 'portal', '--publish', spec,
       '--upstream', 'API_ORIGIN=http://localhost:5000'], () => raw), /upstream/);
