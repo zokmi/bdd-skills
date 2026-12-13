@@ -215,3 +215,16 @@ test('implicit requirements strengthen optional health edges without losing the 
     assert.throws(()=>run(bad), /healthcheck/);
   }
 });
+
+test('only verified completion edges can skip one-shot work', () => {
+  const args = [...base,'--startup-order','--completed-service','seed'];
+  const run = () => ok({ ui:{ depends_on:{seed:{condition:'service_completed_successfully'}} }, seed:{links:['db']}, db:{} });
+  const result = check([...args,'--completed-service','seed'],run);
+  assert.deepEqual(result.pendingOrder,[['ui']]);
+  assert.deepEqual(result.completed,['seed']);
+  assert.deepEqual(result.startupOrder,[['db'],['seed'],['ui']]);
+  assert.throws(()=>check([...args,'--ready-service','seed'],run),/separate/);
+  assert.throws(()=>check([...args,'--completed-service','missing'],run),/outside/);
+  assert.throws(()=>check(args,()=>ok({ui:{links:['seed']},seed:{}})),/running/);
+  assert.throws(()=>check([...args,'--service','seed','--internal'],run),/separate/);
+});

@@ -11,17 +11,23 @@ export function check(argsIn, runCompose = spawnSync) {
   const { values: v, tokens } = parseArgs({ args: argsIn, tokens: true, options: {
     file: { ...many, short: 'f' }, profile: many, 'env-file': many, 'project-directory': string,
     'project-name': { ...string, short: 'p' }, service: many, publish: many,
-    internal: { type: 'boolean' }, dependencies: { type: 'boolean' }, 'startup-order': { type: 'boolean' }, 'ready-service': many, 'wait-conditions': { type: 'boolean' }, 'compose-bin': string, upstream: many, volume: many, 'volume-ro': many, 'volume-rw': many, image: many, 'expect-project': string,
+    internal: { type: 'boolean' }, dependencies: { type: 'boolean' }, 'startup-order': { type: 'boolean' }, 'ready-service': many, 'completed-service': many, 'wait-conditions': { type: 'boolean' }, 'compose-bin': string, upstream: many, volume: many, 'volume-ro': many, 'volume-rw': many, image: many, 'expect-project': string,
   } });
   const single = new Set();
   for (const { name } of tokens) {
-    if (['file', 'service', 'ready-service', 'internal', 'profile', 'env-file', 'publish', 'upstream', 'volume', 'volume-ro', 'volume-rw', 'image'].includes(name)) continue;
+    if (['file', 'service', 'ready-service', 'completed-service', 'internal', 'profile', 'env-file', 'publish', 'upstream', 'volume', 'volume-ro', 'volume-rw', 'image'].includes(name)) continue;
     if (single.has(name)) throw new Error('Repeated Compose option: --' + name);
     single.add(name);
   }
   if (v['compose-bin'] !== undefined && !v['compose-bin'].trim()) throw new Error('Missing Compose executable');
   if (!v.file?.length || !v.service?.length) throw new Error('Specify -f and --service');
   const ready = new Set(v['ready-service']);
+  const completed = new Set(v['completed-service']);
+  for (const id of completed) {
+    if (!v['startup-order'] || !id.trim() || ready.has(id) || v.service.includes(id)) {
+      throw new Error('--completed-service requires --startup-order and a separate completed dependency');
+    }
+  }
   if (ready.size && (!v['startup-order'] || v['ready-service'].some(id => !id.trim()))) {
     throw new Error('--ready-service requires --startup-order and a service name');
   }
@@ -104,6 +110,9 @@ export function check(argsIn, runCompose = spawnSync) {
         if (!/^[a-zA-Z0-9._-]+$/.test(dependency) || !record(config.services[dependency])) {
           throw new Error('Invalid dependency of ' + id);
         }
+        if (completed.has(dependency) && condition !== 'service_completed_successfully') {
+          throw new Error('Completion cannot replace a running dependency for ' + dependency);
+        }
         if (condition === 'service_completed_successfully' && ready.has(dependency)) {
           throw new Error('Readiness cannot replace successful completion for ' + dependency);
         }
@@ -143,7 +152,8 @@ export function check(argsIn, runCompose = spawnSync) {
       }
     }
     let pending;
-    if (ready.size) {
+    if (ready.size || completed.size) {
+      for (const id of completed) if (!queue.has(id)) throw new Error('Completed service outside requested graph');
       for (const id of ready) if (!queue.has(id)) throw new Error('Ready service outside requested graph');
       // Traverse from requested roots, stopping only at verified reuse boundaries.
       const remaining = new Map();
@@ -152,13 +162,13 @@ export function check(argsIn, runCompose = spawnSync) {
         if (ready.has(id)) continue;
         const deps = new Set();
         for (const dep of graph.get(id)) {
-          if (ready.has(dep)) continue;
+          if (ready.has(dep) || completed.has(dep)) continue;
           deps.add(dep);
           needed.add(dep);
         }
         remaining.set(id, deps);
       }
-      pending = { reused: [...ready], pendingOrder: startupOrder(remaining) };
+      pending = { reused: [...ready], ...(completed.size && { completed: [...completed] }), pendingOrder: startupOrder(remaining) };
     }
     return { services: results, additional, ...pending, ...(waitConditions && { waitConditions }), ...(graph && { startupOrder: startupOrder(graph) }) };
   }
