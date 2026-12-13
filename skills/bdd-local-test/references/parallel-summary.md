@@ -45,3 +45,5 @@ node --test "<skill 目錄>/tests/parallel-contracts.test.mjs" "<skill 目錄>/t
 建立時指定 `--limit` 可一併取得 summary.json 的 sha256。後續用 `parallel-summary --read-summary <summaryPath> --sha256 <sha256> --offset 3 --limit 3` 唯讀下一頁。offset 從零起算，只計未通過列。此查詢不重驗現況，原件變更時停止。
 
 有採認問題時，`--read-summary` 的 offset 與 limit 改以問題列計算，回傳 issues、omitted 並維持退出碼 1。先解決採認問題，不把這份結果當作已通過。讀取時核對格式、各狀態筆數及可審核標記。
+
+沒有採認問題時，加 `--status failed`、`--status blocked` 或 `--status not-run` 精準取回一種狀態。offset 與 omitted 僅計該狀態，counts 保留全案數量。

@@ -537,12 +537,13 @@ function writeSummary(dir, summary) {
   return json;
 }
 
-export function briefSummary(summary, dir, allNonPassing, { offset = 0, limit: size = 3 } = {}) {
+export function briefSummary(summary, dir, allNonPassing, { offset = 0, limit: size = 3, status: filter } = {}) {
   const { runId, eligibleForReview, counts, issues } = summary;
   const brief = {
     runId, eligibleForReview, counts, issueCount: issues.length, firstIssue: issues[0], summaryPath: path.join(dir, 'summary.json'),
   };
-  const total = counts.failed + counts.blocked + counts['not-run'];
+  const total = filter ? counts[filter] : counts.failed + counts.blocked + counts['not-run'];
+  if (filter) brief.status = filter;
   if (issues.length || !total) return brief;
 
   if (offset >= total) throw new Error('Offset outside non-passing results');
@@ -555,7 +556,7 @@ export function briefSummary(summary, dir, allNonPassing, { offset = 0, limit: s
   let shown = 0;
   for (const rows of [summary.scenarios, summary.engineeringChecks ?? []]) {
     for (const row of rows) {
-      if (row.status === 'passed') continue;
+      if (row.status === 'passed' || (filter && row.status !== filter)) continue;
       if (skip) { skip--; continue; }
       const { groupId, kind, feature, path: sourcePath, id, status } = row;
       let group = groups.get(groupId);
@@ -596,12 +597,16 @@ export function parallelSummary(args) {
     const { values } = parseArgs({ args, options: {
       assignment: { type: 'string', multiple: true, default: [] }, plan: { type: 'string' }, 'output-dir': { type: 'string' },
       'read-summary': { type: 'string', multiple: true }, sha256: { type: 'string', multiple: true },
-      offset: { type: 'string', multiple: true },
+      status: { type: 'string', multiple: true }, offset: { type: 'string', multiple: true },
       limit: { type: 'string', multiple: true }, brief: { type: 'boolean' }, 'all-non-passing': { type: 'boolean' },
     } });
     const limit = pageNumber(values.limit, 'limit', 1);
     if (limit && values['all-non-passing']) throw new Error('--limit conflicts with --all-non-passing');
-    if (values['read-summary'] || values.sha256 || values.offset) {
+    if (values['read-summary'] || values.sha256 || values.offset || values.status) {
+      const status = values.status?.[0];
+      if (values.status && (values.status.length !== 1 || !['failed','blocked','not-run'].includes(status))) {
+        throw new Error('--status requires failed, blocked or not-run');
+      }
       const offset = pageNumber(values.offset, 'offset', 0);
       const files = values['read-summary'];
       if (files?.length !== 1 || !files[0].trim() || values.sha256?.length !== 1 ||
@@ -633,9 +638,10 @@ export function parallelSummary(args) {
           data.eligibleForReview !== (total > 0 && !data.issues.length && actual.passed === total)) {
         throw new Error('Inconsistent summary counts or eligibility');
       }
+      if (status && data.issues.length) throw new Error('Resolve adoption issues before filtering by status');
       const start = offset ?? 0;
-      if (start && start >= (data.issues.length || total - actual.passed)) throw new Error('Offset outside summary');
-      const page = briefSummary(data, path.dirname(file), false, { offset, limit });
+      if (start && start >= (status ? actual[status] : data.issues.length || total - actual.passed)) throw new Error('Offset outside summary');
+      const page = briefSummary(data, path.dirname(file), false, { offset, limit, status });
       if (data.issues.length) {
         delete page.firstIssue;
         page.issues = data.issues.slice(start, start + (limit ?? 3));

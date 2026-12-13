@@ -179,6 +179,23 @@ test('parallel summary checks masking hashes and verification rounds, deduplicat
     scenarios: [{ path: rows[0].feature, ids: rows.map(row => row.id), role: 'regression' }],
     result: { passed: 0, failed: 1, blocked: 1, notRun: 1 } }] });
   fs.writeFileSync(path.join(secondOutput, 'REPORT.md'), 'Observed failures');
+  const limited = runParallelCommand(t,parallelSummary,['--output-dir',path.join(temp,'paged'),
+    '--assignment',assignment,'--assignment',secondFile,'--limit','1']);
+  assert.equal(limited.status,0,limited.stderr);
+  const receipt = JSON.parse(limited.stdout);
+  assert.equal(receipt.omitted,3);
+  assert.equal(receipt.sha256,createHash('sha256').update(fs.readFileSync(receipt.summaryPath)).digest('hex'));
+  const read = (...opts) => runParallelCommand(t,parallelSummary,['--read-summary',receipt.summaryPath,'--sha256',receipt.sha256,...opts]);
+  for (const status of ['blocked','not-run','failed']) {
+    const result = read('--status',status,'--limit','1');
+    assert.equal(result.status,0,result.stderr);
+    const page = JSON.parse(result.stdout);
+    assert.deepEqual(page.counts,receipt.counts);
+    assert.equal(page.nonPassing[0].items[0].status,status);
+  }
+  assert.equal(read('--status','passed').status,2);
+  assert.equal(read('--status','blocked','--offset','1').status,2);
+  assert.equal(JSON.parse(read('--status','failed','--offset','1').stdout).nonPassing[0].groupId,'second');
   run('capped-brief', 0, ['--brief', '--assignment', secondFile], { briefFields: {
     nonPassing: [failedGroup, { groupId: 'second', result: secondResultPath,
       items: [{ ...rows[0], status: 'blocked' }, { ...rows[1], status: 'not-run' }] }],
