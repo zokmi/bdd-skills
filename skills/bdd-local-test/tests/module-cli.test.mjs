@@ -2126,3 +2126,20 @@ test('mixed preview selects Feature scenarios and engineering sources in one ver
   assert.throws(() => qualityPlan([...args, '--scenario', 'X-1']), /X-1/);
   assert.equal(log.mock.callCount(), 3);
 });
+
+test('preview counts remain plan-wide with a selected Feature and diagnostics', t => {
+  const data = { selected: [{feature:'a',scenarios:[{ids:['A']},{ids:['B']}],requiresFullFeature:true,unindexedScenarios:[{}]}],
+    paths:['p'], lint:[], blockers:['stop'], unmatched:[], staticPassed:false, bddStatus:'BLOCKED' };
+  const reads = t.mock.method(fs,'readFileSync',()=>Buffer.from(JSON.stringify(data)));
+  const log = t.mock.method(console,'log',()=>{});
+  const read = (...args) => qualityPlan(['--read-preview','x','--sha256',createHash('sha256').update(JSON.stringify(data)).digest('hex'),'--section','counts',...args]);
+  read();
+  const header = JSON.parse(log.mock.calls[0].arguments[0]);
+  assert.deepEqual(header, {bddStatus:'BLOCKED',staticPassed:false,counts:{features:1,indexedScenarios:2,unindexedScenarios:1,
+    requiresFullFeature:1,engineeringChecks:0,paths:1,lint:0,blockers:1,unmatched:0}});
+  read('--feature','a','--section','blockers');
+  assert.deepEqual(JSON.parse(log.mock.calls[1].arguments[0]).counts,header.counts);
+  assert.equal(reads.mock.callCount(),2);
+  data.selected[0].scenarios = null;
+  assert.throws(()=>read(),/計數來源/);
+});

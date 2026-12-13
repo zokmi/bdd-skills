@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { parseArgs } from 'node:util';
 
@@ -47,6 +48,12 @@ export function verifiedRound(rounds, index, head) {
   return rounds[index];
 }
 
+function checkRoundDigest(round, digest) {
+  if (createHash('sha256').update(JSON.stringify(round)).digest('hex') !== digest.toLowerCase()) {
+    throw new Error('原輪次與回執不符');
+  }
+}
+
 async function expandRerun(file, exceptionsOnly) {
   const receipt = readJson(file);
   if (!receipt || typeof receipt !== 'object') throw new Error('需要 --compact-rerun 的 rerun 回執');
@@ -79,8 +86,7 @@ async function expandRerun(file, exceptionsOnly) {
   const round = readVerificationDocument(verificationPath)?.rounds[roundIndex];
   if (!round || round.head !== recorded.head || !Array.isArray(round.commits)) throw new Error('原輪次與回執不符');
   if (lastIndex >= round.commits.length) throw new Error('回執的 commit 索引無效或重複');
-  const { createHash } = await import('node:crypto');
-  if (createHash('sha256').update(JSON.stringify(round)).digest('hex') !== receipt.roundSha256) throw new Error('原輪次與回執不符');
+  checkRoundDigest(round, receipt.roundSha256);
   function mapping(row, index) {
     if (typeof row?.sha !== 'string' || !fullCommit.test(row.sha)) throw new Error('原輪次的來源 commit SHA 無效：' + index);
     const { sha, subject } = row;
@@ -97,8 +103,8 @@ async function expandRerun(file, exceptionsOnly) {
 
 export function readVerificationRound(args) {
   const string = { type: 'string' };
-  const { values } = parseArgs({ args, options: {
-    file: string, index: string, head: string, part: { type: 'string', multiple: true },
+  const { values, tokens } = parseArgs({ args, tokens: args.some(arg => arg.startsWith('--scenario')), options: {
+    'round-sha256': { type: 'string', multiple: true }, file: string, index: string, head: string, part: { type: 'string', multiple: true },
     'feature-path': { type: 'string', multiple: true }, 'file-path': { type: 'string', multiple: true },
     scenario: { type: 'string', multiple: true },
     check: { type: 'string', multiple: true }, path: { type: 'string', multiple: true }, commit: { type: 'string', multiple: true },
@@ -111,6 +117,10 @@ export function readVerificationRound(args) {
     return expandRerun(values['expand-rerun'], values['exceptions-only']);
   }
   if (values['exceptions-only']) throw new Error('--exceptions-only 須搭配 --expand-rerun');
+  const digest = values['round-sha256'];
+  if (digest && (digest.length !== 1 || !/^[a-f0-9]{64}$/i.test(digest[0]))) {
+    throw new Error('--round-sha256 須為單一完整輪次雜湊');
+  }
   const selectedParts = new Set(values.part ?? ['round']);
   for (const part of selectedParts) {
     if (part !== 'round' && !Object.hasOwn(parts, part)) {
@@ -134,9 +144,35 @@ export function readVerificationRound(args) {
   }
   const featurePaths = pathsFor('scenarios', 'feature-path');
   const filePaths = pathsFor('files', 'file-path');
-  const ids = values.scenario && new Set(values.scenario);
-  if (ids && (featurePaths?.size !== 1 || ![...featurePaths][0].trim() || values.scenario.some(id => !id.trim()))) {
-    throw new Error('--scenario 須搭配 --part scenarios、單一 Feature 路徑及非空 ID');
+  const queries = new Map();
+  if (values.scenario) {
+    const invalid = '--scenario 須搭配單一 --path 或在每個 --feature-path 後指定非空 ID';
+    if (!featurePaths || values.scenario.some(id => !id.trim())) throw new Error(invalid);
+    const register = (name, id) => {
+      if (!name?.trim()) throw new Error(invalid);
+      if (!queries.has(name)) queries.set(name, { ids: new Set(), missing: new Set() });
+      const query = queries.get(name);
+      query.ids.add(id);
+      query.missing.add(id);
+    };
+    if (featurePaths.size === 1) {
+      const [name] = featurePaths;
+      for (const id of values.scenario) register(name, id);
+    } else {
+      if (values.path) throw new Error(invalid);
+      let current, filled = true;
+      for (const token of tokens) {
+        if (token.name === 'feature-path') {
+          if (!filled) throw new Error(invalid);
+          current = token.value;
+          filled = false;
+        } else if (token.name === 'scenario') {
+          register(current, token.value);
+          filled = true;
+        }
+      }
+      if (!filled) throw new Error(invalid);
+    }
   }
   if (values.commit && ((!selectedParts.has('commits') && !subjectsOnly) ||
       values.commit.some(sha => !fullCommit.test(sha)))) {
@@ -147,6 +183,7 @@ export function readVerificationRound(args) {
   const doc = readVerificationDocument(values.file);
   if (!doc) throw new Error('找不到驗證紀錄：' + values.file);
   const round = verifiedRound(doc.rounds, index, values.head);
+  if (digest) checkRoundDigest(round, digest[0]);
   if (selectedParts.has('round')) {
     console.log(JSON.stringify(round));
     return 0;
@@ -183,11 +220,11 @@ export function readVerificationRound(args) {
   if (featurePaths) {
     const paths = featurePaths;
     const found = new Set();
-    const missing = ids && new Set(ids);
     result.scenarios = (round.scenarios ?? []).filter(row => {
       if (!paths.has(row?.path)) return false;
       found.add(row.path);
-      if (ids) {
+      if (queries.size) {
+        const { ids, missing } = queries.get(row.path);
         if (!Array.isArray(row.ids)) throw new Error('情境缺少 ID 清單：' + row.path);
         let matched = false;
         for (const id of row.ids) {
@@ -202,7 +239,9 @@ export function readVerificationRound(args) {
     for (const name of paths) {
       if (!found.has(name)) throw new Error('驗證輪次未記錄情境路徑：' + name);
     }
-    if (missing?.size) throw new Error('驗證輪次 ' + index + ' 未記錄情境：' + [...featurePaths][0] + ' ' + [...missing].join('、'));
+    for (const [name, { missing }] of queries) {
+      if (missing.size) throw new Error('驗證輪次 ' + index + ' 未記錄情境：' + name + ' ' + [...missing].join('、'));
+    }
   }
   if (filePaths) {
     for (const entries of [round.files, round.fileModes]) {

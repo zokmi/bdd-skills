@@ -47,3 +47,9 @@ node "<bdd-docker-config 目錄>/scripts/check-compose.mjs" -f compose.yaml -f c
 需要規劃首案啟動時用 `--startup-order`，包含相依檢查，另列 `startupOrder`。各層可並行，共用服務只列一次。依實際就緒或完成條件放行下游，保留 Compose 自身排程，不逐層重啟。循環相依會停止輸出。
 
 掛載既有測資時，唯讀來源用 `--volume-ro NAME=/path`，需要寫入的測試庫用 `--volume-rw NAME=/path`。兩者同時驗證實體卷名、容器路徑與掛載模式；只核對身分可沿用 `--volume`。
+
+指定服務間會核對固定容器名，開啟相依檢查時也涵蓋間接相依。若與其他專案的執行中容器撞名，仍需另查引擎。
+
+需逐服務判斷何時放行時加 `--wait-conditions`，依 `waitConditions` 核對已啟動、健康或成功結束及是否可選。未啟用的可選服務略過。服務已啟動仍須核對業務端點。
+
+確認本輪同版實例與所有必要健康條件後，可在 `--startup-order` 重複加 `--ready-service db`。保留完整檢查及排序，`pendingOrder` 只列剩餘啟動批次。此為規劃資訊，不代替執行中探測或成功結束證據，也不改寫 Compose 行為。

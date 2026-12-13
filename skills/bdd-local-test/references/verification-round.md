@@ -12,7 +12,7 @@ node "<skill 目錄>/scripts/bdd.mjs" verification-round --file "<verificationPa
 | 填版本表 | `result` | 時間、repo、分支、基準、四項計數、異動路徑、受測快照 `revision` 及備註。 |
 | 交接或排查上批快照 | `snapshot` | repo、紀錄時間、原始 `worktreeSnapshot`（HEAD、tree、單號、輸出目錄、本機 ref）。由後續選測核對 Git 物件與引用。 |
 | 列提交或還原對照 | `commit-subjects` 只取 `sha`、`subject`，`commits` 取原始欄位。皆可加 `--commit "<完整 SHA>"` | 依原序保留符合的每筆提交，含重複 SHA。接受 40 或 64 位。 |
-| 核對情境 | `scenarios`，可加 `--path "<原紀錄 Feature 路徑>"` | 限定單一 Feature 時可重複加 --scenario ID，依原序保留命中列的角色、完整 ID 清單與版本。同列命中多次只列一次。 |
+| 核對情境 | `scenarios`，可加 `--path "<原紀錄 Feature 路徑>"` | 單檔可重複加 `--scenario ID`，多檔用 `--feature-path a.feature --scenario A --feature-path b.feature --scenario B` 各自限定 ID，依原序保留命中列的角色、完整 ID 清單與版本。同列命中多次只列一次。 |
 | 核對檔案 | `files`，可加 `--path "<原紀錄的 repo 相對路徑>"` | 版本、模式、範圍、`base`、`baseRef`、異動路徑。篩選時只列所選檔案的原雜湊、模式與異動狀態，已記錄刪除保留 `null`。 |
 | 核對工程項目 | `engineering`，可加 `--check "<ID>"` | 原順序的檢查 ID 及來源。 |
 
@@ -32,3 +32,5 @@ node "<skill 目錄>/scripts/bdd.mjs" verification-round --expand-rerun "<精簡
 
 - **完整同步表**　依原序輸出 `source`、`target`、`status`、`subject`。`commitMatches.missing` 列零起算索引，`patch`、`subject` 列 `[索引, 目標 SHA]`。其餘為 `same`，兩端均為原 SHA。重複 SHA 依位置保留。
 - **只查例外**　加 `--exceptions-only`，只回上述三類例外及各自在原清單的 `index`，保留原順序與標題。原輪索引、HEAD、雜湊不符，或例外索引重複、越界時，以退出碼 2 停止，重新取得對應紀錄。
+
+持有重跑回執 `roundSha256` 時，加 `--round-sha256 <原輪雜湊>`。先驗整輪才選讀明細，即使 HEAD 未變也能攔截內容異動。此值與整份 verification.json 的檔案雜湊不同。

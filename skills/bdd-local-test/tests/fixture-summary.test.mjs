@@ -150,3 +150,31 @@ test('report conflicts in discovery order even across scopes and retire each sou
   assert.deepEqual(result.conflicts.map(c => [c.kind, c.first.index, c.other.index]),
     [['evidence', 2, 3], ['evidence', 1, 4], ['decision', 5, 6]]);
 });
+
+test('an initial veto counts once and cannot be reversed or bypass validation', () => {
+  const borrowed = { ...row, origin: 'borrowed' };
+  for (const brief of [true,false]) {
+    for (const pair of [[borrowed,row],[row,borrowed]]) {
+      const docs = [report(...pair, borrowed, { ...row, tenant: 'other' })];
+      const { breakdown, ...expected } = summarizeFixtures(docs, brief, undefined, true);
+      assert.deepEqual(summarizeFixtures(docs, brief), expected);
+      assert.equal(expected.excluded, 1);
+      assert.equal(expected.total, 2);
+    }
+  }
+  assert.throws(() => summary(borrowed, { ...row, decision: 'bad' }), /decision/);
+});
+
+test('counts-only omits all fixture identities and preserves decisions and reasons', t => {
+  const reads = t.mock.method(fs, 'readFileSync', () => Buffer.from(JSON.stringify(report(row,row,
+    { ...row, id: 'b', decision: 'asked' }, { ...row, id: 'c', state: 'unknown' }))));
+  const log = t.mock.method(console, 'log', () => {});
+  const flags = ['--file','a','--counts-only','--explain'];
+  for (const extra of ['--brief','--conflicts-only']) assert.throws(() => fixtureSummary([...flags,extra]), /counts-only/);
+  assert.equal(reads.mock.callCount(), 0);
+  fixtureSummary(flags);
+  assert.deepEqual(JSON.parse(log.mock.calls[0].arguments[0]), {
+    runId: 'batch1', total: 3, excluded: 1, handled: 1, pendingCount: 1, needsQuestion: true,
+    breakdown: { excluded: { unverified: 1 }, handled: { asked: 1 } },
+  });
+});

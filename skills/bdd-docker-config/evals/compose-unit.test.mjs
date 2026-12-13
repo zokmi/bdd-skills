@@ -167,3 +167,39 @@ test('layer shared services once and fail closed on cycles without changing ordi
   graph.db.ipc = 'service:db';
   assert.throws(order, /cycle/);
 });
+
+test('catch fixed container collisions within the active service graph only', () => {
+  const fixed = { container_name: 'private-name' };
+  const run = () => ok({ ui: { ...fixed, depends_on: { api: {} } }, api: { links: ['db'] }, db: fixed });
+  assert.ok(check(base, run));
+  for (const extra of [['--service','db','--internal'],['--dependencies'],['--startup-order']]) {
+    assert.throws(() => check([...base,...extra], run), e => /ui and db/.test(e.message) && !e.message.includes('private-name'));
+  }
+  assert.throws(() => check(base, () => ok({ ui: { container_name: '' } })), /Invalid container/);
+});
+
+test('report each active wait once with its effective condition', () => {
+  const run = () => ok({ ui: { depends_on: { db: { condition: 'service_healthy' },
+    seed: { condition: 'service_completed_successfully' }, metrics: { required: false }, absent: { required: false } },
+    links: ['db:alias'] }, seed: { ipc: 'service:db' }, db: {}, metrics: {} });
+  const result = check([...base, '--wait-conditions','--startup-order'], run);
+  assert.deepEqual(result.waitConditions.map(e => [e.service,e.dependency,e.condition,e.optional]), [
+    ['ui','db','service_healthy',false], ['ui','seed','service_completed_successfully',false],
+    ['ui','metrics','service_started',true], ['seed','db','service_started',false]]);
+  assert.equal(check([...base, '--startup-order'], run).waitConditions, undefined);
+});
+
+test('reuse cuts only exclusive subtrees without bypassing full validation', () => {
+  const db = {};
+  const run = () => ok({ ui: { links: ['api','other'] }, api: { links: ['db','cache'] },
+    other: { links: ['cache'] }, cache: {}, db });
+  const args = [...base,'--startup-order','--ready-service','api'];
+  const result = check([...args,'--ready-service','api'], run);
+  assert.deepEqual(result.pendingOrder, [['cache'],['other'],['ui']]);
+  assert.deepEqual(result.reused, ['api']);
+  assert.deepEqual(check([...args,'--ready-service','ui'], run).pendingOrder, []);
+  assert.throws(() => check([...args,'--ready-service','typo'], run), /outside/);
+  assert.throws(() => check(args, () => ok({ ui: { depends_on: { api: { condition: 'service_completed_successfully' } } }, api: {} })), /completion/);
+  db.network_mode = 'host';
+  assert.throws(() => check(args, run), /host networking/);
+});

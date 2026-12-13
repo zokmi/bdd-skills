@@ -889,7 +889,7 @@ test('working Feature records stay inside their checkout and reject changes duri
 });
 
 test('historical record batches unique Feature blobs and preserves scenario roles and input order', async t => {
-  const { repo, output, git, base, args, run } = fixture(t);
+  const { repo, output, git, base, args } = fixture(t);
   const dir = '.bdd/modules/sample';
   fs.mkdirSync(path.join(repo, dir), { recursive: true });
   const first = dir + (process.platform === 'win32' ? '/[訂單] A.feature' : '/[訂單]\nA.feature');
@@ -946,7 +946,7 @@ test('historical record batches unique Feature blobs and preserves scenario role
   const legacyCalls = fs.readFileSync(trace, 'utf8').trim().split('\n').map(JSON.parse)
     .filter(event => event.event === 'start' && event.argv.includes('cat-file'));
   assert.equal(legacyCalls.length, 1);
-  const single = run(0, '--record', '--head', tested, '--base', tested, '--regression-scenarios', first + '::OR-01');
+  const single = await localVerification(t, repo, output)(0, '--record', '--head', tested, '--base', tested, '--regression-scenarios', first + '::OR-01');
   assert.deepEqual(single.scenarios, [{ path: first, blob: firstBlob, ids: ['OR-01'], role: 'regression' }]);
   const published = fs.readFileSync(path.join(output, 'verification.json'));
   const invalidLegacy = spawnSync(process.execPath, args('--record', '--head', tested, '--base', tested,
@@ -1121,8 +1121,8 @@ test('quality-plan retains the order of distinct paths with equal collation', t 
 });
 
 test('verification rejects invalid result counts before appending a round', async t => {
-  const { repo, output, run, args, base } = fixture(t);
-  const round = run(0, '--record', '--base', base, '--passed', '+3', '--failed', '1', '--blocked', '0');
+  const { repo, output, args, base } = fixture(t);
+  const round = await localVerification(t, repo, output)(0, '--record', '--base', base, '--passed', '+3', '--failed', '1', '--blocked', '0');
   assert.deepEqual(round.result, { passed: 3, failed: 1, blocked: 0, notRun: 0 });
   const file = path.join(output, 'verification.json');
   const saved = fs.readFileSync(file);
@@ -1141,15 +1141,16 @@ test('verification rejects invalid result counts before appending a round', asyn
 });
 
 test('verification records named engineering checks without feature files and keeps prior rounds unchanged', async t => {
-  const { repo, output, run, args, base } = fixture(t);
-  const previous = run(0, '--record', '--base', base);
+  const { repo, output, args, base } = fixture(t);
+  const verify = localVerification(t, repo, output);
+  const previous = await verify(0, '--record', '--base', base);
   assert.equal(Object.hasOwn(previous, 'engineeringChecks'), false);
-  const selected = run(0, '--record', '--base', base, '--engineering-check', 'CLI-01',
+  const selected = await verify(0, '--record', '--base', base, '--engineering-check', 'CLI-01',
     '--engineering-check', 'DB-02', '--passed', '2');
   assert.deepEqual(selected.engineeringChecks, ['CLI-01', 'DB-02']);
   assert.deepEqual(selected.scenarios, []);
   assert.equal(selected.result.passed, 2);
-  assert.match(run(1, '--check').reasons.join(' '), /工程檢查/);
+  assert.match((await verify(1, '--check')).reasons.join(' '), /工程檢查/);
   const file = path.join(output, 'verification.json');
   const saved = fs.readFileSync(file);
   assert.deepEqual(JSON.parse(saved).rounds, [previous, selected]);
@@ -1293,4 +1294,40 @@ test('verification-round expands a bound compact rerun receipt and rejects confl
   fs.writeFileSync(file, JSON.stringify({ rounds: [invalid] }));
   save({ ...receipt, roundSha256: createHash('sha256').update(JSON.stringify(invalid)).digest('hex') });
   await assert.rejects(run, /來源 commit SHA 無效：0/);
+});
+
+test('verification-round pins the complete round before projecting any part', t => {
+  const head = 'b'.repeat(40);
+  const round = { head, note:'initial', result:{passed:1} };
+  const read = t.mock.method(fs,'readFileSync',()=>Buffer.from(JSON.stringify({rounds:[round]})));
+  const log = t.mock.method(console,'log',()=>{});
+  const sha = createHash('sha256').update(JSON.stringify(round)).digest('hex').toUpperCase();
+  const get = (...args) => readVerificationRound(['--file','x','--head',head,'--index','0','--round-sha256',...args]);
+  assert.throws(()=>get('short'),/round-sha256/);
+  assert.throws(()=>get(sha,'--round-sha256',sha),/round-sha256/);
+  assert.equal(read.mock.callCount(),0);
+  get(sha,'--part','counts');
+  assert.equal(read.mock.callCount(),1);
+  round.note = 'changed';
+  assert.throws(()=>get(sha,'--part','counts'),/原輪次/);
+  assert.throws(()=>get(sha),/原輪次/);
+  assert.equal(log.mock.callCount(),1);
+});
+
+test('verification-round batches scoped IDs in source order and refuses partial matches', t => {
+  const head = 'a'.repeat(40);
+  const scenarios = [{path:'a',ids:['A']},{path:'b',ids:['A']},{path:'b',ids:['B']},{path:'a',ids:['A','B']}];
+  const read = t.mock.method(fs,'readFileSync',()=>Buffer.from(JSON.stringify({rounds:[{ head,scenarios }]})));
+  const log = t.mock.method(console,'log',()=>{});
+  const query = (...args) => readVerificationRound(['--file','x','--index','0','--head',head,'--part','scenarios', ...args]);
+  const a = ['--feature-path','a','--scenario','A'];
+  const b = ['--feature-path','b','--scenario','B'];
+  assert.throws(()=>query(...a,'--feature-path','b'),/scenario/);
+  assert.throws(()=>query('--scenario','B',...a,...b),/scenario/);
+  assert.equal(read.mock.callCount(),0);
+  query(...b,...a,...b);
+  assert.deepEqual(JSON.parse(log.mock.calls[0].arguments[0]).scenarios,[scenarios[0],scenarios[2],scenarios[3]]);
+  assert.equal(read.mock.callCount(),1);
+  assert.throws(()=>query(...a,...b,'--scenario','C'),/b C/);
+  assert.equal(log.mock.callCount(),1);
 });
