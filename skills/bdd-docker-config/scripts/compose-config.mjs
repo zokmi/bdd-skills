@@ -11,11 +11,11 @@ export function check(argsIn, runCompose = spawnSync) {
   const { values: v, tokens } = parseArgs({ args: argsIn, tokens: true, options: {
     file: { ...many, short: 'f' }, profile: many, 'env-file': many, 'project-directory': string,
     'project-name': { ...string, short: 'p' }, service: many, publish: many,
-    internal: { type: 'boolean' }, dependencies: { type: 'boolean' }, 'startup-order': { type: 'boolean' }, 'compose-bin': string, upstream: many, volume: many, image: many, 'expect-project': string,
+    internal: { type: 'boolean' }, dependencies: { type: 'boolean' }, 'startup-order': { type: 'boolean' }, 'compose-bin': string, upstream: many, volume: many, 'volume-ro': many, 'volume-rw': many, image: many, 'expect-project': string,
   } });
   const single = new Set();
   for (const { name } of tokens) {
-    if (['file', 'service', 'internal', 'profile', 'env-file', 'publish', 'upstream', 'volume', 'image'].includes(name)) continue;
+    if (['file', 'service', 'internal', 'profile', 'env-file', 'publish', 'upstream', 'volume', 'volume-ro', 'volume-rw', 'image'].includes(name)) continue;
     if (single.has(name)) throw new Error('Repeated Compose option: --' + name);
     single.add(name);
   }
@@ -27,7 +27,7 @@ export function check(argsIn, runCompose = spawnSync) {
   let index = 0;
   for (const { name, value } of tokens) {
     if (name === 'service') current = groups[index++];
-    if (!['internal', 'publish', 'upstream', 'volume', 'image'].includes(name)) continue;
+    if (!['internal', 'publish', 'upstream', 'volume', 'volume-ro', 'volume-rw', 'image'].includes(name)) continue;
     if (!current) throw new Error('Place --service before its options in batch mode');
     if (name === 'image') {
       if (current.image !== undefined || !value || /[\s\x00-\x1f]/.test(value)) throw new Error('Invalid or repeated image');
@@ -193,12 +193,14 @@ function validate(v, endpoints) {
     endpoints.add(endpoint);
   }
   const mounts = new Map();
-  for (const input of v.volume ?? []) {
-    const match = /^([a-zA-Z0-9][a-zA-Z0-9_.-]*)=(\/[^\x00-\x1f]*)$/.exec(input);
-    if (!match) throw new Error('Expected --volume NAME=/container/path');
-    const [, volume, target] = match;
-    if (mounts.has(target)) throw new Error('Repeated volume target');
-    mounts.set(target, volume);
+  for (const [option, readOnly] of [['volume', undefined], ['volume-ro', true], ['volume-rw', false]]) {
+    for (const input of v[option] ?? []) {
+      const match = /^([a-zA-Z0-9][a-zA-Z0-9_.-]*)=(\/[^\x00-\x1f]*)$/.exec(input);
+      if (!match) throw new Error('Expected --volume NAME=/container/path');
+      const [, volume, target] = match;
+      if (mounts.has(target)) throw new Error('Repeated volume target');
+      mounts.set(target, { volume, readOnly });
+    }
   }
   v.mounts = mounts;
   const upstreams = new Map();
@@ -229,8 +231,12 @@ function inspect(config, v) {
     for (const mount of service.volumes) {
       if (!v.mounts.has(mount?.target)) continue;
       const { target, source, type } = mount;
+      const { volume, readOnly } = v.mounts.get(target);
+      if (readOnly !== undefined && (mount.read_only === undefined ? false : mount.read_only) !== readOnly) {
+        throw new Error('Unexpected volume access mode');
+      }
       if (seen.has(target) || type !== 'volume' || typeof source !== 'string' ||
-          !Object.hasOwn(config.volumes, source) || config.volumes[source]?.name !== v.mounts.get(target)) {
+          !Object.hasOwn(config.volumes, source) || config.volumes[source]?.name !== volume) {
         throw new Error('Named volume differs from expected storage');
       }
       seen.add(target);

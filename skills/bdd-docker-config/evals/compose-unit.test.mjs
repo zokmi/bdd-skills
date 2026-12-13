@@ -72,6 +72,14 @@ test('bind expected physical volume names to exact container paths before accept
     services: { ui: { volumes } }, volumes: { alias: { name } },
   }) });
   assert.equal(check(args, render([spec])).service, 'ui');
+  const mode = flag => [...base, flag, 'existing=/data'];
+  assert.ok(check(mode('--volume-rw'), render([spec])));
+  assert.ok(check(mode('--volume-ro'), render([{ ...spec, read_only: true }])));
+  assert.throws(() => check(mode('--volume-ro'), render([spec])), /access mode/);
+  for (const read_only of [true, 'false', null]) {
+    assert.throws(() => check(mode('--volume-rw'), render([{ ...spec, read_only }])), /access mode/);
+  }
+  assert.throws(() => check([...args, '--volume-ro', 'existing=/data'], render([spec])), /Repeated/);
   assert.throws(() => check(args, render([spec], 'newproject_alias')), /volume differs/);
   for (const volumes of [[], [spec, spec], [{ ...spec, target: '/other' }], [{ ...spec, type: 'bind' }], [{ ...spec, source: 'missing' }]]) {
     assert.throws(() => check(args, render(volumes)), /volume/);
