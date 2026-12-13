@@ -14,6 +14,11 @@ function existingFile(input, label, cwd) {
   return file;
 }
 
+function containsPath(parent, child) {
+  const relative = path.relative(parent, child);
+  return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep);
+}
+
 const singleOptions = {
   ports: { type: 'string', multiple: true }, 'output-dir': { type: 'string' },
   'reuse-endpoints': { type: 'string' },
@@ -61,9 +66,9 @@ async function prepare(values, cwd) {
   if (manifest && fs.lstatSync(manifest, { throwIfNoEntry: false })) throw new Error('Manifest already exists: ' + manifest);
   // mkdir(output, recursive) creates output and its ancestors, but not an unrelated manifest directory.
   if (manifest) {
+    if (containsPath(manifest, output)) throw new Error('Manifest file would be an output directory: ' + manifest);
     const parent = path.dirname(manifest);
-    const relative = path.relative(parent, output);
-    if ((path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep)) &&
+    if (!containsPath(parent, output) &&
         !fs.statSync(parent, { throwIfNoEntry: false })?.isDirectory()) throw new Error('Manifest directory does not exist: ' + parent);
   }
   const existingOutput = fs.statSync(output, { throwIfNoEntry: false });

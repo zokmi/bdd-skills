@@ -17,7 +17,7 @@ function validateIsolation({ isolationId, preflight }) {
   }
 }
 
-async function startProbe(manifest) {
+async function startProbe(manifest, timeoutMs = 60000) {
   validateIsolation(manifest);
   const { isolationId, preflight: { ip } } = manifest;
   const route = '/bdd-cli-probe/' + randomUUID();
@@ -48,7 +48,7 @@ async function startProbe(manifest) {
     server.once('error', reject);
     server.listen(0, ip, resolve);
   });
-  timeout = setTimeout(close, 60000);
+  timeout = setTimeout(close, timeoutMs);
   const { port } = server.address();
   return { ready: { status: 'ready', isolationId, ip, port, url: 'http://localhost:' + port + route }, matched, close };
 }

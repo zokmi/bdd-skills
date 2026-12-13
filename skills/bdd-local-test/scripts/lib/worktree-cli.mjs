@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import { readManifest, startProbe, validateIsolation } from '../probe-cli-route.mjs';
 
 const execute = promisify(execFile);
+const cliTimeoutMs = 90000;
 
 function launchSpec(cliPath) {
   if (cliPath !== undefined) {
@@ -42,7 +43,7 @@ async function executePlaywright(command, prefix, sessionName, cwd, args) {
   let stdout;
   try {
     ({ stdout } = await execute(command, [...prefix, '-s=' + sessionName, ...args, '--json'], {
-      cwd, windowsHide: true, maxBuffer: 16 * 1024 * 1024, timeout: 90000,
+      cwd, windowsHide: true, maxBuffer: 16 * 1024 * 1024, timeout: cliTimeoutMs,
       env: { ...process.env, NO_UPDATE_NOTIFIER: '1' },
     }));
   } catch (error) {
@@ -105,23 +106,22 @@ export async function openWorktreeCli(manifest, { cliPath = manifest?.cliPath } 
     if (browsers.some(browser => browser.name === isolationId)) {
       throw new Error('The prepared Playwright CLI session is already open: ' + isolationId);
     }
+    // The challenge must stay available during a cold Chromium launch.
+    const probe = await startProbe(manifest, cliTimeoutMs);
     try {
-      await run('open', '--config=' + configPath);
-      const probe = await startProbe(manifest);
-      try {
-        await run('goto', probe.ready.url);
-        const matched = await probe.matched;
-        if (!matched) throw new Error('Playwright CLI did not reach the allocated localhost IP');
-        if (storageState) await run('state-load', storageState);
-        return { run: sessionRun, close: async () => { await close(); }, closed: () => closed, probe: { ready: probe.ready, matched } };
-      } finally {
-        probe.close();
-      }
+      // Use the first navigation for the challenge, before loading any private state.
+      await run('open', probe.ready.url, '--config=' + configPath);
+      const matched = await probe.matched;
+      if (!matched) throw new Error('Playwright CLI did not reach the allocated localhost IP');
+      if (storageState) await run('state-load', storageState);
+      return { run: sessionRun, close: async () => { await close(); }, closed: () => closed, probe: { ready: probe.ready, matched } };
     } catch (error) {
       try { await close(); }
       catch (cleanupError) { throw new AggregateError([error, cleanupError],
         error.message + '; Playwright CLI cleanup also failed: ' + cleanupError.message); }
       throw error;
+    } finally {
+      probe.close();
     }
   } finally {
     fs.unlinkSync(lockPath);

@@ -219,6 +219,8 @@ test('worktree preparation rejects invalid inputs before creating output', async
     [['--ports', '0'], /1\.\.65535/],
     [['--brief'], /--brief requires --manifest/],
     [['--manifest', manifest], /Manifest already exists/],
+    [['--manifest', output], /Manifest file would be an output directory/],
+    [['--manifest', output, '--output-dir', path.join(output, 'nested')], /Manifest file would be an output directory/],
     [['--manifest', path.join(dir, 'absent', 'new.json')], /Manifest directory/],
     [['--output-dir', empty], /Output must be a directory/],
   ]) {
@@ -226,6 +228,11 @@ test('worktree preparation rejects invalid inputs before creating output', async
     assert.equal(fs.existsSync(output), false);
   }
   assert.equal(fs.readFileSync(manifest, 'utf8'), original);
+  const source = { root: dir, isWorktree: false, isolated: true, slot: 9, ip: '127.0.0.9',
+    chromiumArg: '--host-resolver-rules=MAP localhost 127.0.0.9', registryPath: path.join(dir, 'other-registry') };
+  assert.throws(() => existingSlot(dir, { ...source, ip: '127.0.0.10' }), /isolation/);
+  assert.throws(() => existingSlot(dir, { ...source, chromiumArg: '' }), /resolver/);
+  assert.throws(() => existingSlot(dir, source), /different registry/);
   assert.equal(fs.existsSync(trace), false);
 });
 
@@ -331,7 +338,8 @@ test('single and batch sessions reuse the owner service endpoint with private br
   await listen(owner.preflight.ip, effectivePort);
 
   const reuse = ['--reuse-endpoints', path.relative(checkout, ownerFile)];
-  const single = await prepare(checkout, ...reuse, '--output-dir', 'single');
+  const single = await localCommand(t, checkout, path.join(f.root, 'registry'), prepareWorktreeCli,
+    [...reuse, '--output-dir', 'single']);
   const batchFile = path.join(f.root, 'sessions.json');
   const consumerState = path.join(checkout, 'consumer-state.json');
   fs.writeFileSync(consumerState, '{}');
@@ -395,7 +403,8 @@ test('worktree preparation isolates sessions and uses a bindable port on collisi
   fs.writeFileSync(installed, '// fixture');
   const output = path.join(fixture.root, 'output');
   const prepare = (checkout, ports, ...rest) =>
-    fixture.bdd(checkout, 'prepare-worktree-cli', '--ports', ports, '--output-dir', output, ...rest);
+    localCommand(t, checkout, path.join(fixture.root, 'registry'), prepareWorktreeCli,
+      ['--ports', ports, '--output-dir', output, ...rest]);
   const local = (command, ...args) => localCommand(t, a, path.join(fixture.root, 'registry'), command, args);
   const manifest = path.join(output, 'prepared.json');
   const configured = await prepare(a, '4200,5000', '--storage-state', state, '--cli-path', installed, '--manifest', manifest);
@@ -445,7 +454,7 @@ test('worktree preparation isolates sessions and uses a bindable port on collisi
   assert.deepEqual(receipt.effectivePorts, [mapping.effectivePort]);
   assert.ok(mapping.effectivePort > 0);
   await listen(receipt.ip, mapping.effectivePort);
-  const fixed = await fixture.bdd(a, 'loopback-slot', '--ports', [port, port].join(','), '--keep-original-ports');
+  const fixed = await local(loopbackCommand, '--ports', [port, port].join(','), '--keep-original-ports');
   assert.deepEqual(fixed.portMappings, [{ originalPort: port, effectivePort: port }]);
   assert.equal(fixed.occupied.filter(listener => listener.pid === process.pid && listener.port === port).length, 2);
   assert.equal(owner.address().port, port);

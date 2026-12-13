@@ -139,7 +139,7 @@ async function reserve(info, registry, listeners, ports) {
       ? JSON.stringify({ ...data, leases: live }, null, 2) : null;
     // Reusing a lease still needs today's socket table. Its lock holder already
     // has the native listener reader, so a second helper process is unnecessary.
-    const occupied = ports.length ? await occupiedPorts('127.0.0.' + slot, ports, await listeners(readListeners), readNames) : [];
+    const occupied = ports.requested.size ? await occupiedPorts('127.0.0.' + slot, ports, await listeners(readListeners), readNames) : [];
     // Only the owner of both OS locks may publish the reservation and marker.
     if (registryJson !== null || existing === null) await publish({ gitDir, registryJson, slot: existing === null ? slot : null });
     return { slot, occupied };
@@ -164,30 +164,35 @@ export function existingSlot(cwd, source) {
   if (!source || typeof source.root !== 'string' || !path.isAbsolute(source.root)) {
     throw new Error('Endpoint manifest belongs to a different worktree.');
   }
+  const { slot, isolated } = source;
+  if (typeof isolated !== 'boolean' || (isolated ? !validSlot(slot) : source.isWorktree || slot !== 1 || source.registryPath !== null) ||
+      source.ip !== '127.0.0.' + slot) throw new Error('Endpoint manifest does not match the worktree isolation.');
+  const registryPath = isolated ? registryFile(cwd) : null;
+  if (source.chromiumArg !== resolverArg(isolated, source.ip)) throw new Error('Source resolver does not match the endpoint IP.');
+  if (isolated && (typeof source.registryPath !== 'string' || !path.isAbsolute(source.registryPath) ||
+      path.relative(registryPath, source.registryPath) !== '')) throw new Error('The source worktree slot uses a different registry.');
   const info = worktreeInfo(cwd);
   if (source.isWorktree !== info.isWorktree || (source.root !== info.root &&
       path.relative(fs.realpathSync.native(source.root), fs.realpathSync.native(info.root)) !== '')) {
     throw new Error('Endpoint manifest belongs to a different worktree.');
   }
-  const { slot, isolated } = source;
-  if (typeof isolated !== 'boolean' || (isolated ? !validSlot(slot) : info.isWorktree || slot !== 1 || source.registryPath !== null) ||
-      source.ip !== '127.0.0.' + slot) throw new Error('Endpoint manifest does not match the worktree isolation.');
-  const registryPath = isolated ? registryFile(cwd) : null;
-  const details = slotDetails(info, isolated, registryPath, slot);
-  if (details.chromiumArg !== source.chromiumArg) throw new Error('Source resolver does not match the endpoint IP.');
   if (isolated) {
-    if (!path.isAbsolute(source.registryPath ?? '') || path.relative(registryPath, source.registryPath) !== '' ||
-        readRegistry(registryPath).slotOwners.get(slot) !== dirKey(info.gitDir) ||
-        registeredSiblings(info.commonDir, dirKey(info.gitDir), readSlot).has(slot)) {
+    const own = dirKey(info.gitDir);
+    if (readRegistry(registryPath).slotOwners.get(slot) !== own ||
+        registeredSiblings(info.commonDir, own, readSlot).has(slot)) {
       throw new Error('The source worktree slot is no longer registered to this checkout.');
     }
   }
-  return details;
+  return slotDetails(info, isolated, registryPath, slot);
+}
+
+function resolverArg(isolated, ip) {
+  return isolated ? '--host-resolver-rules=MAP localhost ' + ip : '';
 }
 
 function slotDetails(info, isolated, registryPath, slot) {
   const ip = '127.0.0.' + slot;
-  const chromiumArg = isolated ? '--host-resolver-rules=MAP localhost ' + ip : '';
+  const chromiumArg = resolverArg(isolated, ip);
   const profile = path.join(os.tmpdir(), 'bdd-chrome-slot' + slot);
   return {
     slot, ip, isWorktree: info.isWorktree, isolated, registryPath, root: info.root, chromiumArg,
@@ -237,6 +242,7 @@ async function mapPorts(ip, requested, occupied, fixedPorts) {
 export async function allocateSlot({ cwd = '.', ports = [], isolate = false, keepOriginalPorts = false, keepPorts } = {}) {
   const portList = parsePorts(ports);
   const requested = new Set(portList);
+  const selection = { portList, requested };
   const fixedPorts = new Set(parsePorts(keepPorts));
   if (keepPorts !== undefined && !fixedPorts.size) throw new Error('Expected a port for --keep-port.');
   for (const port of fixedPorts) {
@@ -250,9 +256,9 @@ export async function allocateSlot({ cwd = '.', ports = [], isolate = false, kee
   let slot = 1, occupied = [];
   if (isolated) {
     registryPath = registryFile(cwd);
-    ({ slot, occupied } = await reserve(info, registryPath, listeners, portList));
+    ({ slot, occupied } = await reserve(info, registryPath, listeners, selection));
   } else if (portList.length) {
-    occupied = await occupiedPorts('127.0.0.1', portList, await listeners(), processNames);
+    occupied = await occupiedPorts('127.0.0.1', selection, await listeners(), processNames);
   }
   const details = slotDetails(info, isolated, registryPath, slot);
   const portMappings = await mapPorts(details.ip, requested, occupied, isolated && !keepOriginalPorts ? fixedPorts : requested);
@@ -261,8 +267,8 @@ export async function allocateSlot({ cwd = '.', ports = [], isolate = false, kee
   };
 }
 
-async function occupiedPorts(ip, ports, listeners, namesFor) {
-  const requested = new Set(ports), byPort = new Map(), pids = new Set();
+async function occupiedPorts(ip, { portList, requested }, listeners, namesFor) {
+  const byPort = new Map(), pids = new Set();
   for (const listener of listeners) {
     if (!requested.has(listener.port) || (listener.address !== ip && listener.address !== '0.0.0.0' && listener.address !== '::')) continue;
     if (!byPort.has(listener.port)) byPort.set(listener.port, []);
@@ -272,7 +278,8 @@ async function occupiedPorts(ip, ports, listeners, namesFor) {
   if (!pids.size) return [];
   const names = await namesFor([...pids]);
   const occupied = [];
-  for (const port of ports) {
+  // Preserve duplicate requests in the receipt while resolving each listener only once.
+  for (const port of portList) {
     const matches = byPort.get(port);
     if (matches) for (const listener of matches) occupied.push({ ...listener, process: names.get(listener.pid) ?? null });
   }
