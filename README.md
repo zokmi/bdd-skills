@@ -20,6 +20,7 @@ codex plugin add bdd-skills@zokmi-bdd-skills
 ```
 
 Preview the [read-only run queries](skills/bdd-local-test/references/run-query.md) with `run status` or `run next`. These commands inspect a local batch without claiming work.
+For coordinated batches, use [local reservations and recovery](skills/bdd-local-test/references/run-coordination.md).
 
 ## Prerequisites
 

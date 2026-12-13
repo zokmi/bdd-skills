@@ -1,6 +1,6 @@
 # BDD Skills v5.0 新功能規劃
 
-2026-12-13 草案，基準為 v4.24.2。下列介面、里程碑與數字都是提案，尚未實作或量測。
+2026-12-13 草案，基準為 v4.24.2。M1 [唯讀查詢](../skills/bdd-local-test/references/run-query.md)及 M2 [本機並行調度與中斷恢復](../skills/bdd-local-test/references/run-coordination.md)已提供選用實作。M3 實測、切換和效能指標仍待驗證。
 
 ## 使用者要得到的答案
 

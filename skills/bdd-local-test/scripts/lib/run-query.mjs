@@ -1,3 +1,4 @@
+import { coordinate, overlay, recovery } from './run-coordination.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -63,10 +64,11 @@ function timestamp(value) {
   return Date.parse(value);
 }
 
-function readSnapshot(file, plan, now) {
+function readSnapshot(file, plan, now, context) {
   if (!stat(file)) return { reason: 'missing-observation' };
   if (!stat(file).isFile()) throw Error('Expected a regular run-state.json');
   const state = parseContractJson(fs.readFileSync(file), file);
+  context.coordination = state?.coordination;
   if (state?.contractVersion !== 1 || state.runId !== plan.runId || !Array.isArray(state.groups)) {
     throw Error('Invalid run-state.json or runId mismatch');
   }
@@ -143,7 +145,7 @@ function classify(plan, group, entry, snapshot) {
   return stop(row, 'ready', 'confirmed');
 }
 
-function schedule(plan, entries, snapshot) {
+function schedule(plan, entries, snapshot, coordinated) {
   const rows = new Map();
   const holders = new Map();
   const sessions = new Map();
@@ -195,7 +197,7 @@ function schedule(plan, entries, snapshot) {
     }
     if (row.status === 'ready') {
       row.item = firstItem(g);
-      reserve(a);
+      if (!coordinated) reserve(a);
     }
   }
   return [...rows.values()];
@@ -207,7 +209,8 @@ function hashFile(file) {
   return digest(fs.readFileSync(file));
 }
 
-export function inspectRun(dir, runId) {
+function loadRun(dir, runId, runningGroup) {
+  const context = {};
   const root = fs.realpathSync.native(dir);
   const files = discover(root);
   const entries = new Map();
@@ -229,7 +232,9 @@ export function inspectRun(dir, runId) {
   const ids = new Set(plan.groups.map(g => g.groupId));
   const issues = compareApprovedPlan(plan, records);
   checkDependencies(ids, records, issues);
-  const snapshot = readSnapshot(snapshotFile, plan, Date.now());
+  const snapshot = readSnapshot(snapshotFile, plan, Date.now(), context);
+  const running = snapshot.groups?.get(runningGroup);
+  if (running?.activity === 'running') running.activity = 'idle';
   let reason;
   if (plan.contractVersion !== 3) reason = 'legacy-plan';
   else if (issues.length) reason = 'invalid-dispatch';
@@ -238,7 +243,7 @@ export function inspectRun(dir, runId) {
   const groups = reason ? plan.groups.map(({ groupId }) => ({
     groupId, attempt: entries.get(groupId)?.attempt ?? null, status: 'unknown',
     reason: entries.has(groupId) ? reason : 'missing-assignment',
-  })) : schedule(plan, entries, snapshot);
+  })) : schedule(plan, entries, snapshot, context.coordination);
   checkPlanBeforePublication(plan);
   if (initial !== hashFile(snapshotFile) || Date.now() >= snapshot.expires ||
       JSON.stringify(files) !== JSON.stringify(discover(root)) ||
@@ -256,28 +261,42 @@ export function inspectRun(dir, runId) {
         ? entries.get(row.owner)?.file : snapshotFile;
     }
   }
+  const report = { runId, approvedPlanSha256: plan.reference.sha256, groups,
+    ...(reason && { issue: reason }), ...(issues.length && { firstIssue: issues[0] }) };
+  return { ...context, root, report, entries, snapshot };
+}
+
+export function inspectRun(dir, runId) {
+  const context = loadRun(dir, runId);
+  const { report } = context;
+  const { groups } = report;
+  if (context.coordination !== undefined) {
+    overlay(context);
+    report.coordinationEnabled = context.coordination.version === 1 && context.coordination.allParticipants === true;
+  }
   const counts = {};
   for (const row of groups) counts[row.status] = (counts[row.status] ?? 0) + 1;
-  return { runId, approvedPlanSha256: plan.reference.sha256, counts, groups,
-    ...(reason && { issue: reason }), ...(issues.length && { firstIssue: issues[0] }) };
+  return { ...report, counts };
 }
 
 export function runQuery([action, ...args]) {
+  if (!['status', 'next', 'resume'].includes(action)) return coordinate(action, args, loadRun);
   const string = { type: 'string' };
   const { values, tokens } = parseArgs({ args, tokens: true, options: {
-    dir: string, 'run-id': string, group: string, brief: { type: 'boolean' },
+    dir: string, 'run-id': string, group: string, preview: { type: 'boolean' }, brief: { type: 'boolean' },
   } });
-  requireUniqueReceiptOptions(tokens, ['dir', 'run-id', 'group', 'brief']);
-  if (!['status', 'next'].includes(action) || !values.dir?.trim() || !values['run-id']?.trim() ||
-      (values.group !== undefined && !values.group.trim()) || (action === 'next' && values.brief)) {
-    throw Error('run status --dir DIR --run-id ID [--brief] [--group ID] | run next --dir DIR --run-id ID [--group ID]');
+  requireUniqueReceiptOptions(tokens, ['dir', 'run-id', 'group', 'brief', 'preview']);
+  if ((action === 'resume') !== Boolean(values.preview) || !values.dir?.trim() || !values['run-id']?.trim() ||
+      (values.group !== undefined && !values.group.trim()) || (action !== 'status' && values.brief)) {
+    throw Error('run resume --preview | run status --dir DIR --run-id ID [--brief] [--group ID] | run next --dir DIR --run-id ID [--group ID]');
   }
   const { groups, ...header } = inspectRun(values.dir, values['run-id']);
   const selected = values.group ? groups.filter(g => g.groupId === values.group) : groups;
   if (!selected.length) throw Error('Unknown group: ' + values.group);
   const first = selected.find(g => g.status === 'ready');
   const waiting = selected.find(g => !['completed', 'running'].includes(g.status)) ?? selected.find(g => g.status === 'running');
-  const output = action === 'next' ? { next: first ?? null, ...(!first && { reason: waiting?.reason ?? 'completed', group: waiting }) }
+  const output = action === 'resume' ? { preview: selected.map(row => recovery(row, header.coordinationEnabled)) }
+    : action === 'next' ? { next: first ?? null, ...(!first && { reason: waiting?.reason ?? 'completed', group: waiting }) }
     : values.brief ? { firstReady: first?.groupId ?? null,
       firstGap: waiting && waiting.status !== 'running' ? { groupId: waiting.groupId, reason: waiting.reason } : null }
     : { groups: selected };

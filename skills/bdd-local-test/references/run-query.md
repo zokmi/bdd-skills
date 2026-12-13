@@ -53,3 +53,5 @@ node "<skill 目錄>/scripts/bdd.mjs" run next --dir "<派工根目錄>" --run-i
 | unknown | 找回派工原件或更新觀察。候選變動重新送審。舊版清單保留原件，禁止推定就緒。 |
 | unverified / incomplete | 查結果、驗證紀錄與證據，再依[採納規則](parallel-summary.md)處理。部分通過不解除整組依賴。 |
 | completed | 已通過該組結構檢查並核實完成。整輪仍需彙總及獨立審核。 |
+
+跨客戶端接手用 `run resume --preview` 查看建議。需要取得執行權或處理 interrupted 時，依[M2 本機並行調度與續測](run-coordination.md)操作。

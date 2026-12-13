@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { fork, execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { inspectRun } from '../scripts/lib/run-query.mjs';
+import { initRegistry, readRegistry } from '../scripts/lib/run-registry.mjs';
+import { inspectRun, runQuery } from '../scripts/lib/run-query.mjs';
 import { contractExample } from './contract-example.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
@@ -241,4 +243,226 @@ test('run never releases a shared writer from a reported pass alone', t => {
   const rows = f.inspect().groups;
   assert.equal(rows[1].status, 'unverified');
   assert.equal(rows[2].reason, 'dependency');
+});
+
+
+function coordinated(t) {
+  const f = fixture(t);
+  const previous = process.env.BDD_RUN_REGISTRY_DIR;
+  t.after(() => {
+    if (previous === undefined) delete process.env.BDD_RUN_REGISTRY_DIR;
+    else process.env.BDD_RUN_REGISTRY_DIR = previous;
+  });
+  const writer = f.assignments[1];
+  const data = { id: 'order', type: 'data', owner: 'create', access: 'exclusive-write' };
+  writer.resources.push(data);
+  writer.dataScope.push(data.id);
+  f.state.groups[1].readyResources.push(data.id);
+  f.state.groups[1].activity = 'idle';
+  function initialize(dir) {
+    process.env.BDD_RUN_REGISTRY_DIR = dir;
+    f.state.coordination = { ...initRegistry(), version: 1, allParticipants: true,
+      targets: { 'api-5410': 'api:localhost:5000', 'product-P': 'catalog:tenant:product-p', order: 'orders:tenant:business-key' } };
+    f.save();
+  }
+  initialize(path.join(f.root, 'registry'));
+  function args(action, i, ...extra) {
+    return [action, '--dir', f.root, '--run-id', f.plan.runId, '--group', f.assignments[i].groupId,
+      ...(action === 'claim' ? ['--assignment-sha256', f.state.groups[i].assignmentSha256] : []), ...extra];
+  }
+  function call(action, i, ...extra) {
+    let output;
+    const log = t.mock.method(console, 'log', v => { output = JSON.parse(v); });
+    try {
+      assert.equal(runQuery(args(action, i, ...extra)), 0);
+      return output;
+    } finally { log.mock.restore(); }
+  }
+  return { ...f, call, args, initialize, writer, registry: () => readRegistry(f.state.coordination.registryId) };
+}
+
+test('M2 independent shared readers coexist, replay never grants again and finish verifies the submitted attempt', t => {
+  const f = coordinated(t);
+  const writer = f.call('claim', 1);
+  const flags = ['--claim-id', writer.claimId];
+  assert.throws(() => f.call('claim', 1), /claimed/);
+  const first = f.call('claim', 0);
+  assert.notEqual(first.claimId, writer.claimId);
+  assert.throws(() => f.call('start', 0, ...flags), /does not belong/);
+  f.call('start', 1, ...flags);
+  assert.throws(() => f.call('start', 1, ...flags), /transition/);
+  assert.throws(() => f.call('finish', 1, ...flags), /completion/);
+  f.complete();
+  assert.notEqual(f.inspect().groups[2].status, 'ready');
+  f.call('finish', 1, ...flags);
+  assert.equal(f.inspect().groups[2].status, 'ready');
+  assert.throws(() => f.call('finish', 1, ...flags), /closed/);
+  assert.equal(f.registry().sequence, 5);
+});
+
+test('M2 interrupted create requires business-key reconciliation and a full stop receipt before handoff', t => {
+  const f = coordinated(t);
+  const { claimId } = f.call('claim', 1);
+  const flags = ['--claim-id', claimId];
+  f.call('start', 1, ...flags);
+  const operation = 'c'.repeat(64);
+  const begin = () => f.call('begin-write', 1, ...flags, '--resource', 'order', '--operation', operation);
+  f.state.groups[1].activity = 'running';
+  f.save();
+  let orders = 0;
+  begin();
+  orders++;
+  assert.throws(() => { begin(); orders++; }, /already recorded/);
+  const before = f.registry().sequence;
+  const preview = f.run('resume', '--preview', '--group', 'create');
+  assert.equal(preview.status, 0, preview.stderr);
+  assert.equal(JSON.parse(preview.stdout).preview[0].action, 'verify-write');
+  assert.equal(f.registry().sequence, before);
+  f.call('interrupt', 1, ...flags);
+  const folder = f.folder(f.writer);
+  f.complete();
+  const proof = { contractVersion: 1, requestId: claimId, groupId: 'create', attempt: 1, runId: f.plan.runId,
+    resources: f.writer.resources.map(({ id }) => ({ id, released: true })), testProcessesStopped: true,
+    savedResult: 'coordination/attempt-1/result.json', reason: 'checked processes and resources' };
+  const release = () => f.call('release', 1, ...flags);
+  const stop = path.join(folder, 'resource-release.json');
+  write(stop, proof);
+  assert.throws(release, /unresolved/);
+  const evidence = 'lookup.json';
+  const evidenceSha256 = write(path.join(folder, evidence), { matches: orders });
+  const reply = { operation, claimId, checked: true, evidence, evidenceSha256, outcome: 'committed' };
+  const record = path.join(folder, 'write-' + operation + '.json');
+  write(record, { ...reply, evidenceSha256: '0'.repeat(64) });
+  assert.throws(() => f.call('resolve-write', 1, ...flags), /evidence/);
+  write(record, reply);
+  f.call('resolve-write', 1, ...flags);
+  write(stop, { ...proof, requestId: 'another' });
+  assert.throws(release, /confirmation/);
+  write(stop, { ...proof, resources: [] });
+  assert.throws(release, /resource release/);
+  write(stop, proof);
+  release();
+  assert.throws(() => f.call('claim', 1), /new-attempt/);
+  f.writer.attempt = f.state.groups[1].attempt = 2;
+  f.state.groups[1].activity = 'idle';
+  f.save();
+  const next = f.call('claim', 1);
+  const newFlags = ['--claim-id', next.claimId];
+  f.call('start', 1, ...newFlags);
+  assert.throws(() => {
+    f.call('begin-write', 1, ...newFlags, '--resource', 'order', '--operation', operation);
+    orders++;
+  }, /already recorded/);
+  assert.equal(orders, 1);
+});
+
+test('M2 refuses stale versions, mixed coordination, missing targets and inactive snapshots', t => {
+  const f = coordinated(t);
+  f.state.coordination.allParticipants = false;
+  f.save();
+  assert.throws(() => f.call('claim', 0), /participation/);
+  f.state.coordination.allParticipants = true;
+  const target = f.state.coordination.targets.order;
+  delete f.state.coordination.targets.order;
+  f.save();
+  assert.throws(() => f.call('claim', 1), /Missing shared target/);
+  f.state.coordination.targets.order = target;
+  f.save();
+  const { claimId } = f.call('claim', 1);
+  f.writer.target.serviceVersion = 'v2';
+  f.state.groups[1].serviceVersion = 'v2';
+  for (const a of f.assignments) a.target.serviceVersion = 'v2';
+  f.save();
+  assert.throws(() => f.call('start', 1, '--claim-id', claimId), /binding changed/);
+  assert.equal(f.inspect().groups[1].reason, 'claim-drift');
+  f.state.validUntil = f.state.observedAt;
+  f.save();
+  assert.throws(() => f.call('claim', 0), /Not ready/);
+  assert.equal(f.registry().sequence, 2);
+});
+
+test('M2 separate runs with different local IDs cannot take the same physical writer', t => {
+  const f = coordinated(t);
+  f.call('claim', 1);
+  const second = fixture(t);
+  second.plan.runId += '-second';
+  second.state.runId = second.plan.runId;
+  const sha = write(path.join(second.root, 'approved-plan.json'), second.plan);
+  second.state.approvedPlanSha256 = sha;
+  for (const a of second.assignments) {
+    a.runId = second.plan.runId;
+    a.approvedPlan.sha256 = sha;
+    a.browser.isolationId += '-second';
+  }
+  second.state.coordination = structuredClone(f.state.coordination);
+  second.state.coordination.targets['product-P'] = second.state.coordination.targets.order;
+  second.state.groups[1].activity = 'idle';
+  second.save();
+  assert.equal(second.inspect().groups[0].reason, 'target-busy');
+});
+
+test('M2 two-process claim race grants exactly one reservation per round', { timeout: 180000 }, async t => {
+  const f = coordinated(t);
+  const workers = await Promise.all([0, 1].map(async () => {
+    const worker = fork(fileURLToPath(new URL('./run-claim-worker.mjs', import.meta.url)), [], {
+      execArgv: [], windowsHide: true,
+    });
+    t.after(() => worker.kill());
+    await once(worker, 'message');
+    return worker;
+  }));
+  const rounds = process.env.BDD_CLAIM_STRESS === '1' ? 100 : 2;
+  for (let i = 0; i < rounds; i++) {
+    f.initialize(path.join(f.root, 'round-' + i));
+    const results = await Promise.all(workers.map(async worker => {
+      const reply = once(worker, 'message');
+      worker.send({ dir: process.env.BDD_RUN_REGISTRY_DIR, args: f.args('claim', 1) });
+      return (await reply)[0];
+    }));
+    assert.equal(results.filter(r => r.won).length, 1, JSON.stringify(results));
+    assert.match(results.find(r => !r.won).error, /Registry changed|claimed/);
+    assert.equal(f.registry().sequence, 2);
+  }
+});
+
+test('M2 a negative lookup cannot reopen a write while the original process might still be running', t => {
+  const f = coordinated(t);
+  const { claimId } = f.call('claim', 1);
+  const flags = ['--claim-id', claimId];
+  f.call('start', 1, ...flags);
+  const operation = 'a'.repeat(64);
+  f.call('begin-write', 1, ...flags, '--resource', 'order', '--operation', operation);
+  const folder = f.folder(f.writer);
+  const evidence = 'lookup.json';
+  const evidenceSha256 = write(path.join(folder, evidence), { matches: 0 });
+  write(path.join(folder, 'write-' + operation + '.json'),
+    { operation, claimId, evidence, evidenceSha256, checked: true, outcome: 'absent' });
+  const resolve = () => f.call('resolve-write', 1, ...flags);
+  assert.throws(resolve, /Confirm stop/);
+  f.call('interrupt', 1, ...flags);
+  assert.throws(resolve, /resource-release/);
+  assert.equal(f.registry().writes.get(operation), 'pending');
+  f.complete();
+  write(path.join(folder, 'resource-release.json'), {
+    contractVersion: 1, requestId: claimId, groupId: 'create', attempt: 1, runId: f.plan.runId,
+    resources: f.writer.resources.map(({ id }) => ({ id, released: true })), testProcessesStopped: true,
+    savedResult: 'coordination/attempt-1/result.json', reason: 'stopped and checked',
+  });
+  resolve();
+  assert.equal(f.registry().writes.has(operation), false);
+  assert.equal(f.inspect().groups[1].reason, 'confirm-stop');
+});
+
+test('M2 changes to shared targets and damage to the latest event stop handoff', t => {
+  const f = coordinated(t);
+  const { claimId } = f.call('claim', 1);
+  f.state.coordination.targets.order = 'another-tenant:order';
+  f.save();
+  assert.equal(f.inspect().groups[1].reason, 'claim-drift');
+  assert.throws(() => f.call('start', 1, '--claim-id', claimId), /binding changed/);
+  const latest = path.join(f.registry().dir, '000000000001.json');
+  const envelope = JSON.parse(fs.readFileSync(latest));
+  envelope.event.locks = [];
+  write(latest, envelope);
+  assert.throws(f.inspect, /checksum/);
 });
