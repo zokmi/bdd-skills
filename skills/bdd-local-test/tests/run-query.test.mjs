@@ -873,3 +873,23 @@ test('B6 status, next and summary prioritize pending writes and preserve group f
   assert.equal(f.query('next', '--group', 'product').reason, 'stage');
   assert.equal(f.query('next', '--group', 'read').group.owner, 'create');
 });
+
+
+test('B7 equivalent timestamps agree and unusable first times carry diagnostic reasons', async () => {
+  const { timings, reportLine } = await import('../scripts/lib/run-insights.mjs');
+  const base = { root: 'dir', runId: 'r', planHash: 'p', attempt: 1, phase: 'start', readyAt: '2026-01-01T00:00:01Z' };
+  const first = { ...base, groupId: 'east', approvedAt: '2026-01-01T08:00:00+08:00', firstAt: '2026-01-01T08:00:02+08:00' };
+  const second = { ...base, groupId: 'west', approvedAt: '2026-01-01T00:00:00.000Z', firstAt: '2026-01-01T00:00:03Z' };
+  const ctx = { root: 'dir', snapshot: {}, entries: new Map(), registry: { claims: new Map([[1, first], [2, second]]) },
+    report: { runId: 'r', approvedPlanSha256: 'p', groups: [first, second] } };
+  assert.equal(timings(ctx).firstMs, 2000);
+  assert.equal(timings(ctx).first.groupId, 'east');
+  assert.equal(timings(ctx).longest.groupId, 'west');
+  second.approvedAt = '2026-01-01T00:00:01Z';
+  assert.equal(timings(ctx).firstGap, 'approval-conflict');
+  assert.match(reportLine(timings(ctx)), /核准時刻不一致/);
+  second.approvedAt = first.approvedAt;
+  first.firstAt = 'bad';
+  assert.equal(timings(ctx).firstGap, 'operation-missing');
+  assert.equal(timings(ctx).missing, 1);
+});

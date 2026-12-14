@@ -24,3 +24,5 @@ claim 前在本輪 run-state.json 根層提供 approvedAt（本批核准確認�
 若另有已 start 的組尚未登記首個操作，first 只代表目前最早紀錄，首案總耗時 firstMs 暫不採計。前置 ID 去除頭尾空白後不得重複；時刻倒置不計入等待統計。
 
 先用 `summary --role coordinator --brief` 看缺口數與首個建議，待查寫入和中斷優先。`summary --role worker --group <組別> --brief` 省略完整項目與資源清單。`resume --preview --brief` 統計各動作，只列需處理的組別、attempt、原因與動作，查證時再按組讀完整回執。
+
+firstMs 無法計算時，firstGap 標明原因。approval-conflict 表示核准時刻不一致，approval-missing 或 operation-missing 表示時刻缺漏，not-started 表示尚未開始，engineering-only 表示純工程，review-required 表示需重審。不同時區先換算成 UTC。
