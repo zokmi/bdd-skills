@@ -820,3 +820,20 @@ test('B3 explicit completion conflicts block dependants while older minimal rece
   f.save();
   assert.equal(f.inspect().groups[2].status, 'ready');
 });
+
+
+test('B4 completed artifacts each have one validated read and one final digest check', t => {
+  const f = fixture(t);
+  f.complete();
+  const folder = f.folder(f.assignments[1]);
+  const files = new Map(['assignment.json', 'result.json'].map(name => [path.join(folder, name), 0]));
+  const read = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', (name, ...args) => {
+    if (files.has(name)) files.set(name, files.get(name) + 1);
+    return read(name, ...args);
+  });
+  assert.equal(f.inspect().groups[1].released, true);
+  assert.deepEqual([...files.values()], [2, 2]);
+  fs.writeFileSync(path.join(folder, 'result.json'), '{');
+  assert.equal(f.inspect().groups[1].status, 'unverified');
+});

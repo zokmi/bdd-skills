@@ -6,7 +6,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { requireUniqueReceiptOptions } from './receipt-options.mjs';
-import { parseContract, parseContractJson, readContract } from './parallel-contracts.mjs';
+import { parseContract, parseContractJson } from './parallel-contracts.mjs';
 import {
   approvedRepoKey, checkDependencies, checkPlanBeforePublication, compareApprovedPlan,
   liveRevisionIssues, loadApprovedPlan,
@@ -100,9 +100,11 @@ function classify(plan, group, entry, snapshot) {
   const { file, result, assignment: a } = entry;
   const observation = snapshot.groups?.get(group.groupId);
   const bound = observation && observation.attempt === a.attempt && observation.assignmentSha256 === entry.hash;
+  const resultBytes = readBytes(result);
+  entry.resultHash = resultBytes && digest(resultBytes);
   if (entry.resultHash) {
     let summary;
-    try { summary = inspectSubmission(file, plan, group); }
+    try { summary = inspectSubmission(file, plan, group, a, resultBytes); }
     catch { return stop(row, 'unverified', 'invalid-result', { source: result }); }
     row.counts = summary.counts;
     if (summary.issues.length) return stop(row, 'unverified', 'check-evidence', {
@@ -126,7 +128,7 @@ function classify(plan, group, entry, snapshot) {
       }
     }
     return stop(row, 'completed', 'verified-result', { source: result, released: observation.released === true &&
-      readContract(result, 'result').resourceStates.every(r => r.released) });
+      summary.released });
   }
   if (!bound) return stop(row, 'unknown', snapshot.reason ?? (observation ? 'assignment-changed' : 'missing-observation'));
   if (observation.activity === 'running') return stop(row, 'running', 'active');
@@ -241,7 +243,7 @@ function loadRun(dir, runId, runningGroup) {
         !path.isAbsolute(a.outputDir) || approvedRepoKey(a.outputDir) !== approvedRepoKey(file.dir)) {
       throw Error('Assignment identity, attempt or outputDir mismatch: ' + a.groupId);
     }
-    entries.set(a.groupId, { ...file, assignment: a, hash, resultHash: hashFile(file.result) });
+    entries.set(a.groupId, { ...file, assignment: a, hash });
   }
   const records = [...entries.values()].map(e => e.assignment);
   const planFile = path.join(root, 'approved-plan.json');
@@ -262,6 +264,9 @@ function loadRun(dir, runId, runningGroup) {
     groupId, attempt: entries.get(groupId)?.attempt ?? null, status: 'unknown',
     reason: entries.has(groupId) ? reason : 'missing-assignment',
   })) : schedule(plan, entries, snapshot, context.coordination);
+  for (const entry of entries.values()) {
+    if (entry.resultHash === undefined) entry.resultHash = hashFile(entry.result);
+  }
   checkPlanBeforePublication(plan);
   const latest = discover(root);
   if (initial !== hashFile(snapshotFile) || Date.now() >= snapshot.expires ||
