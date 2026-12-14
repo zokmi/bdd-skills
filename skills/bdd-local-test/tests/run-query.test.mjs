@@ -1298,3 +1298,27 @@ test('D9 report stays on one line with control characters and identifies retry c
   assert.match(line, /嘗試次數.*已量測 2，未量測 1/);
   assert.doesNotMatch(reportLine({ ...data, issue: 'review\u2029x' }), /\u2029|attempt/);
 });
+
+
+test('D10 canonical UTC costs one parse and conflicting approvals stay unresolved', async t => {
+  const { timestamp, timings } = await import('../scripts/lib/run-insights.mjs');
+  const at = '2024-02-29T00:00:00.000Z';
+  const parse = t.mock.method(Date, 'parse');
+  assert.ok(Number.isFinite(timestamp(at)));
+  assert.equal(parse.mock.callCount(), 1);
+  parse.mock.restore();
+  assert.ok(Number.isNaN(timestamp('2025-02-29T00:00:00.000Z')));
+  assert.equal(timestamp(at), timestamp('2024-02-29T08:00:00+08:00'));
+  const row = { groupId: 'g', attempt: 3, assignmentSha256: 'a' };
+  const claims = new Map([at, '2024-02-29T00:00:01Z', at].map((approvedAt, index) => [index,
+    { ...row, attempt: index + 1, root: 'dir', runId: 'r', planHash: 'p', assignmentHash: 'a',
+      approvedAt, readyAt: '2024-02-29T00:00:02Z', firstAt: '2024-02-29T00:00:03Z' }]));
+  const ctx = { root: 'dir', snapshot: {}, entries: new Map(), registry: { claims },
+    report: { runId: 'r', approvedPlanSha256: 'p', groups: [row] } };
+  const { attempts, ...metrics } = timings(ctx);
+  assert.deepEqual(timings(ctx, true), metrics);
+  assert.equal(attempts.length, 3);
+  assert.equal(metrics.firstGap, 'approval-conflict');
+  assert.equal(metrics.approvedAt, null);
+  assert.equal(metrics.measured, 3);
+});

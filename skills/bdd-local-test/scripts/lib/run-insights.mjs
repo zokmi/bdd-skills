@@ -1,6 +1,12 @@
 export function timestamp(value) {
   if (typeof value !== 'string' ||
       !/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(value)) return NaN;
+  // Registry timestamps are already canonical UTC. Round-trip once to reject
+  // normalized calendar overflows without parsing midnight separately.
+  if (value.length === 24 && value.endsWith('Z')) {
+    const time = Date.parse(value);
+    return Number.isFinite(time) && new Date(time).toISOString() === value ? time : NaN;
+  }
   const date = value.slice(0, 10);
   const midnight = Date.parse(date);
   if (!Number.isFinite(midnight) || new Date(midnight).toISOString().slice(0, 10) !== date) return NaN;
@@ -85,7 +91,7 @@ function measure({ groupId, attempt, scenarioId, approvedAt, readyAt, lastPrereq
   const operation = timestamp(firstAt);
   const ready = timestamp(readyAt);
   const approved = timestamp(approvedAt);
-  const invalid = operation < approved || operation < ready || ready < approved || operation < timestamp(startedAt);
+  const invalid = operation < approved || operation < ready || ready < approved || (Number.isFinite(operation) && operation < timestamp(startedAt));
   const badOperation = firstAt !== undefined && !Number.isFinite(operation);
   firstAt = !invalid && Number.isFinite(operation) ? iso(operation) : undefined;
   readyAt = Number.isFinite(ready) ? iso(ready) : undefined;
@@ -105,7 +111,9 @@ export function timings({ report, registry, entries, root, snapshot }, brief = f
     byGroup.get(c.groupId).push(c);
   }
   let first = null, longest = null, measured = 0, missing = 0, pending = 0, earliestUnknown = Infinity;
-  const approvals = new Set();
+  const reviewed = timestamp(snapshot.approvedAt);
+  let approvedAt = reviewed <= snapshot.observed ? iso(reviewed) : null;
+  let conflict = false;
   function add(t, claim) {
     // A later start cannot outrank an earlier observed operation.
     if (!t.firstAt && (claim?.phase === 'start' || t.state === 'unmeasured')) {
@@ -116,7 +124,13 @@ export function timings({ report, registry, entries, root, snapshot }, brief = f
       }
     }
     attempts?.push(t);
-    if (t.approvedAt) approvals.add(t.approvedAt);
+    if (t.approvedAt && !conflict) {
+      approvedAt ??= t.approvedAt;
+      if (approvedAt !== t.approvedAt) {
+        conflict = true;
+        approvedAt = null;
+      }
+    }
     if (t.firstAt && (!first || t.firstAt < first.firstAt)) first = t;
     if (t.state === 'measured') {
       measured++;
@@ -138,20 +152,17 @@ export function timings({ report, registry, entries, root, snapshot }, brief = f
       add(measure(c), c);
     }
     if (!current) {
-      add(measure({ ...row, scenarioId: a?.scenarios[0]?.id,
+      add(measure({ groupId: row.groupId, attempt: row.attempt, scenarioId: a?.scenarios[0]?.id,
         phase: registry && ['ready', 'waiting'].includes(row.status) ? 'claim' : undefined }));
     }
   }
-  const reviewed = timestamp(snapshot.approvedAt);
-  if (reviewed <= snapshot.observed) approvals.add(iso(reviewed));
-  const approvedAt = approvals.size === 1 ? approvals.values().next().value : null;
-  const operation = timestamp(first?.firstAt);
+  const operation = first ? Date.parse(first.firstAt) : NaN;
   const unknownFirst = first ? earliestUnknown <= operation : earliestUnknown < Infinity;
-  const firstGap = issue ? 'review-required' : approvals.size > 1 ? 'approval-conflict'
+  const firstGap = issue ? 'review-required' : conflict ? 'approval-conflict'
     : !measured && !missing && !pending ? 'engineering-only'
     : unknownFirst ? 'operation-missing' : !first ? 'not-started'
     : !approvedAt || !first.approvedAt ? 'approval-missing' : undefined;
-  const firstMs = firstGap ? null : operation - timestamp(approvedAt);
+  const firstMs = firstGap ? null : operation - Date.parse(approvedAt);
   return { runId, approvedPlanSha256, ...(groupId !== undefined && { groupId }), issue, approvedAt, firstMs, ...(firstGap && { firstGap }), first, longest,
     measured, missing, pending, ...(attempts && { attempts }) };
 }
