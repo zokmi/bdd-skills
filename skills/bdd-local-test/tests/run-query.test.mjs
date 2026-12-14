@@ -610,3 +610,25 @@ test('R3 hash and parse share one read before the final consistency check', t =>
   assert.equal(f.inspect().groups[0].status, 'ready');
   assert.deepEqual([...counts.values()], [2, 2]);
 });
+
+
+test('R4 large timing summaries preserve order, ties and counts without retaining attempt rows', async () => {
+  const { timings } = await import('../scripts/lib/run-insights.mjs');
+  const claims = new Map(), entries = new Map(), groups = [];
+  const base = { root: 'root', runId: 'run', planHash: 'p', assignmentHash: 'a',
+    approvedAt: '2026-01-01T00:00:00Z', readyAt: '2026-01-01T00:00:01Z', firstAt: '2026-01-01T00:00:02Z' };
+  for (let k = 0; k < 1000; k++) {
+    const groupId = 'g' + k;
+    groups.push({ groupId, attempt: 3, assignmentSha256: 'a' });
+    entries.set(groupId, { assignment: { scenarios: [{ id: groupId }] } });
+    for (const attempt of [1, 2, 3]) claims.set(claims.size, { ...base, groupId, attempt });
+  }
+  const ctx = { root: base.root, report: { runId: base.runId, approvedPlanSha256: 'p', groups },
+    registry: { claims }, entries, snapshot: {} };
+  const { attempts, ...summary } = timings(ctx);
+  assert.equal(attempts.length, 3000);
+  assert.equal(summary.first.groupId, 'g0');
+  assert.equal(summary.longest.attempt, 1);
+  assert.equal(summary.measured, 3000);
+  assert.deepEqual(timings(ctx, true), summary);
+});

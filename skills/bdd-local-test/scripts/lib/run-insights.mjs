@@ -60,36 +60,54 @@ function measure({ groupId, attempt, scenarioId, approvedAt, readyAt, lastPrereq
   return { groupId, attempt, scenarioId, approvedAt, readyAt, lastPrerequisite, firstAt, waitMs, state };
 }
 
-export function timings({ report, registry, entries, root, snapshot }) {
+export function timings({ report, registry, entries, root, snapshot }, brief = false) {
   const { runId, approvedPlanSha256, groups, issue } = report;
-  const attempts = [];
-  const claims = [...(registry?.claims.values() ?? [])].filter(c =>
-    c.root === root && c.runId === runId && c.planHash === approvedPlanSha256);
+  const attempts = brief ? undefined : [];
+  const byGroup = new Map();
+  for (const c of registry?.claims.values() ?? []) {
+    if (c.root !== root || c.runId !== runId || c.planHash !== approvedPlanSha256) continue;
+    if (!byGroup.has(c.groupId)) byGroup.set(c.groupId, []);
+    byGroup.get(c.groupId).push(c);
+  }
+  let first = null, longest = null, measured = 0, missing = 0, pending = 0, unknownFirst = false;
+  const approvals = new Set();
+  function add(t) {
+    attempts?.push(t);
+    if (t.approvedAt) approvals.add(t.approvedAt);
+    if (t.firstAt && (!first || t.firstAt < first.firstAt)) first = t;
+    if (t.state === 'measured') {
+      measured++;
+      if (!longest || t.waitMs > longest.waitMs) longest = t;
+    } else if (t.state === 'pending') pending++;
+    else {
+      missing++;
+      if (!t.firstAt) unknownFirst = true;
+    }
+  }
   for (const row of groups) {
     const a = entries.get(row.groupId)?.assignment;
     if (a && !a.scenarios.length) continue;
-    const history = claims.filter(c => c.groupId === row.groupId && c.attempt <= row.attempt);
-    for (const c of history) {
-      if (c.attempt === row.attempt && c.assignmentHash !== row.assignmentSha256) continue;
-      attempts.push(measure(c));
+    let current = false;
+    for (const c of byGroup.get(row.groupId) ?? []) {
+      if (c.attempt > row.attempt) continue;
+      if (c.attempt === row.attempt) {
+        if (c.assignmentHash !== row.assignmentSha256) continue;
+        current = true;
+      }
+      add(measure(c));
     }
-    if (!attempts.some(t => t.groupId === row.groupId && t.attempt === row.attempt)) {
-      attempts.push(measure({ ...row, scenarioId: a?.scenarios[0]?.id,
+    if (!current) {
+      add(measure({ ...row, scenarioId: a?.scenarios[0]?.id,
         phase: registry && ['ready', 'waiting'].includes(row.status) ? 'claim' : undefined }));
     }
   }
-  const measured = attempts.filter(t => t.waitMs !== null);
-  const longest = measured.reduce((best, t) => !best || t.waitMs > best.waitMs ? t : best, null);
-  const first = attempts.filter(t => t.firstAt).sort((a, b) => a.firstAt.localeCompare(b.firstAt))[0] ?? null;
-  const approvals = new Set(attempts.map(t => t.approvedAt).filter(Boolean));
-  if (timestamp(snapshot.approvedAt) <= snapshot.observed) approvals.add(iso(timestamp(snapshot.approvedAt)));
-  const approvedAt = approvals.size === 1 ? [...approvals][0] : null;
-  const missing = attempts.filter(t => t.state === 'unmeasured').length;
-  const pending = attempts.length - measured.length - missing;
-  const firstMs = !issue && approvedAt && first?.approvedAt === approvedAt &&
-    !attempts.some(t => !t.firstAt && t.state === 'unmeasured') ? timestamp(first.firstAt) - timestamp(approvedAt) : null;
+  const reviewed = timestamp(snapshot.approvedAt);
+  if (reviewed <= snapshot.observed) approvals.add(iso(reviewed));
+  const approvedAt = approvals.size === 1 ? approvals.values().next().value : null;
+  const firstMs = !issue && approvedAt && first?.approvedAt === approvedAt && !unknownFirst
+    ? timestamp(first.firstAt) - timestamp(approvedAt) : null;
   return { runId, approvedPlanSha256, issue, approvedAt, firstMs, first, longest,
-    measured: measured.length, missing, pending, attempts };
+    measured, missing, pending, ...(attempts && { attempts }) };
 }
 
 export function reportLine({ runId, issue, approvedAt, firstMs, first, longest, measured, missing, pending }) {

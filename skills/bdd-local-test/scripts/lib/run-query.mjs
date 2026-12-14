@@ -308,8 +308,7 @@ export function runQuery([action, ...args]) {
     return header.issue ? 1 : 0;
   }
   if (action === 'timing' || action === 'report') {
-    const timing = timings(context);
-    if (values.brief) delete timing.attempts;
+    const timing = timings(context, action === 'report' || values.brief);
     console.log(action === 'report' ? reportLine(timing) : JSON.stringify(timing));
     return header.issue ? 1 : 0;
   }
