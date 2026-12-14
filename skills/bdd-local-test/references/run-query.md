@@ -61,3 +61,5 @@ node "<skill 目錄>/scripts/bdd.mjs" run next --dir "<派工根目錄>" --run-i
 status --brief、主代理精簡摘要及無就緒項的 next 依序優先顯示待查寫入、中斷、其他缺口。同級依核准順序，仍有可執行組時 next 優先列該組。
 
 `run next --brief` 保留 runId、核准雜湊、下一組 attempt、派工雜湊、首項類型與 ID，省略全輪計數和檔案路徑。無就緒項時查看 reason、action 與 group 的等待對象。需要原件路徑或接手編號時再查完整狀態。仍需核對原件與執行權。
+
+瀏覽器資源一律獨占，工作階段名稱去除頭尾空白後比對。派工資源 ID 不可有頭尾空白，owner 必須有實值。

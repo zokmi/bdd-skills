@@ -4,7 +4,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { requireUniqueReceiptOptions } from './receipt-options.mjs';
-import { parseContractJson, parseContract } from './parallel-contracts.mjs';
+import { exclusiveResource, parseContractJson, parseContract } from './parallel-contracts.mjs';
 import { artifact } from './summary-evidence.mjs';
 import { active, checkTransition, appendEvent, hash, initRegistry, readRegistry } from './run-registry.mjs';
 
@@ -30,7 +30,7 @@ function locksFor(a, config) {
     const target = config.targets && !Array.isArray(config.targets) && typeof config.targets === 'object' && Object.hasOwn(config.targets, r.id) && config.targets[r.id];
     if (typeof target !== 'string' || !target.trim()) throw Error('Missing shared target: ' + r.id);
     const version = r.type === 'service' ? (serviceVersion ??= identity(a.target.serviceVersion)) : null;
-    const exclusive = r.access === 'exclusive-write' || r.type === 'browser';
+    const exclusive = exclusiveResource(r);
     add(identity('target', lower(target)), exclusive, version);
     add(identity('local', a.runId, lower(r.id)), exclusive, version);
   }

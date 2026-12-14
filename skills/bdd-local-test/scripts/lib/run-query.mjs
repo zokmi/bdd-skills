@@ -6,7 +6,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { requireUniqueReceiptOptions } from './receipt-options.mjs';
-import { parseContract, parseContractJson } from './parallel-contracts.mjs';
+import { exclusiveResource, parseContract, parseContractJson } from './parallel-contracts.mjs';
 import {
   approvedRepoKey, checkDependencies, checkPlanBeforePublication, compareApprovedPlan,
   liveRevisionIssues, loadApprovedPlan,
@@ -162,11 +162,11 @@ function schedule(plan, entries, snapshot, coordinated) {
   const sessions = new Map();
   const owners = new Map();
   function reserve(a) {
-    if (a.browser.isolationId) sessions.set(key(a.browser.isolationId), a.groupId);
+    if (a.browser.isolationId) sessions.set(key(a.browser.isolationId.trim()), a.groupId);
     for (const r of a.resources) {
       const id = key(r.id);
       const existing = holders.get(id);
-      if (!existing || r.access === 'exclusive-write') holders.set(id, { groupId: a.groupId, access: r.access });
+      if (!existing || exclusiveResource(r)) holders.set(id, { groupId: a.groupId, exclusive: exclusiveResource(r) });
     }
   }
   for (const g of plan.groups) {
@@ -177,6 +177,7 @@ function schedule(plan, entries, snapshot, coordinated) {
     const a = entry.assignment;
     for (const r of a.resources) {
       const id = key(r.id);
+      if (!r.owner.trim()) throw Error('Missing resource owner: ' + r.id);
       const previous = owners.get(id);
       if (previous && (previous.owner !== r.owner || previous.type !== r.type ||
           (r.type === 'service' && previous.version !== a.target.serviceVersion))) throw Error('Conflicting resource identity: ' + r.id);
@@ -194,14 +195,14 @@ function schedule(plan, entries, snapshot, coordinated) {
       stop(row, 'waiting', 'dependency', { owner: pending });
       continue;
     }
-    const session = a.browser.isolationId && sessions.get(key(a.browser.isolationId));
+    const session = a.browser.isolationId && sessions.get(key(a.browser.isolationId.trim()));
     if (session) {
       stop(row, 'waiting', 'browser-conflict', { owner: session });
       continue;
     }
     for (const resource of a.resources) {
       const other = holders.get(key(resource.id));
-      if (other && (other.access !== 'shared-read' || resource.access !== 'shared-read')) {
+      if (other && (other.exclusive || exclusiveResource(resource))) {
         stop(row, 'waiting', 'resource-conflict', { owner: other.groupId, resource: resource.id });
         break;
       }

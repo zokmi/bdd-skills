@@ -1038,3 +1038,25 @@ test('C3 write reconciliation rejects stale or circular receipts without losing 
   f.save();
   resolve({});
 });
+
+
+test('C4 browser resources stay exclusive without a registry and malformed identities fail early', t => {
+  const f = fixture(t);
+  const [a, b] = f.assignments;
+  b.browser.isolationId = ' PRODUCT ';
+  f.save();
+  assert.equal(f.inspect().groups[0].reason, 'browser-conflict');
+  b.browser.isolationId = 'create';
+  for (const item of [a, b]) {
+    item.resources.push({ id: 'profile', type: 'browser', owner: 'main', access: 'shared-read' });
+  }
+  f.state.groups[0].readyResources.push('profile');
+  f.save();
+  assert.equal(f.inspect().groups[0].reason, 'resource-conflict');
+  a.resources.at(-1).owner = ' ';
+  f.save();
+  assert.throws(f.inspect, /resource owner/);
+  a.resources.at(-1).id = ' profile ';
+  f.save();
+  assert.throws(f.inspect, /resource ID/);
+});
