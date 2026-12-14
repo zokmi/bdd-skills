@@ -1,0 +1,567 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { fork, execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { initRegistry, readRegistry } from '../scripts/lib/run-registry.mjs';
+import { inspectRun, runQuery } from '../scripts/lib/run-query.mjs';
+import { contractExample } from './contract-example.mjs';
+
+const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
+const hash = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+function write(file, value) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(value));
+  return hash(file);
+}
+
+function fixture(t) {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-read-run-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
+  const repo = path.join(root, 'checkout');
+  const feature = '.bdd/modules/store/orders/list.feature';
+  fs.mkdirSync(path.dirname(path.join(repo, feature)), { recursive: true });
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  git('init', '-q', '--template=');
+  git('config', 'core.autocrlf', 'false');
+  fs.writeFileSync(path.join(repo, feature), '@OR-01\nScenario: Product\n@OR-02\nScenario: Create order\n@OR-03\nScenario: Read order\n');
+  git('add', '-f', feature);
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'seed');
+  const head = git('rev-parse', 'HEAD');
+  const plan = contractExample('approved-plan');
+  delete plan.selections;
+  plan.scope = 'non-batch';
+  const groupIds = ['product', 'create', 'read'];
+  const revision = { head, dirtySha256: null };
+  plan.groups = groupIds.map((groupId, i) => ({
+    groupId, revision, repo, scenarios: [{
+      ...plan.groups[0].scenarios[0], feature, id: 'OR-0' + (i + 1),
+    }],
+  }));
+  const file = path.join(root, 'approved-plan.json');
+  const approvedPlan = { path: file, sha256: write(file, plan) };
+  const state = { contractVersion: 1, runId: plan.runId, approvedPlanSha256: approvedPlan.sha256, review: 'PASS',
+    observedAt: new Date(Date.now() - 10000).toISOString(), validUntil: new Date(Date.now() + 600000).toISOString(), groups: [] };
+  const assignments = plan.groups.map(({ groupId, scenarios }, i) => {
+    const a = contractExample('assignment');
+    Object.assign(a, { approvedPlan, groupId, scenarios, outputDir: path.join(root, 'groups', groupId),
+      dependsOn: i === 2 ? ['create'] : [], dataScope: ['product-P'] });
+    Object.assign(a.target, { head, repo, workDir: repo });
+    a.browser.isolationId = groupId;
+    a.resources[1] = { id: 'product-P', type: 'data', owner: 'main', access: 'shared-read' };
+    state.groups.push({ groupId, attempt: 1, activity: i === 1 ? 'running' : 'idle', stageReady: true,
+      authorized: true, role: a.account.role, serviceVersion: a.target.serviceVersion,
+      readyResources: a.resources.map(r => r.id), preconditionsVerified: true });
+    return a;
+  });
+  const snapshot = path.join(root, 'run-state.json');
+  const folder = a => path.join(a.outputDir, 'coordination', 'attempt-' + a.attempt);
+  function save() {
+    assignments.forEach((a, i) => {
+      state.groups[i].assignmentSha256 = write(path.join(folder(a), 'assignment.json'), a);
+    });
+    write(snapshot, state);
+  }
+  function complete(i = 1, description = 'Order created') {
+    const a = assignments[i], s = a.scenarios[0];
+    const result = contractExample('result');
+    Object.assign(result, { groupId: a.groupId, approvedPlanSha256: approvedPlan.sha256,
+      resourceStates: a.resources.map(({ id }) => ({ id, released: true })) });
+    result.execution.uiUrl = a.environment.uiUrl;
+    result.execution.apiUrl = a.environment.apiUrl;
+    result.scenarios[0].expected = ['Product visible', 'One order created', 'Buyer can read the order'][i];
+    result.scenarios[0].actual = description;
+    result.artifacts.masking = null;
+    Object.assign(result.scenarios[0], { id: s.id, feature, evidence: ['REPORT.md#' + s.id.toLowerCase()] });
+    fs.writeFileSync(path.join(a.outputDir, 'REPORT.md'), '## ' + s.id + '\n' + description + '\n');
+    write(path.join(a.outputDir, 'verification.json'), { rounds: [{
+      repo: { name: path.basename(repo), url: '' }, head, revision, dirtyPaths: [],
+      scenarios: [{ path: feature, ids: [s.id], role: s.kind }],
+      result: { passed: 1, failed: 0, blocked: 0, notRun: 0 },
+    }] });
+    const resultSha256 = write(path.join(folder(a), 'result.json'), result);
+    Object.assign(state.groups[i], { resultSha256, activity: 'completed', released: true });
+    save();
+  }
+  save();
+  const inspect = () => inspectRun(root, plan.runId);
+  const run = (action, ...args) => spawnSync(process.execPath, [cli, 'run', action, '--dir', root, '--run-id', plan.runId, ...args], { encoding: 'utf8' });
+  return { root, repo, plan, state, assignments, save, snapshot, inspect, run, complete, folder };
+}
+
+test('run CLI reports independent product before order creation and never writes', t => {
+  const { root, run } = fixture(t);
+  const tree = () => fs.readdirSync(root, { recursive: true }).sort().map(name => {
+    const file = path.join(root, name), stat = fs.statSync(file);
+    return [name, stat.mtimeMs, stat.isFile() && hash(file)];
+  });
+  const before = tree();
+  const status = run('status', '--brief');
+  assert.equal(status.status, 0, status.stderr);
+  assert.deepEqual(JSON.parse(status.stdout).counts, { ready: 1, running: 1, waiting: 1 });
+  const next = JSON.parse(run('next').stdout);
+  assert.equal(next.next.item.id, 'OR-01');
+  const waiting = JSON.parse(run('next', '--group', 'read').stdout);
+  assert.equal(waiting.next, null);
+  assert.equal(waiting.group.owner, 'create');
+  assert.equal(waiting.reason, 'dependency');
+  for (const flags of [['--group', 'missing'], ['--run-id', 'other'], ['--apply']]) {
+    const invalid = run('status', ...flags);
+    assert.equal(invalid.status, 2);
+    assert.equal(invalid.stdout, '');
+  }
+  assert.deepEqual(tree(), before);
+});
+
+test('run rejects invalid dependencies and conflicting use of product data', t => {
+  const f = fixture(t);
+  f.assignments[1].resources[1].access = 'exclusive-write';
+  f.save();
+  assert.equal(f.inspect().groups[0].reason, 'resource-conflict');
+  f.assignments[1].dependsOn = ['read'];
+  f.save();
+  assert.match(f.inspect().firstIssue, /cycle/);
+  f.assignments[1].dependsOn = ['unknown'];
+  f.save();
+  assert.match(f.inspect().firstIssue, /Unknown dependency/);
+});
+
+test('run cannot infer idle, authorization, current versions or fixture availability', t => {
+  const f = fixture(t);
+  fs.unlinkSync(f.snapshot);
+  assert.equal(f.inspect().counts.unknown, 3);
+  for (const [field, value, reason] of [['authorized', false, 'authorization'], ['stageReady', false, 'stage'],
+    ['serviceVersion', 'older', 'service-version'], ['role', 'other', 'role'], ['readyResources', [], 'resource'],
+    ['preconditionsVerified', false, 'preconditions'], ['attempt', 2, 'assignment-changed']]) {
+    const row = f.state.groups[0], original = row[field];
+    row[field] = value;
+    f.save();
+    assert.equal(f.inspect().groups[0].reason, reason);
+    row[field] = original;
+  }
+  f.state.validUntil = f.state.observedAt;
+  f.save();
+  assert.equal(f.inspect().groups[0].reason, 'stale-observation');
+  fs.writeFileSync(path.join(f.repo, 'dirty'), 'changed');
+  assert.equal(f.inspect().issue, 'review-required');
+});
+
+test('only an adopted current attempt unlocks the dependent buyer', t => {
+  const f = fixture(t);
+  f.complete();
+  const result = f.inspect();
+  assert.equal(result.groups[1].status, 'completed', JSON.stringify(result));
+  assert.equal(result.groups[2].status, 'ready');
+  fs.unlinkSync(path.join(f.assignments[1].outputDir, 'REPORT.md'));
+  assert.equal(f.inspect().groups[1].status, 'unverified');
+  f.assignments[1].attempt++;
+  f.save();
+  assert.equal(f.inspect().groups[1].status, 'unknown');
+  assert.equal(f.inspect().groups[2].reason, 'dependency');
+});
+
+test('run scopes observations to the reviewed plan and latest assignment', t => {
+  const f = fixture(t);
+  const row = f.state.groups[0];
+  const planHash = f.state.approvedPlanSha256;
+  f.state.approvedPlanSha256 = '0'.repeat(64);
+  f.save();
+  assert.equal(f.inspect().issue, 'plan-changed');
+  f.state.approvedPlanSha256 = planHash;
+  f.state.review = 'PENDING';
+  f.save();
+  assert.equal(f.inspect().issue, 'review-required');
+  f.state.review = 'PASS';
+  f.save();
+  const a = f.assignments[0];
+  a.environment.apiUrl = 'http://localhost:5252';
+  write(path.join(f.folder(a), 'assignment.json'), a);
+  assert.equal(f.inspect().groups[0].reason, 'assignment-changed');
+  f.state.groups.push(row);
+  f.save();
+  assert.throws(f.inspect, /duplicate/);
+  f.state.groups.pop();
+  f.state.runId = 'wrong';
+  f.save();
+  assert.throws(f.inspect, /runId/);
+});
+
+test('run serializes shared browser sessions and exclusive access in approved order', t => {
+  const f = fixture(t);
+  f.assignments[1].browser.isolationId = 'product';
+  f.save();
+  assert.equal(f.inspect().groups[0].reason, 'browser-conflict');
+  f.assignments[1].browser.isolationId = 'create';
+  f.assignments[0].resources[1].access = 'exclusive-write';
+  f.state.groups[1].activity = 'idle';
+  f.save();
+  assert.deepEqual(f.inspect().groups.map(g => g.reason), ['confirmed', 'resource-conflict', 'dependency']);
+  f.assignments[0].environment.writeAuthorized = false;
+  f.save();
+  assert.equal(f.inspect().groups[0].reason, 'authorization');
+});
+
+test('run never dispatches from a partial plan, missing attempt, or malformed observation', t => {
+  const f = fixture(t);
+  f.state.groups[0].readyResources = 'product-P';
+  f.save();
+  assert.throws(f.inspect, /readyResources/);
+  fs.unlinkSync(f.snapshot);
+  fs.renameSync(path.join(f.root, 'groups', 'product'), path.join(f.root, 'hidden'));
+  const partial = f.inspect();
+  assert.equal(partial.issue, 'invalid-dispatch');
+  assert.equal(partial.groups[0].reason, 'missing-assignment');
+  assert.equal(partial.counts.unknown, 3);
+  fs.mkdirSync(path.join(f.assignments[1].outputDir, 'coordination', 'attempt-2'));
+  assert.throws(f.inspect, /assignment.json/);
+});
+
+test('run preserves existing approval and observation files on identity and expiry errors', t => {
+  const f = fixture(t);
+  const plan = path.join(f.root, 'approved-plan.json');
+  const prior = hash(plan);
+  assert.throws(() => inspectRun(f.root, 'other-run'), /identity/);
+  f.state.validUntil = '2099-02-30T00:00:00Z';
+  f.save();
+  const observation = hash(f.snapshot);
+  assert.equal(f.inspect().counts.unknown, 3);
+  assert.equal(hash(f.snapshot), observation);
+  assert.equal(hash(plan), prior);
+});
+
+test('run never releases a shared writer from a reported pass alone', t => {
+  const f = fixture(t);
+  f.assignments[1].resources[1].access = 'exclusive-write';
+  f.complete();
+  f.state.groups[1].released = false;
+  f.save();
+  assert.equal(f.inspect().groups[0].reason, 'resource-conflict');
+  f.state.groups[1].released = true;
+  f.save();
+  assert.equal(f.inspect().groups[0].status, 'ready');
+  f.state.groups[1].resultSha256 = '0'.repeat(64);
+  f.save();
+  const rows = f.inspect().groups;
+  assert.equal(rows[1].status, 'unverified');
+  assert.equal(rows[2].reason, 'dependency');
+});
+
+
+function coordinated(t) {
+  const f = fixture(t);
+  const previous = process.env.BDD_RUN_REGISTRY_DIR;
+  t.after(() => {
+    if (previous === undefined) delete process.env.BDD_RUN_REGISTRY_DIR;
+    else process.env.BDD_RUN_REGISTRY_DIR = previous;
+  });
+  const writer = f.assignments[1];
+  const data = { id: 'order', type: 'data', owner: 'create', access: 'exclusive-write' };
+  writer.resources.push(data);
+  writer.dataScope.push(data.id);
+  f.state.groups[1].readyResources.push(data.id);
+  f.state.groups[1].activity = 'idle';
+  function initialize(dir) {
+    process.env.BDD_RUN_REGISTRY_DIR = dir;
+    f.state.coordination = { ...initRegistry(), version: 1, allParticipants: true,
+      targets: { 'api-5410': 'api:localhost:5000', 'product-P': 'catalog:tenant:product-p', order: 'orders:tenant:business-key' } };
+    f.save();
+  }
+  initialize(path.join(f.root, 'registry'));
+  function args(action, i, ...extra) {
+    return [action, '--dir', f.root, '--run-id', f.plan.runId, '--group', f.assignments[i].groupId,
+      ...(action === 'claim' ? ['--assignment-sha256', f.state.groups[i].assignmentSha256] : []), ...extra];
+  }
+  function call(action, i, ...extra) {
+    let output;
+    const log = t.mock.method(console, 'log', v => { output = JSON.parse(v); });
+    try {
+      assert.equal(runQuery(args(action, i, ...extra)), 0);
+      return output;
+    } finally { log.mock.restore(); }
+  }
+  return { ...f, call, args, initialize, writer, registry: () => readRegistry(f.state.coordination.registryId) };
+}
+
+test('M2 independent shared readers coexist, replay never grants again and finish verifies the submitted attempt', t => {
+  const f = coordinated(t);
+  const writer = f.call('claim', 1);
+  const flags = ['--claim-id', writer.claimId];
+  assert.throws(() => f.call('claim', 1), /claimed/);
+  const first = f.call('claim', 0);
+  assert.notEqual(first.claimId, writer.claimId);
+  assert.throws(() => f.call('start', 0, ...flags), /does not belong/);
+  f.call('start', 1, ...flags);
+  assert.throws(() => f.call('start', 1, ...flags), /transition/);
+  assert.throws(() => f.call('finish', 1, ...flags), /completion/);
+  f.complete();
+  assert.notEqual(f.inspect().groups[2].status, 'ready');
+  f.call('finish', 1, ...flags);
+  assert.equal(f.inspect().groups[2].status, 'ready');
+  assert.throws(() => f.call('finish', 1, ...flags), /closed/);
+  assert.equal(f.registry().sequence, 5);
+});
+
+test('M2 interrupted create requires business-key reconciliation and a full stop receipt before handoff', t => {
+  const f = coordinated(t);
+  const { claimId } = f.call('claim', 1);
+  const flags = ['--claim-id', claimId];
+  f.call('start', 1, ...flags);
+  const operation = 'c'.repeat(64);
+  const begin = () => f.call('begin-write', 1, ...flags, '--resource', 'order', '--operation', operation);
+  f.state.groups[1].activity = 'running';
+  f.save();
+  let orders = 0;
+  begin();
+  orders++;
+  assert.throws(() => { begin(); orders++; }, /already recorded/);
+  const before = f.registry().sequence;
+  const preview = f.run('resume', '--preview', '--group', 'create');
+  assert.equal(preview.status, 0, preview.stderr);
+  assert.equal(JSON.parse(preview.stdout).preview[0].action, 'verify-write');
+  assert.equal(f.registry().sequence, before);
+  f.call('interrupt', 1, ...flags);
+  const folder = f.folder(f.writer);
+  f.complete();
+  const proof = { contractVersion: 1, requestId: claimId, groupId: 'create', attempt: 1, runId: f.plan.runId,
+    resources: f.writer.resources.map(({ id }) => ({ id, released: true })), testProcessesStopped: true,
+    savedResult: 'coordination/attempt-1/result.json', reason: 'checked processes and resources' };
+  const release = () => f.call('release', 1, ...flags);
+  const stop = path.join(folder, 'resource-release.json');
+  write(stop, proof);
+  assert.throws(release, /unresolved/);
+  const evidence = 'lookup.json';
+  const evidenceSha256 = write(path.join(folder, evidence), { matches: orders });
+  const reply = { operation, claimId, checked: true, evidence, evidenceSha256, outcome: 'committed' };
+  const record = path.join(folder, 'write-' + operation + '.json');
+  write(record, { ...reply, evidenceSha256: '0'.repeat(64) });
+  assert.throws(() => f.call('resolve-write', 1, ...flags), /evidence/);
+  write(record, reply);
+  f.call('resolve-write', 1, ...flags);
+  write(stop, { ...proof, requestId: 'another' });
+  assert.throws(release, /confirmation/);
+  write(stop, { ...proof, resources: [] });
+  assert.throws(release, /resource release/);
+  write(stop, proof);
+  release();
+  assert.throws(() => f.call('claim', 1), /new-attempt/);
+  f.writer.attempt = f.state.groups[1].attempt = 2;
+  f.state.groups[1].activity = 'idle';
+  f.save();
+  const next = f.call('claim', 1);
+  const newFlags = ['--claim-id', next.claimId];
+  f.call('start', 1, ...newFlags);
+  assert.throws(() => {
+    f.call('begin-write', 1, ...newFlags, '--resource', 'order', '--operation', operation);
+    orders++;
+  }, /already recorded/);
+  assert.equal(orders, 1);
+});
+
+test('M2 refuses stale versions, mixed coordination, missing targets and inactive snapshots', t => {
+  const f = coordinated(t);
+  f.state.coordination.allParticipants = false;
+  f.save();
+  assert.throws(() => f.call('claim', 0), /participation/);
+  f.state.coordination.allParticipants = true;
+  const target = f.state.coordination.targets.order;
+  delete f.state.coordination.targets.order;
+  f.save();
+  assert.throws(() => f.call('claim', 1), /Missing shared target/);
+  f.state.coordination.targets.order = target;
+  f.save();
+  const { claimId } = f.call('claim', 1);
+  f.writer.target.serviceVersion = 'v2';
+  f.state.groups[1].serviceVersion = 'v2';
+  for (const a of f.assignments) a.target.serviceVersion = 'v2';
+  f.save();
+  assert.throws(() => f.call('start', 1, '--claim-id', claimId), /binding changed/);
+  assert.equal(f.inspect().groups[1].reason, 'claim-drift');
+  f.state.validUntil = f.state.observedAt;
+  f.save();
+  assert.throws(() => f.call('claim', 0), /Not ready/);
+  assert.equal(f.registry().sequence, 2);
+});
+
+test('M2 separate runs with different local IDs cannot take the same physical writer', t => {
+  const f = coordinated(t);
+  f.call('claim', 1);
+  const second = fixture(t);
+  second.plan.runId += '-second';
+  second.state.runId = second.plan.runId;
+  const sha = write(path.join(second.root, 'approved-plan.json'), second.plan);
+  second.state.approvedPlanSha256 = sha;
+  for (const a of second.assignments) {
+    a.runId = second.plan.runId;
+    a.approvedPlan.sha256 = sha;
+    a.browser.isolationId += '-second';
+  }
+  second.state.coordination = structuredClone(f.state.coordination);
+  second.state.coordination.targets['product-P'] = second.state.coordination.targets.order;
+  second.state.groups[1].activity = 'idle';
+  second.save();
+  assert.equal(second.inspect().groups[0].reason, 'target-busy');
+});
+
+test('M2 two-process claim race grants exactly one reservation per round', { timeout: 180000 }, async t => {
+  const f = coordinated(t);
+  const workers = await Promise.all([0, 1].map(async () => {
+    const worker = fork(fileURLToPath(new URL('./run-claim-worker.mjs', import.meta.url)), [], {
+      execArgv: [], windowsHide: true,
+    });
+    t.after(() => worker.kill());
+    await once(worker, 'message');
+    return worker;
+  }));
+  const rounds = process.env.BDD_CLAIM_STRESS === '1' ? 100 : 2;
+  for (let i = 0; i < rounds; i++) {
+    f.initialize(path.join(f.root, 'round-' + i));
+    const results = await Promise.all(workers.map(async worker => {
+      const reply = once(worker, 'message');
+      worker.send({ dir: process.env.BDD_RUN_REGISTRY_DIR, args: f.args('claim', 1) });
+      return (await reply)[0];
+    }));
+    assert.equal(results.filter(r => r.won).length, 1, JSON.stringify(results));
+    assert.match(results.find(r => !r.won).error, /Registry changed|claimed/);
+    assert.equal(f.registry().sequence, 2);
+  }
+});
+
+test('M2 a negative lookup cannot reopen a write while the original process might still be running', t => {
+  const f = coordinated(t);
+  const { claimId } = f.call('claim', 1);
+  const flags = ['--claim-id', claimId];
+  f.call('start', 1, ...flags);
+  const operation = 'a'.repeat(64);
+  f.call('begin-write', 1, ...flags, '--resource', 'order', '--operation', operation);
+  const folder = f.folder(f.writer);
+  const evidence = 'lookup.json';
+  const evidenceSha256 = write(path.join(folder, evidence), { matches: 0 });
+  write(path.join(folder, 'write-' + operation + '.json'),
+    { operation, claimId, evidence, evidenceSha256, checked: true, outcome: 'absent' });
+  const resolve = () => f.call('resolve-write', 1, ...flags);
+  assert.throws(resolve, /Confirm stop/);
+  f.call('interrupt', 1, ...flags);
+  assert.throws(resolve, /resource-release/);
+  assert.equal(f.registry().writes.get(operation), 'pending');
+  f.complete();
+  write(path.join(folder, 'resource-release.json'), {
+    contractVersion: 1, requestId: claimId, groupId: 'create', attempt: 1, runId: f.plan.runId,
+    resources: f.writer.resources.map(({ id }) => ({ id, released: true })), testProcessesStopped: true,
+    savedResult: 'coordination/attempt-1/result.json', reason: 'stopped and checked',
+  });
+  resolve();
+  assert.equal(f.registry().writes.has(operation), false);
+  assert.equal(f.inspect().groups[1].reason, 'confirm-stop');
+});
+
+test('M2 changes to shared targets and damage to the latest event stop handoff', t => {
+  const f = coordinated(t);
+  const { claimId } = f.call('claim', 1);
+  f.state.coordination.targets.order = 'another-tenant:order';
+  f.save();
+  assert.equal(f.inspect().groups[1].reason, 'claim-drift');
+  assert.throws(() => f.call('start', 1, '--claim-id', claimId), /binding changed/);
+  const latest = path.join(f.registry().dir, '000000000001.json');
+  const envelope = JSON.parse(fs.readFileSync(latest));
+  envelope.event.locks = [];
+  write(latest, envelope);
+  assert.throws(f.inspect, /checksum/);
+});
+
+test('M3 measures actual operations, independent waits, frozen observations and report output', t => {
+  const f = coordinated(t);
+  const base = Date.parse(f.state.observedAt);
+  f.state.approvedAt = new Date(base - 6000).toISOString();
+  f.state.groups[0].prerequisites = [{ id: 'api', at: new Date(base - 1000).toISOString() }, { id: 'product', at: f.state.observedAt }];
+  f.state.groups[1].prerequisites = [{ id: 'order', at: new Date(base - 5000).toISOString() }];
+  f.save();
+  const begin = i => {
+    const { claimId } = f.call('claim', i);
+    f.call('start', i, '--claim-id', claimId);
+    return at => f.call('first-operation', i, '--claim-id', claimId, '--at', at);
+  };
+  const product = begin(0);
+  assert.throws(() => product(f.state.observedAt), /unique first/);
+  assert.throws(() => product('not-a-date'), /timestamp/);
+  const first = new Date().toISOString();
+  product(first);
+  assert.throws(() => product(first), /unique first/);
+  const create = begin(1);
+  const second = new Date().toISOString();
+  create(second);
+  delete f.state.groups[1].prerequisites;
+  f.save();
+  const sequence = f.registry().sequence;
+  const timing = JSON.parse(f.run('timing', '--brief').stdout);
+  assert.equal(timing.attempts, undefined);
+  assert.equal(timing.firstMs, Date.parse(first) - base + 6000);
+  assert.equal(timing.first.scenarioId, 'OR-01');
+  assert.equal(timing.first.lastPrerequisite, 'product');
+  assert.equal(timing.longest.groupId, 'create');
+  assert.equal(timing.longest.waitMs, Date.parse(second) - base + 5000);
+  assert.equal(timing.pending, 1);
+  assert.match(f.run('report').stdout, /OR-01.*OR-02.*待定 1/);
+  assert.equal(f.registry().sequence, sequence);
+});
+
+test('M3 limits summary scope, rejects ambiguous roles and never estimates missing time', t => {
+  const f = coordinated(t);
+  const worker = f.run('summary', '--role', 'worker', '--group', 'product');
+  assert.equal(JSON.parse(worker.stdout).action, 'check-and-claim');
+  assert.deepEqual(JSON.parse(worker.stdout).items, ['OR-01']);
+  assert.doesNotMatch(worker.stdout, /OR-02|credentialRef|apiUrl|outputDir|claimId|registryId/);
+  const main = JSON.parse(f.run('summary', '--role', 'coordinator').stdout);
+  assert.equal(main.firstReady, 'product');
+  assert.equal(main.gaps[0].reason, 'dependency');
+  assert.equal(f.run('summary', '--role', 'worker').status, 2);
+  assert.equal(f.run('summary', '--role', 'coordinator', '--group', 'create').status, 2);
+  f.state.groups[0].prerequisites = [{ id: 'future', at: f.state.validUntil }];
+  f.save();
+  assert.throws(() => f.call('claim', 0), /prerequisite/);
+  const { claimId } = f.call('claim', 1);
+  f.call('start', 1, '--claim-id', claimId);
+  assert.equal(JSON.parse(f.run('timing').stdout).first, null);
+  f.call('first-operation', 1, '--claim-id', claimId, '--at', new Date().toISOString());
+  const timing = JSON.parse(f.run('timing').stdout);
+  assert.equal(timing.firstMs, null);
+  assert.equal(timing.longest, null);
+  assert.equal(timing.missing, 1);
+  assert.match(f.run('report').stdout, /未量測/);
+});
+
+test('M3 isolates timing history by plan and revision and distinguishes engineering-only runs', async () => {
+  const { timings, reportLine } = await import('../scripts/lib/run-insights.mjs');
+  const groupId = 'product';
+  const assignment = { scenarios: [{ id: 'OR-01' }] };
+  const context = {
+    root: '/run', snapshot: {}, entries: new Map([[groupId, { assignment }]]),
+    report: { runId: 'run', approvedPlanSha256: 'plan', groups: [{ groupId, attempt: 2, assignmentSha256: 'new', status: 'ready' }] },
+    registry: { claims: new Map() },
+  };
+  const claim = { root: '/run', runId: 'run', planHash: 'plan', groupId, attempt: 1, scenarioId: 'OR-01',
+    approvedAt: '2026-12-13T08:00:00Z', readyAt: '2026-12-13T08:00:03Z', firstAt: '2026-12-13T08:00:08Z',
+    lastPrerequisite: 'product-P', phase: 'finish' };
+  context.registry.claims.set('previous', claim);
+  context.registry.claims.set('drift', { ...claim, attempt: 2, assignmentHash: 'old' });
+  context.registry.claims.set('unrelated', { ...claim, planHash: 'other' });
+  const data = timings(context);
+  assert.equal(data.firstMs, 8000);
+  assert.equal(data.measured, 1);
+  assert.equal(data.attempts.length, 2);
+  assert.equal(data.attempts[1].state, 'pending');
+  context.report.issue = 'review-required';
+  assert.match(reportLine(timings(context)), /需重審/);
+  delete context.report.issue;
+  context.registry.claims.clear();
+  assignment.scenarios = [];
+  assert.match(reportLine(timings(context)), /純工程/);
+});
+
+if (process.env.BDD_M3_LIVE === '1') {
+  const { liveRun } = await import('./run-live.mjs');
+  test('M3 live API, named browser and Claude Code handoff', { timeout: 180000 }, t => liveRun(t, coordinated(t), cli, write));
+}

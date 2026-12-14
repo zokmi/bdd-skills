@@ -203,7 +203,7 @@ export function compareApprovedPlan(plan, assignments, issues = []) {
 }
 
 // Review and dispatch concern the live checkout. Historical summaries compare the recorded versions.
-function liveRevisionIssues(groups, assignments = [], checkFeatures = true, issues = []) {
+export function liveRevisionIssues(groups, assignments = [], checkFeatures = true, issues = []) {
   const snapshots = new Map();
   const featurePaths = new Map(), sources = new Map();
   for (const group of groups) {
@@ -305,7 +305,7 @@ function readTemplate(plan, groups, file) {
 
 // A single template can depend on an approved group dispatched later. Check the
 // available edges now; the complete preflight can see cycles across templates.
-function checkDependencies(groups, records, issues, order) {
+export function checkDependencies(groups, records, issues, order) {
   if (!records.some(record => record.dependsOn.length)) {
     if (order) order.push(records.map(record => record.groupId));
     return;

@@ -19,6 +19,10 @@ codex plugin marketplace add zokmi/bdd-skills
 codex plugin add bdd-skills@zokmi-bdd-skills
 ```
 
+Preview the [read-only run queries](skills/bdd-local-test/references/run-query.md) with `run status` or `run next`. These commands inspect a local batch without claiming work.
+For coordinated batches, use [local reservations and recovery](skills/bdd-local-test/references/run-coordination.md).
+Use [run timing, role summaries and Markdown reporting](skills/bdd-local-test/references/run-insights.md) to trace the first action and the longest wait.
+
 ## Prerequisites
 
 - Git and Node.js for module checks, quality plans, verification records, and parallel test summaries. Run these commands through `skills/bdd-local-test/scripts/bdd.mjs`.

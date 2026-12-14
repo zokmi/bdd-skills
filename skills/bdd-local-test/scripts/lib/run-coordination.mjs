@@ -1,0 +1,239 @@
+import { claimTiming, timestamp } from './run-insights.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { parseArgs } from 'node:util';
+import { requireUniqueReceiptOptions } from './receipt-options.mjs';
+import { parseContractJson, readContract } from './parallel-contracts.mjs';
+import { artifact } from './summary-evidence.mjs';
+import { active, appendEvent, hash, initRegistry, readRegistry } from './run-registry.mjs';
+
+const digest = /^[0-9a-f]{64}$/;
+const identity = (...parts) => hash(JSON.stringify(parts));
+const lower = id => id.trim().toLowerCase();
+const read = file => parseContractJson(fs.readFileSync(file), file);
+
+function locksFor(a, config) {
+  const locks = new Map();
+  function add(id, exclusive, version = null) {
+    const prior = locks.get(id);
+    locks.set(id, { id, exclusive: exclusive || Boolean(prior?.exclusive), version });
+  }
+  if (a.browser.isolationId) add(identity('browser', lower(a.browser.isolationId)), true);
+  for (const r of a.resources) {
+    const target = config.targets && Object.hasOwn(config.targets, r.id) && config.targets[r.id];
+    if (typeof target !== 'string' || !target.trim()) throw Error('Missing shared target: ' + r.id);
+    const version = r.type === 'service' ? identity(a.target.serviceVersion) : null;
+    const exclusive = r.access === 'exclusive-write' || r.type === 'browser';
+    add(identity('target', lower(target)), exclusive, version);
+    add(identity('local', a.runId, lower(r.id)), exclusive, version);
+  }
+  return [...locks.values()].sort((a, b) => a.id.localeCompare(b.id));
+}
+
+function sameGroup(claim, runId, groupId) {
+  return claim.runId === runId && lower(claim.groupId) === lower(groupId);
+}
+
+function conflict(locks, claim) {
+  const held = new Map(claim.locks.map(lock => [lock.id, lock]));
+  return locks.some(lock => {
+    const other = held.get(lock.id);
+    return other && (other.exclusive || lock.exclusive || other.version !== lock.version);
+  });
+}
+
+function mark(row, reason, status = 'waiting') {
+  delete row.item;
+  Object.assign(row, { status, reason });
+}
+
+export function overlay(context, registry = readRegistry(context.coordination.registryId), candidate) {
+  const { report, entries, coordination } = context;
+  const { runId, groups } = report;
+  const claims = [...registry.claims.values()];
+  const held = claims.filter(active);
+  const coordinated = coordination.version === 1 && coordination.allParticipants === true;
+  let mixed = !coordinated;
+  for (const row of groups) {
+    const current = held.find(c => sameGroup(c, runId, row.groupId));
+    const previous = claims.findLast(c => sameGroup(c, runId, row.groupId) && c.attempt >= row.attempt);
+    if (current && current === candidate) continue;
+    if (current) {
+      row.claimId = current.claimId;
+      row.lastEventAt = current.lastEventAt;
+      row.phase = current.phase;
+      row.claimedAttempt = current.attempt;
+      if (current.pending) row.pendingOperation = current.pending;
+      if (current.assignmentHash !== row.assignmentSha256 || current.planHash !== report.approvedPlanSha256 ||
+          current.attempt !== row.attempt || report.issue || !coordinated ||
+          JSON.stringify(current.locks) !== JSON.stringify(locksFor(entries.get(row.groupId).assignment, coordination))) {
+        mark(row, 'claim-drift', 'unknown');
+      } else if (current.pending || current.phase === 'interrupt') {
+        mark(row, current.pending ? 'verify-write' : 'confirm-stop', 'interrupted');
+      } else if (row.status === 'completed' || row.status === 'incomplete' || row.status === 'unverified') {
+        mark(row, 'confirm-result', 'unverified');
+      } else if (row.status === 'ready' || row.status === 'running') {
+        mark(row, current.phase === 'claim' ? 'claimed' : 'active', 'running');
+      }
+    } else if (previous) {
+      if (previous.phase !== 'finish' || previous.assignmentHash !== row.assignmentSha256 ||
+          previous.resultHash !== row.resultSha256 || row.status !== 'completed') {
+        mark(row, 'new-attempt-required', 'unverified');
+      }
+    } else if (row.status === 'running' || row.status === 'completed') {
+      mixed = true;
+    }
+  }
+  const completed = new Set(groups.filter(g => g.status === 'completed').map(g => g.groupId));
+  const selected = [];
+  for (const row of groups) {
+    if (row.status !== 'ready') continue;
+    if (mixed) { mark(row, 'mixed-participants', 'unknown'); continue; }
+    const a = entries.get(row.groupId).assignment;
+    if (a.dependsOn.some(id => !completed.has(id))) { mark(row, 'dependency'); continue; }
+    const locks = locksFor(a, coordination);
+    const other = [...held, ...selected].find(c => !(c === candidate && candidate.groupId === row.groupId) && conflict(locks, c));
+    if (other) {
+      row.owner = other.groupId;
+      mark(row, 'target-busy');
+    } else {
+      selected.push({ locks, groupId: a.groupId });
+    }
+  }
+}
+
+export function recovery(row, enabled) {
+  const { groupId, attempt, status, reason, phase, claimId, pendingOperation, claimedAttempt } = row;
+  const action = pendingOperation ? 'verify-write'
+    : phase === 'interrupt' ? 'confirm-stop'
+    : reason === 'confirm-result' ? 'check-result-and-release'
+    : claimId ? (status === 'running' ? 'contact-owner' : 'verify-owner-and-version')
+    : reason === 'new-attempt-required' ? 'review-before-retry'
+    : ['review-required', 'plan-changed'].includes(reason) ? 'review-plan'
+    : ({ completed: 'retain', ready: enabled ? 'check-and-claim' : 'manual-review', running: 'contact-owner',
+      waiting: 'restore-prerequisite', incomplete: 'review-failure', unverified: 'check-evidence' })[status] ?? 'verify-observation';
+  return { groupId, attempt, status, reason, action, claimId, phase, claimedAttempt, pendingOperation, lastEventAt: row.lastEventAt };
+}
+
+function savedProof(claim, filename) {
+  const file = artifact(claim.root, path.join(claim.folder, filename), true);
+  const bytes = fs.readFileSync(file);
+  return { proof: parseContractJson(bytes, file), proofHash: hash(bytes) };
+}
+
+function confirmRelease(claim) {
+  const { proof, proofHash } = savedProof(claim, 'resource-release.json');
+  const file = artifact(claim.root, path.join(claim.folder, 'assignment.json'), true);
+  if (hash(fs.readFileSync(file)) !== claim.assignmentHash) throw Error('Original assignment changed');
+  const a = readContract(file, 'assignment');
+  const resultFile = artifact(claim.root, path.join(claim.folder, 'result.json'), true);
+  const result = readContract(resultFile, 'result');
+  if (proof?.contractVersion !== 1 || proof.requestId !== claim.claimId ||
+      proof.testProcessesStopped !== true || typeof proof.reason !== 'string' || !proof.reason.trim() ||
+      typeof proof.savedResult !== 'string' || !proof.savedResult ||
+      fs.realpathSync.native(artifact(a.outputDir, proof.savedResult, true)) !== fs.realpathSync.native(resultFile) ||
+      result.approvedPlanSha256 !== claim.planHash ||
+      ['runId', 'groupId', 'attempt'].some(k => proof[k] !== claim[k] || result[k] !== claim[k])) {
+    throw Error('Stop confirmation or saved result does not match claim');
+  }
+  for (const list of [proof.resources, result.resourceStates]) {
+    const ids = new Set(a.resources.map(r => lower(r.id)));
+    if (!Array.isArray(list) || list.some(r => r?.released !== true || !ids.delete(lower(r.id))) || ids.size) {
+      throw Error('Missing resource release');
+    }
+  }
+  return { proofHash, resultHash: hash(fs.readFileSync(resultFile)) };
+}
+
+function resolveWrite(claim) {
+  if (!claim.pending) throw Error('No pending write');
+  const { proof, proofHash } = savedProof(claim, 'write-' + claim.pending + '.json');
+  if (proof?.claimId !== claim.claimId || proof.operation !== claim.pending ||
+      proof.checked !== true || !['committed', 'absent'].includes(proof.outcome) ||
+      typeof proof.evidence !== 'string' || !proof.evidence.trim()) throw Error('Write outcome not verified');
+  const evidence = artifact(path.join(claim.root, claim.folder), proof.evidence, true, true);
+  if (hash(fs.readFileSync(evidence)) !== proof.evidenceSha256) throw Error('Write evidence changed');
+  if (proof.outcome === 'absent') {
+    if (claim.phase !== 'interrupt') throw Error('Confirm stop before accepting absence');
+    confirmRelease(claim);
+  }
+  return { operation: claim.pending, outcome: proof.outcome, proofHash };
+}
+
+function transition(action, values, loadRun) {
+  const { dir, group, 'run-id': runId, 'claim-id': id } = values;
+  const root = fs.realpathSync.native(dir);
+  const snapshot = read(path.join(root, 'run-state.json'));
+  if (snapshot?.runId !== runId || !snapshot.coordination?.registryId) throw Error('M2 registry binding required');
+  const registry = readRegistry(snapshot.coordination.registryId);
+  const claim = registry.claims.get(id);
+  if (action !== 'claim' && (!claim || claim.root !== root || claim.runId !== runId || claim.groupId !== group)) {
+    throw Error('Claim does not belong to this run and group');
+  }
+
+  const event = { action, claimId: id ?? randomUUID() };
+  if (action === 'first-operation') {
+    if (!Number.isFinite(timestamp(values.at))) throw Error('Invalid operation timestamp');
+    event.firstAt = new Date(timestamp(values.at)).toISOString();
+  } else if (action === 'release') {
+    Object.assign(event, confirmRelease(claim));
+  } else if (action === 'resolve-write') {
+    Object.assign(event, resolveWrite(claim));
+  } else if (action !== 'interrupt') {
+    const context = loadRun(root, runId, action === 'begin-write' ? group : undefined);
+    const { coordination, report, entries } = context;
+    if (coordination?.registryId !== snapshot.coordination.registryId || report.issue ||
+        coordination.version !== 1 || coordination.allParticipants !== true) throw Error('Recheck plan and M2 participation');
+    const row = report.groups.find(g => g.groupId === group);
+    if (!row) throw Error('Unknown group');
+    const { assignment, file } = entries.get(group);
+    const locks = locksFor(assignment, coordination);
+    if (claim && (claim.assignmentHash !== row.assignmentSha256 || claim.planHash !== report.approvedPlanSha256 ||
+        JSON.stringify(claim.locks) !== JSON.stringify(locks))) throw Error('Claim binding changed');
+    if (action === 'finish') {
+      if (row.status !== 'completed' || !row.released) throw Error('Verified completion and release required');
+      event.resultHash = row.resultSha256;
+    } else {
+      // Keep our reservation visible to other candidates while rechecking our own readiness.
+      overlay(context, registry, claim);
+      if (row.status !== 'ready') throw Error('Not ready: ' + row.reason);
+      if (action === 'claim') {
+        if (values['assignment-sha256'] !== row.assignmentSha256) throw Error('Stale assignment receipt');
+        Object.assign(event, claimTiming(context.snapshot, assignment), { runId, groupId: group, attempt: row.attempt,
+          planHash: report.approvedPlanSha256, assignmentHash: row.assignmentSha256, locks,
+          root, folder: path.relative(root, path.dirname(file)) });
+      }
+      if (action === 'begin-write') {
+        const resource = assignment.resources.find(r => r.id === values.resource);
+        if (!digest.test(values.operation) || resource?.type !== 'data' || resource.access !== 'exclusive-write' ||
+            !assignment.environment.writeAuthorized || !assignment.dataScope.some(v => lower(v) === lower(resource.id))) {
+          throw Error('Expected authorized exclusive data resource and SHA-256 operation key');
+        }
+        event.operation = values.operation;
+      }
+    }
+    if (Date.now() >= context.snapshot.expires) throw Error('Observation expired');
+  }
+  if (!appendEvent(registry, event)) throw Error('Registry changed. Recheck run status before continuing.');
+  return { action, runId, groupId: group, attempt: event.attempt ?? claim.attempt, claimId: event.claimId,
+    sequence: registry.sequence, outcome: event.outcome };
+}
+
+export function coordinate(action, args, loadRun) {
+  if (action === 'init' && !args.length) {
+    console.log(JSON.stringify(initRegistry()));
+    return 0;
+  }
+  const actions = ['claim', 'start', 'first-operation', 'begin-write', 'resolve-write', 'interrupt', 'release', 'finish'];
+  if (!actions.includes(action)) throw Error('Expected status, next, resume --preview, init or ' + actions.join(', '));
+  const fields = ['dir', 'run-id', 'group', action === 'claim' ? 'assignment-sha256' : 'claim-id'];
+  if (action === 'first-operation') fields.push('at');
+  if (action === 'begin-write') fields.push('resource', 'operation');
+  const { values, tokens } = parseArgs({ args, tokens: true,
+    options: Object.fromEntries(fields.map(k => [k, { type: 'string' }])) });
+  requireUniqueReceiptOptions(tokens, fields);
+  for (const field of fields) if (!values[field]?.trim()) throw Error('Missing --' + field);
+  console.log(JSON.stringify(transition(action, values, loadRun)));
+  return 0;
+}

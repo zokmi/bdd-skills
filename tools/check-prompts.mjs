@@ -135,7 +135,7 @@ export function checkPrompts(files, totals, limits) {
   const workers = new Set(['parallel-worker', 'parallel-worker-result', 'local-execution', 'worker-evidence'].map(pathOf));
   const coordinator = new Set([
     'execution-mode', 'execution-workflow', 'parallel-followup', 'resume-run', 'bdd-local-test',
-    'parallel-bdd-contract', 'parallel-assignment', 'parallel-summary', 'parallel-bdd',
+    'parallel-bdd-contract', 'parallel-assignment', 'parallel-summary', 'parallel-bdd', 'run-query', 'run-coordination', 'run-insights',
   ].map(pathOf));
   for (const [file, text] of files) {
     for (const [, href] of text.matchAll(/\]\(([^\s)]+)\)/g)) {

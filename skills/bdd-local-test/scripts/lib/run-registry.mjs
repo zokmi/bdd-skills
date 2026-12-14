@@ -1,0 +1,126 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { createHash, randomUUID } from 'node:crypto';
+
+export const hash = value => createHash('sha256').update(value).digest('hex');
+const filename = index => String(index).padStart(12, '0') + '.json';
+
+function directory() {
+  const dir = process.env.BDD_RUN_REGISTRY_DIR ?? path.join(os.homedir(), '.bdd-run-registry');
+  if (!path.isAbsolute(dir)) throw Error('BDD_RUN_REGISTRY_DIR must be absolute');
+  return dir;
+}
+
+// Publish one fully written inode. Two contenders for the same sequence number
+// cannot both win. A crash before linking leaves only an ignored staging file.
+export function publish(dir, sequence, event) {
+  const temp = path.join(dir, '.' + randomUUID() + '.tmp');
+  const fd = fs.openSync(temp, 'wx', 0o600);
+  try {
+    try {
+      fs.writeFileSync(fd, JSON.stringify({ event, checksum: hash(JSON.stringify(event)) }) + '\n');
+      fs.fsyncSync(fd);
+    } finally { fs.closeSync(fd); }
+    try { fs.linkSync(temp, path.join(dir, filename(sequence))); }
+    catch (error) {
+      if (error.code === 'EEXIST') return false;
+      throw error;
+    }
+    return true;
+  } finally { fs.unlinkSync(temp); }
+}
+
+export function initRegistry() {
+  const dir = directory();
+  fs.mkdirSync(dir, { mode: 0o700 });
+  const registryId = randomUUID();
+  if (!publish(dir, 0, { version: 1, registryId })) throw Error('Registry already exists');
+  return { registryId };
+}
+
+export function readRegistry(registryId) {
+  const dir = directory();
+  if (!fs.lstatSync(dir).isDirectory()) throw Error('Invalid registry directory');
+  const names = fs.readdirSync(dir).filter(name => !/^\.[a-f0-9-]+\.tmp$/.test(name)).sort();
+  if (!names.length) throw Error('Empty registry');
+  const claims = new Map(), writes = new Map();
+  let previous;
+  for (const [sequence, name] of names.entries()) {
+    const file = path.join(dir, name);
+    if (name !== filename(sequence) || !fs.lstatSync(file).isFile()) throw Error('Invalid registry sequence');
+    const bytes = fs.readFileSync(file);
+    const { event, checksum } = JSON.parse(bytes);
+    if (!event || checksum !== hash(JSON.stringify(event))) throw Error('Registry checksum mismatch');
+    if (!sequence) {
+      if (event.version !== 1 || !registryId || registryId !== event.registryId) throw Error('Registry identity mismatch');
+    } else {
+      if (event.previous !== previous || event.sequence !== sequence || !event.claimId) throw Error('Registry history changed');
+      replay(claims, writes, event);
+    }
+    previous = hash(bytes);
+  }
+  return { claims, writes, previous, sequence: names.length, dir };
+}
+
+export function active(claim) {
+  return !['finish', 'release'].includes(claim.phase);
+}
+
+function replay(claims, writes, event) {
+  const { claimId, action, operation, outcome } = event;
+  if (action === 'claim') {
+    if (claims.has(claimId)) throw Error('Duplicate claim');
+    claims.set(claimId, { ...event, lastEventAt: event.at, phase: action, pending: null, operations: new Set() });
+    return;
+  }
+  const claim = claims.get(claimId);
+  if (!claim || !active(claim)) throw Error('Unknown or closed claim');
+  claim.lastEventAt = event.at;
+  switch (action) {
+    case 'first-operation':
+      if (claim.phase !== 'start' || claim.firstAt || !claim.scenarioId ||
+          !(Date.parse(claim.startedAt) <= Date.parse(event.firstAt) && Date.parse(event.firstAt) <= Date.parse(event.at))) {
+        throw Error('Expected a unique first operation after start and before recording');
+      }
+      claim.firstAt = event.firstAt;
+      break;
+    case 'begin-write':
+      if (claim.phase !== 'start' || claim.pending || writes.has(operation) || claim.operations.has(operation)) {
+        throw Error('Operation already recorded or not started');
+      }
+      claim.pending = operation;
+      claim.operations.add(operation);
+      writes.set(operation, 'pending');
+      break;
+    case 'resolve-write':
+      if (!operation || claim.pending !== operation || !['committed', 'absent'].includes(outcome)) throw Error('No matching pending write');
+      claim.pending = null;
+      if (outcome === 'committed') writes.set(operation, outcome);
+      else writes.delete(operation);
+      break;
+    case 'start':
+    case 'interrupt':
+    case 'finish':
+    case 'release': {
+      const allowed = { start: ['claim'], interrupt: ['claim', 'start'], finish: ['start'], release: ['interrupt'] };
+      if (!allowed[action].includes(claim.phase) || (claim.pending && action !== 'interrupt')) {
+        throw Error('Invalid transition or unresolved write');
+      }
+      if (action === 'start') claim.startedAt = event.at;
+      claim.phase = action;
+      claim.resultHash = event.resultHash;
+      break;
+    }
+    default: throw Error('Invalid registry action');
+  }
+}
+
+// A competing append invalidates the whole decision, including its resource set.
+// Never retry a stale decision at a new sequence number.
+export function appendEvent(registry, change) {
+  const { dir, sequence, previous, claims, writes } = registry;
+  const event = { ...change, at: new Date().toISOString(), sequence, previous };
+  replay(claims, writes, event);
+  return publish(dir, sequence, event);
+}
