@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
+import { once, EventEmitter } from 'node:events';
 import { fork, execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -436,27 +436,56 @@ test('M2 separate runs with different local IDs cannot take the same physical wr
   assert.equal(second.inspect().groups[0].reason, 'target-busy');
 });
 
+function workerReply(worker, message) {
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      worker.off('message', received);
+      worker.off('error', failed);
+      worker.off('exit', exited);
+      clearTimeout(timer);
+    };
+    const received = value => { cleanup(); resolve(value); };
+    const failed = error => { cleanup(); reject(error); };
+    const exited = code => failed(Error('Claim worker exited before replying: ' + code));
+    const timer = setTimeout(() => failed(Error('Claim worker timed out')), 30000);
+    worker.once('message', received);
+    worker.once('error', failed);
+    worker.once('exit', exited);
+    if (message) worker.send(message, error => { if (error) failed(error); });
+  });
+}
+
 test('M2 two-process claim race grants exactly one reservation per round', { timeout: 180000 }, async t => {
   const f = coordinated(t);
   const workers = await Promise.all([0, 1].map(async () => {
     const worker = fork(fileURLToPath(new URL('./run-claim-worker.mjs', import.meta.url)), [], {
       execArgv: [], windowsHide: true,
     });
-    t.after(() => worker.kill());
-    await once(worker, 'message');
+    t.after(async () => {
+      if (worker.exitCode !== null || worker.signalCode !== null) return;
+      const exit = once(worker, 'exit');
+      worker.kill();
+      await exit;
+    });
+    assert.equal(await workerReply(worker), 'ready');
     return worker;
   }));
   const rounds = process.env.BDD_CLAIM_STRESS === '1' ? 100 : 2;
   for (let i = 0; i < rounds; i++) {
-    f.initialize(path.join(f.root, 'round-' + i));
-    const results = await Promise.all(workers.map(async worker => {
-      const reply = once(worker, 'message');
-      worker.send({ dir: process.env.BDD_RUN_REGISTRY_DIR, args: f.args('claim', 1) });
-      return (await reply)[0];
-    }));
+    if (i) {
+      process.env.BDD_RUN_REGISTRY_DIR = path.join(f.root, 'round-' + i);
+      Object.assign(f.state.coordination, initRegistry());
+      write(f.snapshot, f.state);
+    }
+    const message = { dir: process.env.BDD_RUN_REGISTRY_DIR, args: f.args('claim', 1) };
+    const results = await Promise.all(workers.map(worker => workerReply(worker, message)));
     assert.equal(results.filter(r => r.won).length, 1, JSON.stringify(results));
     assert.match(results.find(r => !r.won).error, /Registry changed|claimed/);
-    assert.equal(f.registry().sequence, 2);
+    const winner = results.find(r => r.won);
+    const registry = f.registry();
+    assert.equal(registry.sequence, 2);
+    assert.equal(winner.sequence, 1);
+    assert.equal(registry.claims.get(winner.claimId).assignmentHash, f.state.groups[1].assignmentSha256);
   }
 });
 
@@ -1167,4 +1196,21 @@ test('C9 competing appends and replaced tails cannot change the losing snapshot'
     fs.writeFileSync(file, original);
   }
   assert.equal(f.registry().sequence, fresh.sequence);
+});
+
+
+test('C10 worker exits, IPC failures and normal replies remove every listener', async () => {
+  const worker = new EventEmitter();
+  const clean = () => assert.deepEqual(worker.eventNames(), []);
+  const exited = workerReply(worker);
+  worker.emit('exit', 3);
+  await assert.rejects(exited, /exited before replying: 3/);
+  clean();
+  worker.send = (message, cb) => cb(Error('IPC closed'));
+  await assert.rejects(workerReply(worker, {}), /IPC closed/);
+  clean();
+  const ready = workerReply(worker);
+  worker.emit('message', 'ready');
+  assert.equal(await ready, 'ready');
+  clean();
 });

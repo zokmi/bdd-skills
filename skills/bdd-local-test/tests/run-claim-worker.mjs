@@ -7,7 +7,7 @@ process.on('message', ({ args, dir }) => {
   console.log = value => { out = JSON.parse(value); };
   try {
     runQuery(args);
-    process.send({ won: Boolean(out.claimId) });
+    process.send({ won: Boolean(out.claimId), claimId: out.claimId, sequence: out.sequence });
   } catch (error) {
     process.send({ won: false, error: error.message });
   } finally {
