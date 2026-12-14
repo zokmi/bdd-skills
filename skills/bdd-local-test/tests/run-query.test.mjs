@@ -1284,3 +1284,17 @@ test('D8 limited recovery preserves totals, urgent rows and default order', t =>
   assert.throws(() => f.query('status', '--limit', '1'), /limit/);
   assert.throws(() => f.query(...args, '--limit=1', '--limit=2'), /limit/);
 });
+
+
+test('D9 report stays on one line with control characters and identifies retry counts', async () => {
+  const { reportLine } = await import('../scripts/lib/run-insights.mjs');
+  const first = { groupId: 'a\u2028b\u202ec|<x>', attempt: 2, scenarioId: 'A&NewLine;B',
+    readyAt: '2026-01-01T00:00:00Z', firstAt: '2026-01-01T00:00:01Z', waitMs: 1000 };
+  const data = { runId: 'id\u0000\u0085\n', firstMs: 1000, first, longest: first, measured: 2, pending: 0, missing: 1 };
+  const line = reportLine(data);
+  assert.doesNotMatch(line, /[\x00-\x1f\u0085\u2028\u202e|<>]|undefined/);
+  assert.match(line, /A&amp;NewLine;B/);
+  assert.match(line, /未提供.*1\.000 秒/);
+  assert.match(line, /嘗試次數.*已量測 2，未量測 1/);
+  assert.doesNotMatch(reportLine({ ...data, issue: 'review\u2029x' }), /\u2029|attempt/);
+});
