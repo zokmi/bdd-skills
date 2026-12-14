@@ -1239,3 +1239,25 @@ test('D6 unscoped data writers wait before claiming without delaying readers', t
   f.save();
   assert.ok(f.call('claim', 1).claimId);
 });
+
+
+test('D7 invalid timing skips only the affected claimant and keeps earlier reservations stable', t => {
+  const f = coordinated(t);
+  const p = { id: 'api', at: f.state.observedAt };
+  f.state.groups[0].prerequisites = [p, { ...p, id: ' api ' }];
+  f.save();
+  assert.equal(f.query('next').next.groupId, 'create');
+  assert.equal(f.query('status').groups[0].reason, 'prerequisite-timing');
+  assert.throws(() => f.call('claim', 0), /prerequisite-timing/);
+  f.state.groups[0].prerequisites = [p];
+  f.state.approvedAt = f.state.validUntil;
+  f.save();
+  assert.equal(f.query('next').next, null);
+  f.state.approvedAt = p.at;
+  f.save();
+  const { claimId } = f.call('claim', 0);
+  f.state.groups[0].prerequisites = [];
+  f.save();
+  f.call('start', 0, '--claim-id', claimId);
+  assert.equal(f.registry().claims.get(claimId).readyAt, p.at);
+});

@@ -9,6 +9,8 @@ export function timestamp(value) {
 
 const iso = ms => new Date(ms).toISOString();
 
+export class TimingError extends Error {}
+
 // Freeze the actual prerequisites for this attempt before observations rotate.
 export function claimTiming(snapshot, assignment) {
   if (!assignment.scenarios.length) return {};
@@ -18,17 +20,17 @@ export function claimTiming(snapshot, assignment) {
   const timing = { scenarioId };
   const approved = timestamp(approvedAt);
   if (approvedAt !== undefined) {
-    if (!(approved <= observed)) throw Error('Invalid approval time');
+    if (!(approved <= observed)) throw new TimingError('Invalid approval time');
     timing.approvedAt = iso(approved);
   }
   if (prerequisites !== undefined) {
-    if (!Array.isArray(prerequisites) || !prerequisites.length) throw Error('Expected necessary prerequisites');
+    if (!Array.isArray(prerequisites) || !prerequisites.length) throw new TimingError('Expected necessary prerequisites');
     const seen = new Set();
     let latest = -Infinity;
     for (const p of prerequisites) {
       const time = timestamp(p?.at);
       if (typeof p?.id !== 'string' || !p.id.trim() || seen.has(p.id.trim()) ||
-          !(time <= observed) || time < approved) throw Error('Invalid prerequisite');
+          !(time <= observed) || time < approved) throw new TimingError('Invalid prerequisite');
       seen.add(p.id.trim());
       if (time > latest) {
         latest = time;

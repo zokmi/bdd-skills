@@ -28,3 +28,5 @@ claim 前在本輪 run-state.json 根層提供 approvedAt（本批核准確認�
 firstMs 無法計算時，firstGap 標明原因。approval-conflict 表示核准時刻不一致，approval-missing 或 operation-missing 表示時刻缺漏，not-started 表示尚未開始，engineering-only 表示純工程，review-required 表示需重審。不同時區先換算成 UTC。
 
 `run timing --group <組別>` 僅計算該組的首案、最長等待、歷次 attempt 和筆數。回執含 groupId，可加 --brief 省略明細。查全批或產生報告時省略 --group；run report 僅接受全批。
+
+並行派工顯示 prerequisite-timing 時，核對 approvedAt、前置 ID 是否重複，以及時刻是否落在核准到觀察之間。其他已就緒組仍可先執行。

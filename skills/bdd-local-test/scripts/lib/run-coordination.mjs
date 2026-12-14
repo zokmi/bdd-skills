@@ -1,4 +1,4 @@
-import { claimTiming, timestamp } from './run-insights.mjs';
+import { timestamp } from './run-insights.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -291,7 +291,7 @@ function transition(action, values, loadRun) {
       overlay(context, registry, claim, { groupId: group, locks });
       if (row.status !== 'ready') throw Error('Not ready: ' + row.reason);
       if (action === 'claim') {
-        Object.assign(event, claimTiming(context.snapshot, assignment), { runId, groupId: group, attempt: row.attempt,
+        Object.assign(event, entries.get(group).timing, { runId, groupId: group, attempt: row.attempt,
           planHash: report.approvedPlanSha256, assignmentHash: row.assignmentSha256, locks,
           root, folder: path.relative(root, path.dirname(file)) });
       }

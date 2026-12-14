@@ -1,5 +1,5 @@
 import { readRegistry, checkRegistryCursor } from './run-registry.mjs';
-import { timestamp, dispatchOverview, summarize, timings, reportLine } from './run-insights.mjs';
+import { timestamp, claimTiming, TimingError, dispatchOverview, summarize, timings, reportLine } from './run-insights.mjs';
 import { coordinate, overlay, recovery } from './run-coordination.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -94,7 +94,7 @@ function stop(row, status, reason, detail = {}) {
   return Object.assign(row, { status, reason, ...detail });
 }
 
-function classify(plan, group, entry, snapshot) {
+function classify(plan, group, entry, snapshot, checkTiming) {
   const row = { groupId: group.groupId, attempt: entry?.attempt ?? null };
   if (!entry) return stop(row, 'unknown', 'missing-assignment');
   const { file, result, assignment: a } = entry;
@@ -159,10 +159,18 @@ function classify(plan, group, entry, snapshot) {
     if (!ready.has(r.id)) return stop(row, 'waiting', 'resource', { resource: r.id, owner: r.owner });
   }
   if (observation.preconditionsVerified !== true) return stop(row, 'waiting', 'preconditions');
+  // Existing holders use the timing frozen at claim, even after observations rotate.
+  if (checkTiming) {
+    try { entry.timing = claimTiming(snapshot, a); }
+    catch (error) {
+      if (!(error instanceof TimingError)) throw error;
+      return stop(row, 'waiting', 'prerequisite-timing');
+    }
+  }
   return stop(row, 'ready', 'confirmed');
 }
 
-function schedule(plan, entries, snapshot, coordinated) {
+function schedule(plan, entries, snapshot, coordinated, checkTiming) {
   const rows = new Map();
   const holders = new Map();
   const sessions = new Map();
@@ -177,7 +185,7 @@ function schedule(plan, entries, snapshot, coordinated) {
   }
   for (const g of plan.groups) {
     const entry = entries.get(g.groupId);
-    const row = classify(plan, g, entry, snapshot);
+    const row = classify(plan, g, entry, snapshot, coordinated && checkTiming);
     rows.set(g.groupId, row);
     if (!entry) continue;
     const a = entry.assignment;
@@ -274,7 +282,7 @@ function loadRun(dir, runId, runningGroup, initialState, requestedGroup) {
   const groups = reason ? plan.groups.map(({ groupId }) => ({
     groupId, attempt: entries.get(groupId)?.attempt ?? null, status: 'unknown',
     reason: entries.has(groupId) ? reason : 'missing-assignment',
-  })) : schedule(plan, entries, snapshot, context.coordination);
+  })) : schedule(plan, entries, snapshot, context.coordination, !initialState || initialState.expectedHash !== undefined);
   for (const entry of entries.values()) {
     if (entry.resultHash === undefined) entry.resultHash = hashFile(entry.result);
   }
