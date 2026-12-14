@@ -585,3 +585,14 @@ test('R1 a finished dependency still needs matching targets, release and partici
   f.save();
   assert.equal(f.inspect().groups[2].status, 'ready');
 });
+
+
+test('R2 the first conflicting physical target retains priority over later reservations', t => {
+  const f = coordinated(t);
+  f.state.coordination.targets.order = f.state.coordination.targets['product-P'];
+  f.save();
+  assert.equal(f.inspect().groups[1].owner, 'product');
+  f.call('claim', 0);
+  assert.equal(f.inspect().groups[1].reason, 'target-busy');
+  assert.throws(() => f.call('claim', 1), /target-busy/);
+});

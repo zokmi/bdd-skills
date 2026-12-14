@@ -31,16 +31,40 @@ function locksFor(a, config) {
   return [...locks.values()].sort((a, b) => a.id.localeCompare(b.id));
 }
 
-function sameGroup(claim, runId, groupId) {
-  return claim.runId === runId && lower(claim.groupId) === lower(groupId);
-}
-
-function conflict(locks, claim) {
-  const held = new Map(claim.locks.map(lock => [lock.id, lock]));
-  return locks.some(lock => {
-    const other = held.get(lock.id);
-    return other && (other.exclusive || lock.exclusive || other.version !== lock.version);
-  });
+function reservationIndex(registry, runId) {
+  const held = new Map(), latest = new Map(), targets = new Map();
+  let order = 0;
+  function reserve(claim) {
+    for (const lock of claim.locks) {
+      let list = targets.get(lock.id);
+      if (!list) targets.set(lock.id, list = []);
+      list.push({ claim, lock, order });
+    }
+    order++;
+  }
+  for (const claim of registry.claims.values()) {
+    const open = active(claim);
+    if (open) reserve(claim);
+    if (claim.runId !== runId) continue;
+    const key = lower(claim.groupId);
+    if (open) held.set(key, claim);
+    if (!latest.has(key) || latest.get(key).attempt <= claim.attempt) latest.set(key, claim);
+  }
+  function conflict(locks, skip) {
+    let first;
+    for (const lock of locks) {
+      for (const item of targets.get(lock.id) ?? []) {
+        if (first && item.order >= first.order) break;
+        if (item.claim === skip) continue;
+        if (item.lock.exclusive || lock.exclusive || item.lock.version !== lock.version) {
+          first = item;
+          break;
+        }
+      }
+    }
+    return first?.claim;
+  }
+  return { held, latest, reserve, conflict };
 }
 
 function mark(row, reason, status = 'waiting') {
@@ -51,13 +75,13 @@ function mark(row, reason, status = 'waiting') {
 export function overlay(context, registry = readRegistry(context.coordination.registryId), candidate) {
   const { report, entries, coordination } = context;
   const { runId, groups } = report;
-  const claims = [...registry.claims.values()];
-  const held = claims.filter(active);
+  const { held, latest, reserve, conflict } = reservationIndex(registry, runId);
   const coordinated = coordination.version === 1 && coordination.allParticipants === true;
   let mixed = !coordinated;
   for (const row of groups) {
-    const current = held.find(c => sameGroup(c, runId, row.groupId));
-    const previous = claims.findLast(c => sameGroup(c, runId, row.groupId) && c.attempt >= row.attempt);
+    const key = lower(row.groupId);
+    const current = held.get(key);
+    const previous = latest.get(key);
     if (current && current === candidate) continue;
     if (current) {
       row.claimId = current.claimId;
@@ -76,7 +100,7 @@ export function overlay(context, registry = readRegistry(context.coordination.re
       } else if (row.status === 'ready' || row.status === 'running') {
         mark(row, current.phase === 'claim' ? 'claimed' : 'active', 'running');
       }
-    } else if (previous) {
+    } else if (previous && previous.attempt >= row.attempt) {
       if (previous.phase !== 'finish' || previous.attempt !== row.attempt ||
           previous.planHash !== report.approvedPlanSha256 || !row.released || !coordinated ||
           previous.assignmentHash !== row.assignmentSha256 ||
@@ -89,19 +113,18 @@ export function overlay(context, registry = readRegistry(context.coordination.re
     }
   }
   const completed = new Set(groups.filter(g => g.status === 'completed').map(g => g.groupId));
-  const selected = [];
   for (const row of groups) {
     if (row.status !== 'ready') continue;
     if (mixed) { mark(row, 'mixed-participants', 'unknown'); continue; }
     const a = entries.get(row.groupId).assignment;
     if (a.dependsOn.some(id => !completed.has(id))) { mark(row, 'dependency'); continue; }
     const locks = locksFor(a, coordination);
-    const other = [...held, ...selected].find(c => !(c === candidate && candidate.groupId === row.groupId) && conflict(locks, c));
+    const other = conflict(locks, candidate?.groupId === row.groupId ? candidate : undefined);
     if (other) {
       row.owner = other.groupId;
       mark(row, 'target-busy');
     } else {
-      selected.push({ locks, groupId: a.groupId });
+      reserve({ locks, groupId: a.groupId });
     }
   }
 }
