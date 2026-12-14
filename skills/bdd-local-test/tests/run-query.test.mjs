@@ -1407,3 +1407,42 @@ test('resource needs reject incompatible options before loading the run', () => 
     assert.throws(() => runQuery([...flags, '--needs', '--dir', 'missing', '--run-id', 'r']), /needs/);
   }
 });
+
+test('focused resource needs show affected attempts in plan order without granting access', t => {
+  const f = coordinated(t);
+  const args = ['summary', '--role', 'coordinator', '--brief', '--needs'];
+  for (const row of f.state.groups) row.readyResources = [];
+  f.save();
+  const broad = f.query(...args, '--limit=1');
+  assert.equal(broad.needs[0].affected, undefined);
+  assert.equal(broad.needsOmitted, 2);
+  const focus = [...args, '--resource', 'PRODUCT-p'];
+  const small = f.query(...focus, '--limit=1');
+  assert.equal(small.needsOmitted, 0);
+  assert.deepEqual(small.needs, [{ id: 'product-P', type: 'data', owner: 'main',
+    firstGroup: 'product', groups: 2, affectedOmitted: 1,
+    affected: [{ groupId: 'product', attempt: 1, access: 'shared-read' }] }]);
+  const cli = f.run(...focus);
+  assert.equal(cli.status, 0, cli.stderr);
+  const result = JSON.parse(cli.stdout);
+  assert.deepEqual(result.needs[0].affected.map(g => g.groupId), ['product', 'create']);
+  assert.equal(result.needs[0].affectedOmitted, 0);
+  assert.doesNotMatch(cli.stdout, /claimId|apiUrl|outputDir|credentialRef|localhost|orders:tenant/);
+  assert.equal(f.registry().claims.size, 0);
+  f.state.groups[0].readyResources = ['product-P'];
+  f.save();
+  assert.equal(f.query(...focus).needs[0].firstGroup, 'create');
+  assert.equal(f.query(...args, '--resource=order').needs[0].affected[0].access, 'exclusive-write');
+  f.state.groups[1].authorized = false;
+  f.save();
+  assert.deepEqual(f.query(...focus).needs, []);
+  assert.deepEqual(f.query(...args, '--resource=unknown').needs, []);
+});
+
+test('focused resource needs validate filters before reading the run', () => {
+  const args = ['summary', '--role', 'coordinator', '--brief', '--dir', 'missing', '--run-id', 'r'];
+  for (const flags of [['--resource=x'], ['--needs', '--resource= '], ['--needs', '--resource=abc '],
+    ['--needs', '--resource=x', '--resource=y']]) {
+    assert.throws(() => runQuery([...args, ...flags]), /resource/);
+  }
+});

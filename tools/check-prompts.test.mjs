@@ -82,8 +82,9 @@ test('worker routes charge optional setup and evidence only when loaded', () => 
     docs.delete(prefix + file);
   }
   const evidence = prefix + 'worker-evidence.md';
-  assert.equal(totals.uiEvidence - totals.ui, sizes.get(evidence).tokens + totals.isolatedBrowser - totals.browser);
+  assert.equal(totals.uiEvidence - totals.uiScreenshots, sizes.get(evidence).tokens + totals.isolatedBrowser - totals.browser);
   docs.delete(evidence);
+  docs.delete(prefix + 'execution-screenshots.md');
   const old = measure(docs, false, true, meter).totals;
   for (const [full, basic] of details) assert.equal(old[full], old[basic]);
   assert.equal(old.uiEvidence, old.ui);
@@ -178,7 +179,7 @@ test('run routes load setup, write, recovery and timing only on demand', () => {
   const prefix = 'skills/bdd-local-test/references/';
   const file = name => prefix + 'run-' + name + '.md';
   const { totals, sizes } = measure(docs, false, false, meter);
-  const parts = ['observation', 'registry', 'write', 'recovery', 'clock'];
+  const parts = ['needs', 'observation', 'registry', 'write', 'recovery', 'clock'];
   const size = name => sizes.get(file(name)).tokens;
   assert.equal(totals.claimRun, size('query') + size('coordination'));
   assert.equal(totals.setupRun, totals.claimRun + size('registry') + size('observation'));
@@ -191,7 +192,7 @@ test('run routes load setup, write, recovery and timing only on demand', () => {
   assert.match(docs.get(file('write')), /begin-write[\s\S]*resolve-write/);
   assert.match(docs.get(file('recovery')), /interrupt[\s\S]*resource-release[\s\S]*`release`/);
   for (const part of parts) {
-    const parent = part === 'observation' ? 'query' : 'coordination';
+    const parent = ['observation', 'needs'].includes(part) ? 'query' : 'coordination';
     assert.ok(docs.get(file(parent)).includes('(run-' + part + '.md)'));
     const worker = new Map([[prefix + 'parallel-worker.md', '[bad](run-' + part + '.md)']]);
     assert.ok(checkPrompts(worker, {}, {}).some(error => error.includes('coordinator')));
@@ -214,7 +215,7 @@ test('preparation routes separate confirmed reuse, service verification and shar
   assert.equal(totals.fixtures, sizes.get('skills/bdd-fixture-prepare/SKILL.md').tokens +
     totals.targetCheck + cost('fixture-lookup'));
   assert.ok(docs.get('skills/bdd-fixture-prepare/SKILL.md').includes('fixture-lookup.md'));
-  assert.match(docs.get(ref('service-data-preparation')), /--needs/);
+  assert.match(docs.get(ref('service-data-preparation')), /--needs.*run-needs/);
   assert.match(docs.get(ref('fixture-lookup')), /begin-write.*resolve-write/);
   assert.match(docs.get(ref('service-startup')), /service-readiness.md/);
   assert.doesNotMatch(docs.get(ref('fixture-lookup')), /service-launch|run-registry/);
@@ -223,5 +224,31 @@ test('preparation routes separate confirmed reuse, service verification and shar
   assert.equal(old.fixtures, old.fixtureSequence);
   assert.equal(old.reuse, old.recheckService);
   assert.equal(old.prepareAll, old.data + old.service);
+  assert.throws(() => measure(docs, false, false, meter), /Missing prompt/);
+});
+
+test('UI and resource handoff routes charge conditional guides once and keep workers isolated', () => {
+  const docs = new Map(originals);
+  const ref = name => 'skills/bdd-local-test/references/' + name + '.md';
+  const { totals, sizes } = measure(docs, false, false, meter);
+  const cost = name => sizes.get(ref(name)).tokens;
+  assert.equal(totals.uiScreenshots - totals.ui, cost('execution-screenshots'));
+  assert.equal(totals.uiExceptions - totals.uiEvidence, cost('execution-exceptions'));
+  assert.equal(totals.executionAll, totals.commonExecution + cost('execution-exceptions'));
+  assert.equal(totals.resourceHandoff, totals.readiness + cost('run-needs'));
+  assert.match(docs.get(ref('run-needs')), /--resource.*affectedOmitted/s);
+  assert.match(docs.get(ref('execution-ui')), /execution-screenshots\.md/);
+  assert.match(docs.get(ref('local-execution')), /execution-exceptions\.md/);
+  assert.match(docs.get(ref('execution-exceptions')), /@模擬.*阻塞/);
+  assert.match(docs.get(ref('execution-screenshots')), /screenshot-masking\.md/);
+  for (const name of ['execution-screenshots', 'execution-exceptions', 'test-kit-api']) {
+    const leak = new Map([[ref(name), '[coordinator](run-needs.md)']]);
+    assert.ok(checkPrompts(leak, {}, {}).some(error => error.includes('coordinator')));
+  }
+  for (const name of ['execution-screenshots', 'execution-exceptions', 'run-needs']) docs.delete(ref(name));
+  const old = measure(docs, false, true, meter).totals;
+  assert.equal(old.uiScreenshots, old.ui);
+  assert.equal(old.uiExceptions, old.uiEvidence);
+  assert.equal(old.resourceHandoff, old.readiness);
   assert.throws(() => measure(docs, false, false, meter), /Missing prompt/);
 });
