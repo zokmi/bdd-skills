@@ -82,7 +82,7 @@ function mark(row, reason, status = 'waiting') {
   Object.assign(row, { status, reason });
 }
 
-export function overlay(context, registry = readRegistry(context.coordination.registryId), candidate, candidateLocks) {
+export function overlay(context, registry = readRegistry(context.coordination.registryId, context.report.runId), candidate, candidateLocks) {
   const { report, entries, coordination } = context;
   const { runId, groups } = report;
   const { held, latest, reserve, conflict } = reservationIndex(registry, runId);
@@ -229,7 +229,7 @@ function transition(action, values, loadRun) {
   }
   if (snapshot?.contractVersion !== 1 || snapshot.runId !== runId ||
       typeof snapshot.coordination?.registryId !== 'string' || !snapshot.coordination.registryId.trim()) throw Error('M2 registry binding required');
-  const registry = readRegistry(snapshot.coordination.registryId);
+  const registry = readRegistry(snapshot.coordination.registryId, runId);
   const claim = registry.claims.get(id);
   if (action !== 'claim' && (!claim || claim.root !== root || claim.runId !== runId || claim.groupId !== group)) {
     throw Error('Claim does not belong to this run and group');

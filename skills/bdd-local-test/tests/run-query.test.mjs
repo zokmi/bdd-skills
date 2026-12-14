@@ -990,3 +990,26 @@ test('C1 read-only output rechecks snapshots and registry changes during replay'
   mutate = () => write(path.join(dir, '000000000001.json'), {});
   assert.throws(f.inspect, /Registry changed/);
 });
+
+
+test('C2 scoped replay drops foreign closed claims but retains operations, active locks and duplicate guards', t => {
+  const f = coordinated(t);
+  const { claimId } = f.call('claim', 1);
+  const flags = ['--claim-id', claimId], operation = '3'.repeat(64);
+  f.call('start', 1, ...flags);
+  f.call('begin-write', 1, ...flags, '--resource', 'order', '--operation', operation);
+  const dir = f.folder(f.writer), evidence = 'check.json';
+  write(path.join(dir, 'write-' + operation + '.json'), { claimId, operation, evidence, checked: true,
+    outcome: 'committed', evidenceSha256: write(path.join(dir, evidence), { matches: 1 }) });
+  f.call('resolve-write', 1, ...flags);
+  const reader = f.call('claim', 0);
+  f.complete();
+  f.call('finish', 1, ...flags);
+  const other = readRegistry(f.state.coordination.registryId, 'another');
+  assert.equal(other.claims.size, 1);
+  assert.ok(other.claims.get(reader.claimId).locks.length);
+  assert.ok(other.retired.has(claimId));
+  assert.equal(other.writes.get(operation), 'committed');
+  assert.equal(other.previous, f.registry().previous);
+  assert.equal(f.registry().claims.size, 2);
+});

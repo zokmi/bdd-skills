@@ -298,7 +298,7 @@ function inspectContext(dir, runId) {
   const { report } = context;
   const { groups } = report;
   if (context.coordination !== undefined) {
-    context.registry = readRegistry(context.coordination?.registryId);
+    context.registry = readRegistry(context.coordination?.registryId, runId);
     overlay(context, context.registry);
     report.coordinationEnabled = context.coordination.version === 1 && context.coordination.allParticipants === true;
   }

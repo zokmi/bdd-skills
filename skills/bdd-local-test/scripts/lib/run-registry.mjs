@@ -40,7 +40,7 @@ export function initRegistry() {
   return { registryId };
 }
 
-export function readRegistry(registryId) {
+export function readRegistry(registryId, runId) {
   const dir = directory();
   if (!fs.lstatSync(dir).isDirectory()) throw Error('Invalid registry directory');
   const names = fs.readdirSync(dir, { withFileTypes: true })
@@ -48,6 +48,7 @@ export function readRegistry(registryId) {
     .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
   if (!names.length) throw Error('Empty registry');
   const claims = new Map(), writes = new Map();
+  const retired = new Set();
   let previous;
   for (const [sequence, entry] of names.entries()) {
     const { name } = entry;
@@ -60,11 +61,18 @@ export function readRegistry(registryId) {
       if (event.version !== 1 || !registryId || registryId !== event.registryId) throw Error('Registry identity mismatch');
     } else {
       if (event.previous !== previous || event.sequence !== sequence || !event.claimId) throw Error('Registry history changed');
+      if (retired.has(event.claimId)) throw Error('Duplicate or closed claim');
       replay(claims, writes, event);
+      if (runId && (event.action === 'finish' || event.action === 'release') &&
+          claims.get(event.claimId).runId !== runId) {
+        // Retain the ID for replay checks and all operation keys across runs.
+        retired.add(event.claimId);
+        claims.delete(event.claimId);
+      }
     }
     previous = hash(bytes);
   }
-  return { claims, writes, previous, sequence: names.length, dir };
+  return { claims, writes, retired, previous, sequence: names.length, dir };
 }
 
 export function active(claim) {
@@ -135,6 +143,7 @@ function replay(claims, writes, event) {
 // Never retry a stale decision at a new sequence number.
 export function appendEvent(registry, change) {
   const { dir, sequence, previous, claims, writes } = registry;
+  if (registry.retired?.has(change.claimId)) throw Error('Duplicate or closed claim');
   const event = { ...change, at: new Date().toISOString(), sequence, previous };
   replay(claims, writes, event);
   return publish(dir, sequence, event);
