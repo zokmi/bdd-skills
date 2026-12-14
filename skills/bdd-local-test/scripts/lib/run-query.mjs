@@ -335,12 +335,16 @@ export function runQuery([action, ...args]) {
   if (!['status', 'next', 'resume', 'timing', 'summary', 'report'].includes(action)) return coordinate(action, args, loadRun);
   const string = { type: 'string' };
   const { values, tokens } = parseArgs({ args, tokens: true, options: {
-    dir: string, 'run-id': string, group: string, role: string, limit: string, needs: { type: 'boolean' }, preview: { type: 'boolean' }, brief: { type: 'boolean' },
+    dir: string, 'run-id': string, group: string, role: string, limit: string, resource: string, needs: { type: 'boolean' }, preview: { type: 'boolean' }, brief: { type: 'boolean' },
   } });
-  requireUniqueReceiptOptions(tokens, ['dir', 'run-id', 'group', 'brief', 'preview', 'role', 'limit', 'needs']);
+  requireUniqueReceiptOptions(tokens, ['dir', 'run-id', 'group', 'brief', 'preview', 'role', 'limit', 'needs', 'resource']);
   const limit = values.limit === undefined ? undefined : Number(values.limit);
   if (values.needs && (action !== 'summary' || values.role !== 'coordinator' || !values.brief)) {
     throw Error('--needs requires run summary --role coordinator --brief');
+  }
+  if (values.resource !== undefined && (!values.needs || !values.resource.trim() ||
+      values.resource !== values.resource.trim())) {
+    throw Error('--resource requires --needs and a resource ID without surrounding whitespace');
   }
   const limitAllowed = (action === 'resume' && values.preview) ||
     (action === 'summary' && values.role === 'coordinator' && values.group === undefined);
@@ -352,7 +356,7 @@ export function runQuery([action, ...args]) {
       (values.group !== undefined && !values.group.trim()) || (action === 'report' && values.brief) ||
       (action !== 'summary' && values.role !== undefined) ||
       (action === 'report' && values.group !== undefined)) {
-    throw Error('run timing [--brief] [--group ID] | run report | run summary --role coordinator [--brief [--limit N] [--needs]] | run summary --role worker --group ID [--brief] | run resume --preview [--brief [--limit N]] | run status --dir DIR --run-id ID [--brief] [--group ID] | run next --dir DIR --run-id ID [--group ID] [--brief]');
+    throw Error('run timing [--brief] [--group ID] | run report | run summary --role coordinator [--brief [--limit N] [--needs [--resource ID]] | run summary --role worker --group ID [--brief] | run resume --preview [--brief [--limit N]] | run status --dir DIR --run-id ID [--brief] [--group ID] | run next --dir DIR --run-id ID [--group ID] [--brief]');
   }
   if (action === 'summary' && !(values.role === 'coordinator' && values.group === undefined ||
       values.role === 'worker' && values.group !== undefined)) {
@@ -361,7 +365,7 @@ export function runQuery([action, ...args]) {
   const context = inspectContext(values.dir, values['run-id'], values.group);
   const { groups, ...header } = context.report;
   if (action === 'summary') {
-    console.log(JSON.stringify(summarize(context, values.role, values.group, recovery, values.brief, limit, values.needs)));
+    console.log(JSON.stringify(summarize(context, values.role, values.group, recovery, values.brief, limit, values.needs, values.resource)));
     return header.issue ? 1 : 0;
   }
   if (action === 'timing' || action === 'report') {

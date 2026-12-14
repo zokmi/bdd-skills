@@ -168,6 +168,11 @@ export function measure(files, legacy = false, baseline = false, meter = createM
   routes.uiEvidence = [...(legacy ? previous.ui : routes.ui), ...detail('worker-evidence'), ...detail('playwright-isolated')];
   // Old guides embedded fixture lookup, sequential access and endpoint verification.
   const optional = name => baseline && !files.has(pathOf(name)) ? [] : [name];
+  const ui = legacy ? previous.ui : routes.ui;
+  routes.uiScreenshots = [...ui, ...optional('execution-screenshots')];
+  routes.uiEvidence.push(...optional('execution-screenshots'));
+  routes.uiExceptions = [...routes.uiEvidence, ...optional('execution-exceptions')];
+  routes.executionAll = [...routes.commonExecution, ...optional('execution-exceptions')];
   const fixtureKit = baseline && !files.has(pathOf('bdd-fixture-prepare')) ? 'bdd-local-test' : 'bdd-fixture-prepare';
   const lookup = baseline && !files.has(pathOf('fixture-lookup')) ? 'service-data-preparation' : 'fixture-lookup';
   routes.fixtures = [fixtureKit, 'environment-confirmation', lookup];
@@ -187,13 +192,14 @@ export function measure(files, legacy = false, baseline = false, meter = createM
   }
   // Historical guides bundled setup, writes and recovery into their parent pages.
   const runRoutes = {
+    resourceHandoff: ['run-query', 'run-needs'],
     observeRun: ['run-query', 'run-observation'],
     claimRun: ['run-query', 'run-coordination'],
     setupRun: ['run-query', 'run-observation', 'run-coordination', 'run-registry'],
     writeRun: ['run-query', 'run-coordination', 'run-write'],
     recoverRun: ['run-query', 'run-coordination', 'run-recovery'],
     timedRun: ['run-query', 'run-coordination', 'run-clock', 'run-insights'],
-    allRunGuides: ['run-query', 'run-observation', 'run-coordination', 'run-registry',
+    allRunGuides: ['run-query', 'run-needs', 'run-observation', 'run-coordination', 'run-registry',
       'run-write', 'run-recovery', 'run-clock', 'run-insights'],
   };
   const parents = ['run-query', 'run-coordination', 'run-insights'];
@@ -240,11 +246,12 @@ export function checkPrompts(files, totals, limits) {
     anchors.set(name, ids);
     return ids;
   }
-  const workers = new Set(['parallel-worker', 'parallel-worker-result', 'local-execution', 'worker-evidence'].map(pathOf));
+  const workers = new Set(['parallel-worker', 'parallel-worker-result', 'local-execution', 'worker-evidence',
+    'execution-ui', 'execution-screenshots', 'execution-exceptions', 'test-kit-api'].map(pathOf));
   const coordinator = new Set([
     'execution-mode', 'execution-workflow', 'parallel-followup', 'resume-run', 'bdd-local-test',
     'parallel-bdd-contract', 'parallel-assignment', 'parallel-summary', 'parallel-bdd', 'run-query', 'run-coordination', 'run-insights',
-    'run-clock', 'run-observation', 'run-registry', 'run-recovery', 'run-write',
+    'run-clock', 'run-observation', 'run-registry', 'run-recovery', 'run-write', 'run-needs',
   ].map(pathOf));
   for (const [file, text] of files) {
     for (const [, href] of text.matchAll(/\]\(([^\s)]+)\)/g)) {
@@ -283,19 +290,20 @@ export function checkPrompts(files, totals, limits) {
 
 // Absolute ceilings allow small wording fixes without ratcheting at each run.
 export const limits = {
+  resourceHandoff: 780, uiScreenshots: 2400, uiExceptions: 3300, executionAll: 570,
   observeRun: 1650, claimRun: 1350, setupRun: 2700, writeRun: 1800, recoverRun: 1850,
   timedRun: 2350, allRunGuides: 4413,
-  readiness: 780, coordination: 555, insights: 590, workerIntake: 660, workerResult: 600,
+  readiness: 610, coordination: 555, insights: 590, workerIntake: 660, workerResult: 600,
   dispatchEntry: 585, adoption: 450, handoff: 1000, targetCheck: 730, serviceLaunch: 1200,
   fixtureSequence: 1770, recheckService: 1910, prepareAll: 1860,
   planning: 1450, sharedFix: 1250, continueDispatch: 900, issueStage: 800,
   discovery: 765, entry: 1240, dispatchCheck: 1040, service: 600,
-  commonExecution: 610, round: 1260, reportFields: 820, data: 485,
+  commonExecution: 380, round: 1260, reportFields: 820, data: 485,
   selection: 690, summaryCheck: 965, plan: 2570, dispatch: 2650,
   summary: 1480, paging: 545, launch: 3070, reuse: 1720, fixtures: 1540,
   engineering: 1500, apiSetup: 1900, database: 1800, databaseSetup: 2200,
   isolatedBrowser: 850, uiEvidence: 3550,
-  api: 1700, browser: 330, ui: 2800, check: 2020, retention: 530,
+  api: 1700, browser: 330, ui: 2250, check: 2020, retention: 530,
   report: 1850, threeApiGroups: 9100,
 };
 
