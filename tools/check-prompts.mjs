@@ -91,15 +91,33 @@ const previous = {
   report: ['reporting'],
 };
 
-export function measure(files, legacy = false, baseline = false) {
+// Keep one measurement per path within a comparison. No cross-run content cache.
+export function createMeter(tokenize = encode) {
+  const cache = new Map();
+  return (file, text) => {
+    const previous = cache.get(file);
+    if (previous?.text === text) return previous;
+    let chars = 0;
+    for (const _ of text) chars++;
+    let discovery = 0;
+    if (file.endsWith('/SKILL.md')) {
+      const end = text.indexOf('\n---\n');
+      const header = (end < 0 ? text : text.slice(0, end)).replace(/^\uFEFF/, '');
+      discovery = tokenize(header.split('\n').filter(row => /^(name|description):/.test(row)).join('\n')).length;
+    }
+    const entry = Object.freeze({ text, chars, tokens: tokenize(text).length, discovery });
+    cache.set(file, entry);
+    return entry;
+  };
+}
+
+export function measure(files, legacy = false, baseline = false, meter = createMeter()) {
   const sizes = new Map();
   let discovery = 0;
   for (const [file, text] of files) {
-    sizes.set(file, { chars: [...text].length, tokens: encode(text).length });
-    if (file.endsWith('/SKILL.md')) {
-      const header = text.replace(/^\uFEFF/, '').split('\n---\n')[0];
-      discovery += encode(header.split('\n').filter(row => /^(name|description):/.test(row)).join('\n')).length;
-    }
+    const value = meter(file, text);
+    sizes.set(file, { chars: value.chars, tokens: value.tokens });
+    discovery += value.discovery;
   }
   // Before the routing split, recovery guidance lived in the coordinator documents.
   const routes = { ...cases };
@@ -183,10 +201,11 @@ export const limits = {
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const { values } = parseArgs({ options: { base: { type: 'string' }, files: { type: 'boolean' } } });
   const files = workspace();
-  const { totals, sizes } = measure(files);
+  const meter = createMeter();
+  const { totals, sizes } = measure(files, false, false, meter);
   if (values.files) for (const [file, size] of sizes) console.log(file, size.chars, size.tokens);
   const old = values.base && revision(values.base);
-  const before = old && measure(old, !old.has(pathOf('parallel-assignment')), true).totals;
+  const before = old && measure(old, !old.has(pathOf('parallel-assignment')), true, meter).totals;
   console.log('o200k_base', before ? 'base current delta%' : 'current');
   for (const [key, count] of Object.entries(totals)) {
     console.log(key, before ? [before[key], count, ((count / before[key] - 1) * 100).toFixed(1)].join(' ') : count);
