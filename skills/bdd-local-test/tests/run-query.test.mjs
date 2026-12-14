@@ -1124,3 +1124,23 @@ test('C7 only an earlier or uncertain missing operation blocks a known first tim
   a.startedAt = '2026-01-01T00:00:04Z';
   assert.equal(timings(ctx).firstMs, null);
 });
+
+
+test('C8 active groups omitted from replacement plans suspend claims and flag manual reconciliation', async () => {
+  const { overlay, recovery } = await import('../scripts/lib/run-coordination.mjs');
+  const coordination = { version: 1, allParticipants: true };
+  const pending = { runId: 'r', groupId: 'old', root: '/original', phase: 'start', locks: [] };
+  const registry = { claims: new Map([[1, pending]]) };
+  const context = { root: '/original', report: { runId: 'r', groups: [{ groupId: 'new', status: 'ready' }] },
+    coordination, entries: new Map() };
+  overlay(context, registry);
+  assert.equal(context.report.coordinationEnabled, false);
+  assert.equal(recovery(context.report.groups[0], false).action, 'verify-participants');
+  context.report.groups.push({ groupId: ' NEW ' });
+  assert.throws(() => overlay(context, registry), /Ambiguous/);
+  context.report.groups = [{ groupId: 'old', status: 'ready' }];
+  context.root = '/other';
+  overlay(context, registry);
+  assert.equal(context.report.groups[0].reason, 'claim-drift');
+  assert.equal(context.report.coordinationEnabled, false);
+});

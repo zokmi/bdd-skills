@@ -87,7 +87,17 @@ export function overlay(context, registry = readRegistry(context.coordination.re
   const { runId, groups } = report;
   const { held, latest, reserve, conflict } = reservationIndex(registry, runId);
   const coordinated = coordination.version === 1 && coordination.allParticipants === true;
+  const groupKeys = new Set();
+  for (const row of groups) {
+    const id = lower(row.groupId);
+    if (!id || groupKeys.has(id)) throw Error('Ambiguous coordination group ID');
+    groupKeys.add(id);
+  }
+  // A replacement plan can omit a group that is still active on the original plan.
   let mixed = !coordinated;
+  for (const [id, claim] of held) {
+    if (!groupKeys.has(id) || (context.root && claim.root !== context.root)) mixed = true;
+  }
   for (const row of groups) {
     const key = lower(row.groupId);
     const current = held.get(key);
@@ -99,7 +109,8 @@ export function overlay(context, registry = readRegistry(context.coordination.re
       row.phase = current.phase;
       row.claimedAttempt = current.attempt;
       if (current.pending) row.pendingOperation = current.pending;
-      if (current.assignmentHash !== row.assignmentSha256 || current.planHash !== report.approvedPlanSha256 ||
+      if ((context.root && current.root !== context.root) || current.groupId !== row.groupId ||
+          current.assignmentHash !== row.assignmentSha256 || current.planHash !== report.approvedPlanSha256 ||
           current.attempt !== row.attempt || report.issue || !coordinated ||
           JSON.stringify(current.locks) !== JSON.stringify(locksFor(entries.get(row.groupId).assignment, coordination))) {
         mixed = true;
@@ -112,7 +123,8 @@ export function overlay(context, registry = readRegistry(context.coordination.re
         mark(row, current.phase === 'claim' ? 'claimed' : 'active', 'running');
       }
     } else if (previous && previous.attempt >= row.attempt) {
-      if (previous.phase !== 'finish' || previous.attempt !== row.attempt ||
+      if ((context.root && previous.root !== context.root) || previous.groupId !== row.groupId ||
+          previous.phase !== 'finish' || previous.attempt !== row.attempt ||
           previous.planHash !== report.approvedPlanSha256 || !row.released || !coordinated ||
           previous.assignmentHash !== row.assignmentSha256 ||
           previous.resultHash !== row.resultSha256 || row.status !== 'completed' ||
@@ -127,6 +139,7 @@ export function overlay(context, registry = readRegistry(context.coordination.re
       if (a) reserve({ locks: locksFor(a, coordination), groupId: row.groupId });
     }
   }
+  report.coordinationEnabled = !mixed && !report.issue;
   const completed = new Set(groups.filter(g => g.status === 'completed').map(g => g.groupId));
   for (const row of groups) {
     if (row.status !== 'ready') continue;
@@ -155,6 +168,7 @@ export function recovery(row, enabled) {
     : phase === 'interrupt' ? 'confirm-stop'
     : reason === 'confirm-result' ? 'check-result-and-release'
     : claimId ? (status === 'running' ? 'contact-owner' : 'verify-owner-and-version')
+    : reason === 'mixed-participants' ? 'verify-participants'
     : reason === 'new-attempt-required' ? 'review-before-retry'
     : ['review-required', 'plan-changed'].includes(reason) ? 'review-plan'
     : ({ completed: 'retain', ready: enabled ? 'check-and-claim' : 'manual-review', running: 'contact-owner',

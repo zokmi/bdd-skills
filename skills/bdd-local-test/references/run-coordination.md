@@ -49,3 +49,5 @@
 查無寫入時，resolve-write 會保留停止回執及已存結果的雜湊。release 前勿改寫原件；若原件已變動，須找回並核對原始版本。
 
 回查證據須使用該 attempt 下獨立的非空檔案，不可拿派工、結果或釋放回執代替。若回查回執另列 runId、groupId 或 attempt，須與原執行權一致。
+
+同一 runId 仍有舊清單或其他根目錄的執行權時，coordinationEnabled 會停用。遇到 verify-participants，先回原派工根目錄查明占用與釋放狀態，不可另建登記目錄繞過。
