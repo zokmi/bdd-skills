@@ -6,7 +6,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { requireUniqueReceiptOptions } from './receipt-options.mjs';
-import { parseContractJson, readContract } from './parallel-contracts.mjs';
+import { parseContract, parseContractJson, readContract } from './parallel-contracts.mjs';
 import {
   approvedRepoKey, checkDependencies, checkPlanBeforePublication, compareApprovedPlan,
   liveRevisionIssues, loadApprovedPlan,
@@ -57,10 +57,9 @@ function discover(root) {
   return entries;
 }
 
-function readSnapshot(file, plan, now, context) {
-  if (!stat(file)) return { reason: 'missing-observation' };
-  if (!stat(file).isFile()) throw Error('Expected a regular run-state.json');
-  const state = parseContractJson(fs.readFileSync(file), file);
+function readSnapshot(file, plan, now, context, bytes) {
+  if (!bytes) return { reason: 'missing-observation' };
+  const state = parseContractJson(bytes, file);
   context.coordination = state?.coordination;
   if (state?.contractVersion !== 1 || state.runId !== plan.runId || !Array.isArray(state.groups)) {
     throw Error('Invalid run-state.json or runId mismatch');
@@ -198,10 +197,16 @@ function schedule(plan, entries, snapshot, coordinated) {
   return [...rows.values()];
 }
 
+function readBytes(file) {
+  const info = stat(file);
+  if (!info) return null;
+  if (!info.isFile()) throw Error('Expected a regular file: ' + file);
+  return fs.readFileSync(file);
+}
+
 function hashFile(file) {
-  if (!stat(file)) return null;
-  if (!stat(file).isFile()) throw Error('Expected a regular file: ' + file);
-  return digest(fs.readFileSync(file));
+  const bytes = readBytes(file);
+  return bytes && digest(bytes);
 }
 
 function loadRun(dir, runId, runningGroup) {
@@ -210,10 +215,13 @@ function loadRun(dir, runId, runningGroup) {
   const files = discover(root);
   const entries = new Map();
   const snapshotFile = path.join(root, 'run-state.json');
-  const initial = hashFile(snapshotFile);
+  const snapshotBytes = readBytes(snapshotFile);
+  const initial = snapshotBytes && digest(snapshotBytes);
   for (const file of files) {
-    const hash = hashFile(file.file);
-    const a = readContract(file.file, 'assignment');
+    const bytes = readBytes(file.file);
+    if (!bytes) throw Error('Missing assignment: ' + file.file);
+    const hash = digest(bytes);
+    const a = parseContract(bytes, file.file, 'assignment');
     if (a.runId !== runId || file.attempt !== a.attempt || entries.has(a.groupId) ||
         !path.isAbsolute(a.outputDir) || approvedRepoKey(a.outputDir) !== approvedRepoKey(file.dir)) {
       throw Error('Assignment identity, attempt or outputDir mismatch: ' + a.groupId);
@@ -227,7 +235,7 @@ function loadRun(dir, runId, runningGroup) {
   const ids = new Set(plan.groups.map(g => g.groupId));
   const issues = compareApprovedPlan(plan, records);
   checkDependencies(ids, records, issues);
-  const snapshot = readSnapshot(snapshotFile, plan, Date.now(), context);
+  const snapshot = readSnapshot(snapshotFile, plan, Date.now(), context, snapshotBytes);
   const running = snapshot.groups?.get(runningGroup);
   if (running?.activity === 'running') running.activity = 'idle';
   let reason;

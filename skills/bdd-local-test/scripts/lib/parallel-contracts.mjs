@@ -20,10 +20,14 @@ export function checkResourceIds(resources) {
 }
 
 export function readContract(file, kind) {
+  return parseContract(readFileSync(file), file, kind);
+}
+
+export function parseContract(bytes, file, kind) {
   const validate = validators.get(kind);
   if (!validate) throw new TypeError('Unknown parallel BDD contract: ' + kind);
 
-  const record = parseContractJson(readFileSync(file), file);
+  const record = parseContractJson(bytes, file);
   if (!validate(record)) {
     const error = validate.errors[0];
     throw new Error('Invalid ' + kind + ' schema: ' + file + ' (' + (error.instancePath || '/') + ' ' + error.message + ')');

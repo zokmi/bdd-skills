@@ -596,3 +596,17 @@ test('R2 the first conflicting physical target retains priority over later reser
   assert.equal(f.inspect().groups[1].reason, 'target-busy');
   assert.throws(() => f.call('claim', 1), /target-busy/);
 });
+
+
+test('R3 hash and parse share one read before the final consistency check', t => {
+  const f = fixture(t);
+  const file = path.join(f.folder(f.assignments[0]), 'assignment.json');
+  const read = fs.readFileSync;
+  const counts = new Map([[file, 0], [f.snapshot, 0]]);
+  t.mock.method(fs, 'readFileSync', (name, ...args) => {
+    if (counts.has(name)) counts.set(name, counts.get(name) + 1);
+    return read(name, ...args);
+  });
+  assert.equal(f.inspect().groups[0].status, 'ready');
+  assert.deepEqual([...counts.values()], [2, 2]);
+});

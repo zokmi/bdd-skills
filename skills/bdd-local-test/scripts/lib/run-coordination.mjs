@@ -4,7 +4,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { requireUniqueReceiptOptions } from './receipt-options.mjs';
-import { parseContractJson, readContract } from './parallel-contracts.mjs';
+import { parseContractJson, parseContract } from './parallel-contracts.mjs';
 import { artifact } from './summary-evidence.mjs';
 import { active, appendEvent, hash, initRegistry, readRegistry } from './run-registry.mjs';
 
@@ -151,10 +151,12 @@ function savedProof(claim, filename) {
 function confirmRelease(claim) {
   const { proof, proofHash } = savedProof(claim, 'resource-release.json');
   const file = artifact(claim.root, path.join(claim.folder, 'assignment.json'), true);
-  if (hash(fs.readFileSync(file)) !== claim.assignmentHash) throw Error('Original assignment changed');
-  const a = readContract(file, 'assignment');
+  const assignmentBytes = fs.readFileSync(file);
+  if (hash(assignmentBytes) !== claim.assignmentHash) throw Error('Original assignment changed');
+  const a = parseContract(assignmentBytes, file, 'assignment');
   const resultFile = artifact(claim.root, path.join(claim.folder, 'result.json'), true);
-  const result = readContract(resultFile, 'result');
+  const resultBytes = fs.readFileSync(resultFile);
+  const result = parseContract(resultBytes, resultFile, 'result');
   if (proof?.contractVersion !== 1 || proof.requestId !== claim.claimId ||
       proof.testProcessesStopped !== true || typeof proof.reason !== 'string' || !proof.reason.trim() ||
       typeof proof.savedResult !== 'string' || !proof.savedResult ||
@@ -169,7 +171,7 @@ function confirmRelease(claim) {
       throw Error('Missing resource release');
     }
   }
-  return { proofHash, resultHash: hash(fs.readFileSync(resultFile)) };
+  return { proofHash, resultHash: hash(resultBytes) };
 }
 
 function resolveWrite(claim) {
