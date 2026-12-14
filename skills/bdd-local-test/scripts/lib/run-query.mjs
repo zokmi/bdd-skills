@@ -112,6 +112,19 @@ function classify(plan, group, entry, snapshot) {
     if (!bound || observation.activity !== 'completed' || observation.resultSha256 !== entry.resultHash) {
       return stop(row, 'unverified', snapshot.reason ?? 'confirm-completion', { source: result });
     }
+    // Older observations omit these fields. Explicit conflicts must not unlock dependants.
+    if (observation.role !== undefined && observation.role !== a.account.role) {
+      return stop(row, 'unverified', 'role', { source: result });
+    }
+    if (observation.serviceVersion !== undefined && observation.serviceVersion !== a.target.serviceVersion) {
+      return stop(row, 'unverified', 'service-version', { source: result });
+    }
+    for (const [field, reason] of [['authorized', 'authorization'], ['stageReady', 'stage'],
+      ['preconditionsVerified', 'preconditions']]) {
+      if (observation[field] !== undefined && observation[field] !== true) {
+        return stop(row, 'unverified', reason, { source: result });
+      }
+    }
     return stop(row, 'completed', 'verified-result', { source: result, released: observation.released === true &&
       readContract(result, 'result').resourceStates.every(r => r.released) });
   }

@@ -55,3 +55,5 @@ node "<skill 目錄>/scripts/bdd.mjs" run next --dir "<派工根目錄>" --run-i
 | completed | 已通過該組結構檢查並核實完成。整輪仍需彙總及獨立審核。 |
 
 跨客戶端接手用 `run resume --preview` 查看建議。需要取得執行權或處理 interrupted 時，依[M2 本機並行調度與續測](run-coordination.md)操作。
+
+已完成觀察若明列角色、服務版本、授權、階段或前置，須與實測派工相符。明確矛盾時保留證據但暫不放行依賴組，核對原件後再更新觀察。

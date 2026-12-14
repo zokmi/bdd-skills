@@ -802,3 +802,21 @@ test('B2 absence binds the original stop and result bytes through release', t =>
   fs.writeFileSync(result, original);
   release();
 });
+
+
+test('B3 explicit completion conflicts block dependants while older minimal receipts remain valid', t => {
+  const f = fixture(t);
+  f.complete();
+  const row = f.state.groups[1];
+  for (const [field, value] of [['role', 'different'], ['serviceVersion', 'other'],
+    ['authorized', false], ['stageReady', false], ['preconditionsVerified', 'yes']]) {
+    row[field] = value;
+    f.save();
+    const groups = f.inspect().groups;
+    assert.equal(groups[1].status, 'unverified');
+    assert.equal(groups[2].reason, 'dependency');
+    delete row[field];
+  }
+  f.save();
+  assert.equal(f.inspect().groups[2].status, 'ready');
+});
