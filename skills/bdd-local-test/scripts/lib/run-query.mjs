@@ -227,7 +227,7 @@ function hashFile(file) {
   return bytes && digest(bytes);
 }
 
-function loadRun(dir, runId, runningGroup, initialState) {
+function loadRun(dir, runId, runningGroup, initialState, requestedGroup) {
   const context = {};
   const root = fs.realpathSync.native(dir);
   const files = discover(root);
@@ -251,6 +251,10 @@ function loadRun(dir, runId, runningGroup, initialState) {
   const plan = loadApprovedPlan(stat(planFile) ? planFile : records[0]?.approvedPlan?.path ?? planFile);
   if (plan.runId !== runId) throw Error('Approved plan does not match --run-id');
   const ids = new Set(plan.groups.map(g => g.groupId));
+  if (requestedGroup !== undefined && !ids.has(requestedGroup)) throw Error('Unknown group: ' + requestedGroup);
+  if (initialState?.expectedHash && entries.get(requestedGroup)?.hash !== initialState.expectedHash) {
+    throw Error('Stale assignment receipt');
+  }
   const issues = compareApprovedPlan(plan, records);
   checkDependencies(ids, records, issues);
   const snapshot = readSnapshot(snapshotFile, plan, Date.now(), context, snapshotBytes, initialState?.snapshot);
@@ -259,8 +263,8 @@ function loadRun(dir, runId, runningGroup, initialState) {
   let reason;
   if (plan.contractVersion !== 3) reason = 'legacy-plan';
   else if (issues.length) reason = 'invalid-dispatch';
+  else if (snapshot.reason === 'plan-changed' || snapshot.reason === 'review-required') reason = snapshot.reason;
   else if (liveRevisionIssues(plan.groups, records).length) reason = 'review-required';
-  if (!reason && (snapshot.reason === 'plan-changed' || snapshot.reason === 'review-required')) reason = snapshot.reason;
   const groups = reason ? plan.groups.map(({ groupId }) => ({
     groupId, attempt: entries.get(groupId)?.attempt ?? null, status: 'unknown',
     reason: entries.has(groupId) ? reason : 'missing-assignment',
@@ -294,8 +298,8 @@ function loadRun(dir, runId, runningGroup, initialState) {
   return { ...context, root, report, entries, snapshot, verify };
 }
 
-function inspectContext(dir, runId) {
-  const context = loadRun(dir, runId);
+function inspectContext(dir, runId, requestedGroup) {
+  const context = loadRun(dir, runId, undefined, undefined, requestedGroup);
   const { report } = context;
   const { groups } = report;
   if (context.coordination !== undefined) {
@@ -332,7 +336,7 @@ export function runQuery([action, ...args]) {
       values.role === 'worker' && values.group !== undefined)) {
     throw Error('Expected coordinator without --group or worker with one known --group');
   }
-  const context = inspectContext(values.dir, values['run-id']);
+  const context = inspectContext(values.dir, values['run-id'], values.group);
   const { groups, ...header } = context.report;
   if (action === 'summary') {
     console.log(JSON.stringify(summarize(context, values.role, values.group, recovery, values.brief)));

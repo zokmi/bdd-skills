@@ -1060,3 +1060,20 @@ test('C4 browser resources stay exclusive without a registry and malformed ident
   f.save();
   assert.throws(f.inspect, /resource ID/);
 });
+
+
+test('C5 unknown groups and stale assignment receipts skip result reads', t => {
+  const f = coordinated(t);
+  f.complete();
+  const result = path.join(f.folder(f.writer), 'result.json');
+  const read = fs.readFileSync;
+  let reads = 0;
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (file === result) reads++;
+    return read(file, ...args);
+  });
+  for (const action of ['next', 'status']) assert.throws(() => f.query(action, '--group', 'absent'), /Unknown group/);
+  assert.throws(() => f.query('summary', '--role', 'worker', '--group', 'absent'), /Unknown group/);
+  assert.throws(() => f.query('claim', '--group', 'product', '--assignment-sha256', '0'.repeat(64)), /Stale assignment/);
+  assert.equal(reads, 0);
+});

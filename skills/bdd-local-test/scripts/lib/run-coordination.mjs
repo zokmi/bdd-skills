@@ -231,6 +231,8 @@ function transition(action, values, loadRun) {
   const { dir, group, 'run-id': runId, 'claim-id': id } = values;
   if (action === 'claim' && !digest.test(values['assignment-sha256'])) throw Error('Invalid assignment SHA-256');
   if (action === 'begin-write' && !digest.test(values.operation)) throw Error('Invalid operation SHA-256');
+  const at = action === 'first-operation' ? timestamp(values.at) : undefined;
+  if (action === 'first-operation' && !Number.isFinite(at)) throw Error('Invalid operation timestamp');
   const root = fs.realpathSync.native(dir);
   const stateFile = path.join(root, 'run-state.json');
   const bytes = readStateBytes(stateFile);
@@ -250,15 +252,14 @@ function transition(action, values, loadRun) {
   if (claim) checkTransition(claim, action, registry.writes, values.operation);
   const event = { action, claimId: id ?? randomUUID() };
   if (action === 'first-operation') {
-    const at = timestamp(values.at);
-    if (!Number.isFinite(at)) throw Error('Invalid operation timestamp');
     event.firstAt = new Date(at).toISOString();
   } else if (action === 'release') {
     Object.assign(event, confirmRelease(claim));
   } else if (action === 'resolve-write') {
     Object.assign(event, resolveWrite(claim));
   } else if (action !== 'interrupt') {
-    const context = loadRun(root, runId, action === 'begin-write' ? group : undefined, { bytes, snapshot });
+    const context = loadRun(root, runId, action === 'begin-write' ? group : undefined,
+      { bytes, snapshot, expectedHash: values['assignment-sha256'] }, group);
     const { coordination, report, entries } = context;
     if (coordination?.registryId !== snapshot.coordination.registryId || report.issue ||
         coordination.version !== 1 || coordination.allParticipants !== true) throw Error('Recheck plan and M2 participation');
@@ -276,7 +277,6 @@ function transition(action, values, loadRun) {
       overlay(context, registry, claim, { groupId: group, locks });
       if (row.status !== 'ready') throw Error('Not ready: ' + row.reason);
       if (action === 'claim') {
-        if (values['assignment-sha256'] !== row.assignmentSha256) throw Error('Stale assignment receipt');
         Object.assign(event, claimTiming(context.snapshot, assignment), { runId, groupId: group, attempt: row.attempt,
           planHash: report.approvedPlanSha256, assignmentHash: row.assignmentSha256, locks,
           root, folder: path.relative(root, path.dirname(file)) });
