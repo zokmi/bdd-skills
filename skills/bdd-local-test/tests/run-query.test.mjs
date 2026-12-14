@@ -893,3 +893,23 @@ test('B7 equivalent timestamps agree and unusable first times carry diagnostic r
   assert.equal(timings(ctx).firstGap, 'operation-missing');
   assert.equal(timings(ctx).missing, 1);
 });
+
+
+test('B8 claim reads the snapshot twice and interruption rejects a concurrent snapshot replacement', t => {
+  const f = coordinated(t);
+  const read = fs.readFileSync;
+  let calls = 0, change = false;
+  const mock = t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    const bytes = read(file, ...args);
+    if (file === f.snapshot && ++calls === 1 && change) fs.appendFileSync(file, ' ');
+    return bytes;
+  });
+  const { claimId } = f.call('claim', 1);
+  assert.equal(calls, 2);
+  calls = 0;
+  change = true;
+  assert.throws(() => f.call('interrupt', 1, '--claim-id', claimId), /Run changed/);
+  mock.mock.restore();
+  assert.equal(f.registry().sequence, 2);
+  f.call('interrupt', 1, '--claim-id', claimId);
+});

@@ -11,7 +11,10 @@ import { active, checkTransition, appendEvent, hash, initRegistry, readRegistry 
 const digest = /^[0-9a-f]{64}$/;
 const identity = (...parts) => hash(JSON.stringify(parts));
 const lower = id => id.trim().toLowerCase();
-const read = file => parseContractJson(fs.readFileSync(file), file);
+function readStateBytes(file) {
+  if (!fs.lstatSync(file).isFile()) throw Error('Expected a regular run-state.json');
+  return fs.readFileSync(file);
+}
 
 function locksFor(a, config) {
   const locks = new Map();
@@ -217,8 +220,15 @@ function transition(action, values, loadRun) {
   if (action === 'claim' && !digest.test(values['assignment-sha256'])) throw Error('Invalid assignment SHA-256');
   if (action === 'begin-write' && !digest.test(values.operation)) throw Error('Invalid operation SHA-256');
   const root = fs.realpathSync.native(dir);
-  const snapshot = read(path.join(root, 'run-state.json'));
-  if (snapshot?.runId !== runId || !snapshot.coordination?.registryId) throw Error('M2 registry binding required');
+  const stateFile = path.join(root, 'run-state.json');
+  const bytes = readStateBytes(stateFile);
+  const snapshot = parseContractJson(bytes, stateFile);
+  const fullCheck = ['claim', 'start', 'begin-write', 'finish'].includes(action);
+  if (fullCheck && (snapshot?.coordination?.version !== 1 || snapshot.coordination.allParticipants !== true)) {
+    throw Error('Recheck plan and M2 participation');
+  }
+  if (snapshot?.contractVersion !== 1 || snapshot.runId !== runId ||
+      typeof snapshot.coordination?.registryId !== 'string' || !snapshot.coordination.registryId.trim()) throw Error('M2 registry binding required');
   const registry = readRegistry(snapshot.coordination.registryId);
   const claim = registry.claims.get(id);
   if (action !== 'claim' && (!claim || claim.root !== root || claim.runId !== runId || claim.groupId !== group)) {
@@ -228,14 +238,15 @@ function transition(action, values, loadRun) {
   if (claim) checkTransition(claim, action, registry.writes, values.operation);
   const event = { action, claimId: id ?? randomUUID() };
   if (action === 'first-operation') {
-    if (!Number.isFinite(timestamp(values.at))) throw Error('Invalid operation timestamp');
-    event.firstAt = new Date(timestamp(values.at)).toISOString();
+    const at = timestamp(values.at);
+    if (!Number.isFinite(at)) throw Error('Invalid operation timestamp');
+    event.firstAt = new Date(at).toISOString();
   } else if (action === 'release') {
     Object.assign(event, confirmRelease(claim));
   } else if (action === 'resolve-write') {
     Object.assign(event, resolveWrite(claim));
   } else if (action !== 'interrupt') {
-    const context = loadRun(root, runId, action === 'begin-write' ? group : undefined);
+    const context = loadRun(root, runId, action === 'begin-write' ? group : undefined, { bytes, snapshot });
     const { coordination, report, entries } = context;
     if (coordination?.registryId !== snapshot.coordination.registryId || report.issue ||
         coordination.version !== 1 || coordination.allParticipants !== true) throw Error('Recheck plan and M2 participation');
@@ -269,6 +280,7 @@ function transition(action, values, loadRun) {
     }
     if (Date.now() >= context.snapshot.expires) throw Error('Observation expired');
   }
+  if (!fullCheck && !bytes.equals(readStateBytes(stateFile))) throw Error('Run changed during transition');
   if (!appendEvent(registry, event)) throw Error('Registry changed. Recheck run status before continuing.');
   return { action, runId, groupId: group, attempt: event.attempt ?? claim.attempt, claimId: event.claimId,
     sequence: registry.sequence, outcome: event.outcome };

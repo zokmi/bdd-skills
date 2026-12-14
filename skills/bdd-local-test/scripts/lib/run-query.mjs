@@ -59,9 +59,9 @@ function discover(root) {
   return entries;
 }
 
-function readSnapshot(file, plan, now, context, bytes) {
+function readSnapshot(file, plan, now, context, bytes, parsed) {
   if (!bytes) return { reason: 'missing-observation' };
-  const state = parseContractJson(bytes, file);
+  const state = parsed ?? parseContractJson(bytes, file);
   context.coordination = state?.coordination;
   if (state?.contractVersion !== 1 || state.runId !== plan.runId || !Array.isArray(state.groups)) {
     throw Error('Invalid run-state.json or runId mismatch');
@@ -226,13 +226,13 @@ function hashFile(file) {
   return bytes && digest(bytes);
 }
 
-function loadRun(dir, runId, runningGroup) {
+function loadRun(dir, runId, runningGroup, initialState) {
   const context = {};
   const root = fs.realpathSync.native(dir);
   const files = discover(root);
   const entries = new Map();
   const snapshotFile = path.join(root, 'run-state.json');
-  const snapshotBytes = readBytes(snapshotFile);
+  const snapshotBytes = initialState?.bytes ?? readBytes(snapshotFile);
   const initial = snapshotBytes && digest(snapshotBytes);
   for (const file of files) {
     const bytes = readBytes(file.file);
@@ -252,7 +252,7 @@ function loadRun(dir, runId, runningGroup) {
   const ids = new Set(plan.groups.map(g => g.groupId));
   const issues = compareApprovedPlan(plan, records);
   checkDependencies(ids, records, issues);
-  const snapshot = readSnapshot(snapshotFile, plan, Date.now(), context, snapshotBytes);
+  const snapshot = readSnapshot(snapshotFile, plan, Date.now(), context, snapshotBytes, initialState?.snapshot);
   const running = snapshot.groups?.get(runningGroup);
   if (running?.activity === 'running') running.activity = 'idle';
   let reason;
