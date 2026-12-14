@@ -172,3 +172,56 @@ test('each hot document has an independent ceiling and old releases can lack opt
   assert.equal(measure(docs, false, true, meter).totals.readiness, undefined);
   assert.throws(() => measure(docs, false, false, meter), /Missing prompt for readiness/);
 });
+
+test('run routes load setup, write, recovery and timing only on demand', () => {
+  const docs = new Map(originals);
+  const prefix = 'skills/bdd-local-test/references/';
+  const file = name => prefix + 'run-' + name + '.md';
+  const { totals, sizes } = measure(docs, false, false, meter);
+  const parts = ['observation', 'registry', 'write', 'recovery', 'clock'];
+  const size = name => sizes.get(file(name)).tokens;
+  assert.equal(totals.claimRun, size('query') + size('coordination'));
+  assert.equal(totals.setupRun, totals.claimRun + size('registry') + size('observation'));
+  assert.equal(totals.writeRun, totals.claimRun + size('write'));
+  assert.equal(totals.recoverRun, totals.claimRun + size('recovery'));
+  assert.equal(totals.timedRun, totals.claimRun + size('clock') + size('insights'));
+  assert.equal(totals.allRunGuides, totals.claimRun + size('insights') + parts.reduce((n, p) => n + size(p), 0));
+  assert.match(docs.get(file('query')), /summary --role coordinator --brief --limit 3/);
+  assert.doesNotMatch(docs.get(file('query')), /begin-write|first-operation|000000000000/);
+  assert.match(docs.get(file('write')), /begin-write[\s\S]*resolve-write/);
+  assert.match(docs.get(file('recovery')), /interrupt[\s\S]*resource-release[\s\S]*`release`/);
+  for (const part of parts) {
+    const parent = part === 'observation' ? 'query' : 'coordination';
+    assert.ok(docs.get(file(parent)).includes('(run-' + part + '.md)'));
+    const worker = new Map([[prefix + 'parallel-worker.md', '[bad](run-' + part + '.md)']]);
+    assert.ok(checkPrompts(worker, {}, {}).some(error => error.includes('coordinator')));
+    docs.delete(file(part));
+  }
+  const legacy = measure(docs, false, true, meter).totals;
+  assert.equal(legacy.setupRun, legacy.claimRun);
+  assert.equal(legacy.allRunGuides, legacy.claimRun + legacy.insights);
+  assert.throws(() => measure(docs, false, false, meter), /Missing prompt/);
+});
+
+test('preparation routes separate confirmed reuse, service verification and shared writes', () => {
+  const docs = new Map(originals);
+  const ref = name => 'skills/bdd-local-test/references/' + name + '.md';
+  const { totals, sizes } = measure(docs, false, false, meter);
+  const cost = name => sizes.get(ref(name)).tokens;
+  assert.equal(totals.recheckService, totals.reuse + cost('service-readiness'));
+  assert.equal(totals.launch, totals.recheckService + cost('service-launch'));
+  assert.equal(totals.fixtureSequence, totals.fixtures + cost('fixture-sequence'));
+  assert.equal(totals.fixtures, sizes.get('skills/bdd-fixture-prepare/SKILL.md').tokens +
+    totals.targetCheck + cost('fixture-lookup'));
+  assert.ok(docs.get('skills/bdd-fixture-prepare/SKILL.md').includes('fixture-lookup.md'));
+  assert.match(docs.get(ref('service-data-preparation')), /--needs/);
+  assert.match(docs.get(ref('fixture-lookup')), /begin-write.*resolve-write/);
+  assert.match(docs.get(ref('service-startup')), /service-readiness.md/);
+  assert.doesNotMatch(docs.get(ref('fixture-lookup')), /service-launch|run-registry/);
+  for (const name of ['fixture-lookup', 'fixture-sequence', 'service-readiness']) docs.delete(ref(name));
+  const old = measure(docs, false, true, meter).totals;
+  assert.equal(old.fixtures, old.fixtureSequence);
+  assert.equal(old.reuse, old.recheckService);
+  assert.equal(old.prepareAll, old.data + old.service);
+  assert.throws(() => measure(docs, false, false, meter), /Missing prompt/);
+});

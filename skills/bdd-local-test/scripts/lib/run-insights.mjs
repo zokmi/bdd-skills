@@ -48,11 +48,20 @@ export function claimTiming(snapshot, assignment) {
   return timing;
 }
 
-export function dispatchOverview(groups) {
+export function readyReceipt({ groupId, attempt, assignmentSha256, item }) {
+  return { groupId, attempt, assignmentSha256, item: { type: item.type, id: item.id } };
+}
+
+export function dispatchOverview(groups, limit) {
+  const ready = limit === undefined ? undefined : [];
   let firstReady, firstGap, running, gapCount = 0, priority = 0;
   for (const row of groups) {
     if (row.status === 'completed') continue;
-    if (row.status === 'ready') { firstReady ??= row; continue; }
+    if (row.status === 'ready') {
+      firstReady ??= row;
+      if (ready && ready.length < limit) ready.push(readyReceipt(row));
+      continue;
+    }
     if (row.status === 'running') { running ??= row; continue; }
     gapCount++;
     const rank = row.pendingOperation ? 3 : row.status === 'interrupted' ? 2 : 1;
@@ -61,18 +70,49 @@ export function dispatchOverview(groups) {
       priority = rank;
     }
   }
-  return { firstReady, firstGap, running, gapCount };
+  return { firstReady, firstGap, running, gapCount, ...(ready && { ready }) };
 }
 
-export function summarize({ report, entries }, role, group, recovery, brief = false) {
+// Only summarize missing observations. Absence here never authorizes provisioning.
+function resourceNeeds({ report, entries, snapshot, coordination }, limit = 3) {
+  const needs = [];
+  const seen = new Map();
+  if (report.issue || (coordination && !report.coordinationEnabled)) return { needs, needsOmitted: 0 };
+  const completed = new Set(report.groups.filter(row => row.status === 'completed').map(row => row.groupId));
+  for (const row of report.groups) {
+    if (row.status !== 'waiting' || row.reason !== 'resource' || row.claimId) continue;
+    const { assignment } = entries.get(row.groupId);
+    if (assignment.dependsOn.some(id => !completed.has(id))) continue;
+    const ready = new Set(snapshot.groups.get(row.groupId).readyResources ?? []);
+    for (const { id, type, owner } of assignment.resources) {
+      if (ready.has(id)) continue;
+      const key = id.toLowerCase();
+      if (!seen.has(key)) {
+        const item = needs.length < limit ? { id, type, owner, firstGroup: row.groupId, groups: 0 } : null;
+        seen.set(key, item);
+        if (item) needs.push(item);
+      }
+      const item = seen.get(key);
+      if (item) item.groups++;
+    }
+  }
+  return { needs, needsOmitted: seen.size - needs.length };
+}
+
+export function summarize(context, role, group, recovery, brief = false, limit, needs = false) {
+  const { report, entries } = context;
   const { runId, approvedPlanSha256, issue, counts, groups } = report;
   const header = { runId, approvedPlanSha256, issue, role };
   const compact = ({ groupId, attempt, status, reason, owner }) => ({ groupId, attempt, status, reason, owner });
   if (role === 'coordinator' && group === undefined) {
-    const { firstReady, firstGap, gapCount } = dispatchOverview(groups);
+    const { firstReady, firstGap, gapCount, ready } = dispatchOverview(groups, limit);
     const result = { ...header, counts, firstReady: firstReady?.groupId ?? null };
     if (brief) {
-      return { ...result, gapCount, firstGap: firstGap ? { ...compact(firstGap),
+      return { ...result, gapCount,
+        ...(needs && resourceNeeds(context, limit)),
+        ...(ready && { ready, omitted: (counts.ready ?? 0) - ready.length,
+          coordinationEnabled: report.coordinationEnabled === true }),
+        firstGap: firstGap ? { ...compact(firstGap),
         action: recovery(firstGap, report.coordinationEnabled).action } : null };
     }
     return { ...result,

@@ -23,4 +23,4 @@ worktree 自動隔離，多專案主 checkout 加 `--isolate`。多組需要瀏�
 
 `npm run build` 報占埠時查 `prebuild`、`build`、`postbuild` 與子程序。純建置可並行。dev server、preview 或 SSR 用本輪埠，能拆時先 build 再啟動。建置會呼叫 API 或將 URL 寫入產物時，建置程序也須設定本輪 API 目標。
 
-依[就緒交接](service-startup.md#交付就緒資訊)查證實例。
+依[就緒交接](service-readiness.md#交付就緒資訊)查證實例。
