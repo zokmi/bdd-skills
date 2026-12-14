@@ -689,3 +689,27 @@ test('R7 unknown writers reserve aliases and active target drift suspends furthe
   f.save();
   assert.equal(f.inspect().groups[0].reason, 'mixed-participants');
 });
+
+
+test('R8 brief receipts restrict details and prioritize unresolved writes', t => {
+  const f = coordinated(t);
+  const flags = ['--role', 'worker', '--group', 'product'];
+  const full = f.run('summary', ...flags);
+  const brief = f.run('summary', ...flags, '--brief');
+  assert.ok(brief.stdout.length < full.stdout.length);
+  const worker = JSON.parse(brief.stdout);
+  assert.equal(worker.item.id, 'OR-01');
+  assert.equal(worker.resources, undefined);
+  assert.equal(worker.items, undefined);
+  const { claimId } = f.call('claim', 1);
+  f.call('start', 1, '--claim-id', claimId);
+  f.call('begin-write', 1, '--claim-id', claimId, '--resource', 'order', '--operation', 'c'.repeat(64));
+  f.state.groups[0].stageReady = false;
+  f.save();
+  const main = JSON.parse(f.run('summary', '--role', 'coordinator', '--brief').stdout);
+  assert.equal(main.firstGap.action, 'verify-write');
+  assert.equal(main.gapCount, 3);
+  const preview = f.run('resume', '--preview', '--brief');
+  assert.equal(JSON.parse(preview.stdout).actions['verify-write'], 1);
+  assert.ok(!preview.stdout.includes(claimId));
+});

@@ -40,11 +40,17 @@ export function claimTiming(snapshot, assignment) {
   return timing;
 }
 
-export function summarize({ report, entries }, role, group, recovery) {
+export function summarize({ report, entries }, role, group, recovery, brief = false) {
   const { runId, approvedPlanSha256, issue, counts, groups } = report;
   const header = { runId, approvedPlanSha256, issue, role };
   const compact = ({ groupId, attempt, status, reason, owner }) => ({ groupId, attempt, status, reason, owner });
   if (role === 'coordinator' && group === undefined) {
+    if (brief) {
+      const gaps = groups.filter(g => !['completed', 'ready', 'running'].includes(g.status));
+      const first = gaps.find(g => g.pendingOperation) ?? gaps.find(g => g.status === 'interrupted') ?? gaps[0];
+      return { ...header, counts, firstReady: groups.find(g => g.status === 'ready')?.groupId ?? null,
+        gapCount: gaps.length, firstGap: first ? { ...compact(first), action: recovery(first, report.coordinationEnabled).action } : null };
+    }
     return { ...header, counts, firstReady: groups.find(g => g.status === 'ready')?.groupId ?? null,
       gaps: groups.filter(g => !['completed', 'ready', 'running'].includes(g.status)).map(compact) };
   }
@@ -53,8 +59,8 @@ export function summarize({ report, entries }, role, group, recovery) {
   const a = entries.get(group)?.assignment;
   return { ...header, ...compact(row), action: recovery(row, report.coordinationEnabled).action,
     assignmentSha256: row.assignmentSha256, item: row.item,
-    items: issue ? undefined : [...(a?.scenarios ?? []), ...(a?.engineeringChecks ?? [])].map(item => item.id),
-    resources: a?.resources.map(({ id, access }) => ({ id, access })) };
+    items: issue || brief ? undefined : [...(a?.scenarios ?? []), ...(a?.engineeringChecks ?? [])].map(item => item.id),
+    resources: brief || issue ? undefined : a?.resources.map(({ id, access }) => ({ id, access })) };
 }
 
 function measure({ groupId, attempt, scenarioId, approvedAt, readyAt, lastPrerequisite, firstAt, phase }) {

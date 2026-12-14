@@ -296,15 +296,15 @@ export function runQuery([action, ...args]) {
   } });
   requireUniqueReceiptOptions(tokens, ['dir', 'run-id', 'group', 'brief', 'preview', 'role']);
   if ((action === 'resume') !== Boolean(values.preview) || !values.dir?.trim() || !values['run-id']?.trim() ||
-      (values.group !== undefined && !values.group.trim()) || (!['status', 'timing'].includes(action) && values.brief) ||
+      (values.group !== undefined && !values.group.trim()) || (!['status', 'timing', 'summary', 'resume'].includes(action) && values.brief) ||
       (action !== 'summary' && values.role !== undefined) ||
       (['report', 'timing'].includes(action) && values.group !== undefined)) {
-    throw Error('run timing [--brief] | run report | run summary --role coordinator|worker [--group ID] | run resume --preview | run status --dir DIR --run-id ID [--brief] [--group ID] | run next --dir DIR --run-id ID [--group ID]');
+    throw Error('run timing [--brief] | run report | run summary --role coordinator|worker [--group ID] [--brief] | run resume --preview [--brief] | run status --dir DIR --run-id ID [--brief] [--group ID] | run next --dir DIR --run-id ID [--group ID]');
   }
   const context = inspectContext(values.dir, values['run-id']);
   const { groups, ...header } = context.report;
   if (action === 'summary') {
-    console.log(JSON.stringify(summarize(context, values.role, values.group, recovery)));
+    console.log(JSON.stringify(summarize(context, values.role, values.group, recovery, values.brief)));
     return header.issue ? 1 : 0;
   }
   if (action === 'timing' || action === 'report') {
@@ -314,6 +314,17 @@ export function runQuery([action, ...args]) {
   }
   const selected = values.group ? groups.filter(g => g.groupId === values.group) : groups;
   if (!selected.length) throw Error('Unknown group: ' + values.group);
+  if (action === 'resume' && values.brief) {
+    const actions = {};
+    const preview = [];
+    for (const row of selected) {
+      const { groupId, attempt, action: next, reason } = recovery(row, header.coordinationEnabled);
+      actions[next] = (actions[next] ?? 0) + 1;
+      if (next !== 'retain') preview.push({ groupId, attempt, action: next, reason });
+    }
+    console.log(JSON.stringify({ ...header, actions, preview }));
+    return header.issue ? 1 : 0;
+  }
   const first = selected.find(g => g.status === 'ready');
   const waiting = selected.find(g => !['completed', 'running'].includes(g.status)) ?? selected.find(g => g.status === 'running');
   const output = action === 'resume' ? { preview: selected.map(row => recovery(row, header.coordinationEnabled)) }
