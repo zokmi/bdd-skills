@@ -16,21 +16,24 @@ export function claimTiming(snapshot, assignment) {
   const { approvedAt, observed, groups } = snapshot;
   const { prerequisites } = groups.get(assignment.groupId);
   const timing = { scenarioId };
+  const approved = timestamp(approvedAt);
   if (approvedAt !== undefined) {
-    if (!(timestamp(approvedAt) <= observed)) throw Error('Invalid approval time');
-    timing.approvedAt = iso(timestamp(approvedAt));
+    if (!(approved <= observed)) throw Error('Invalid approval time');
+    timing.approvedAt = iso(approved);
   }
   if (prerequisites !== undefined) {
     if (!Array.isArray(prerequisites) || !prerequisites.length) throw Error('Expected necessary prerequisites');
     const seen = new Set();
+    let latest = -Infinity;
     for (const p of prerequisites) {
       const time = timestamp(p?.at);
-      if (typeof p?.id !== 'string' || !p.id.trim() || seen.has(p.id) ||
-          !(time <= observed) || (approvedAt && time < timestamp(approvedAt))) throw Error('Invalid prerequisite');
-      seen.add(p.id);
-      if (!timing.readyAt || time > timestamp(timing.readyAt)) {
+      if (typeof p?.id !== 'string' || !p.id.trim() || seen.has(p.id.trim()) ||
+          !(time <= observed) || time < approved) throw Error('Invalid prerequisite');
+      seen.add(p.id.trim());
+      if (time > latest) {
+        latest = time;
         timing.readyAt = iso(time);
-        timing.lastPrerequisite = p.id;
+        timing.lastPrerequisite = p.id.trim();
       }
     }
   }
@@ -55,8 +58,13 @@ export function summarize({ report, entries }, role, group, recovery) {
 }
 
 function measure({ groupId, attempt, scenarioId, approvedAt, readyAt, lastPrerequisite, firstAt, phase }) {
-  const waitMs = firstAt && readyAt ? timestamp(firstAt) - timestamp(readyAt) : null;
-  const state = waitMs !== null ? 'measured' : !firstAt && ['claim', 'start'].includes(phase) ? 'pending' : 'unmeasured';
+  const operation = timestamp(firstAt);
+  const ready = timestamp(readyAt);
+  const approved = timestamp(approvedAt);
+  const invalid = operation < approved || operation < ready || ready < approved;
+  if (invalid || !Number.isFinite(operation)) firstAt = undefined;
+  const waitMs = firstAt && Number.isFinite(ready) ? operation - ready : null;
+  const state = waitMs !== null ? 'measured' : !invalid && !firstAt && ['claim', 'start'].includes(phase) ? 'pending' : 'unmeasured';
   return { groupId, attempt, scenarioId, approvedAt, readyAt, lastPrerequisite, firstAt, waitMs, state };
 }
 
@@ -71,7 +79,8 @@ export function timings({ report, registry, entries, root, snapshot }, brief = f
   }
   let first = null, longest = null, measured = 0, missing = 0, pending = 0, unknownFirst = false;
   const approvals = new Set();
-  function add(t) {
+  function add(t, started = false) {
+    if (started && !t.firstAt) unknownFirst = true;
     attempts?.push(t);
     if (t.approvedAt) approvals.add(t.approvedAt);
     if (t.firstAt && (!first || t.firstAt < first.firstAt)) first = t;
@@ -94,7 +103,7 @@ export function timings({ report, registry, entries, root, snapshot }, brief = f
         if (c.assignmentHash !== row.assignmentSha256) continue;
         current = true;
       }
-      add(measure(c));
+      add(measure(c), c.phase === 'start');
     }
     if (!current) {
       add(measure({ ...row, scenarioId: a?.scenarios[0]?.id,

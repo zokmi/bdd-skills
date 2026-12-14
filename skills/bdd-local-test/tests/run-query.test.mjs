@@ -632,3 +632,22 @@ test('R4 large timing summaries preserve order, ties and counts without retainin
   assert.equal(summary.measured, 3000);
   assert.deepEqual(timings(ctx, true), summary);
 });
+
+
+test('R5 pending operations cannot certify first time and inverted waits stay unmeasured', async () => {
+  const { timings, claimTiming } = await import('../scripts/lib/run-insights.mjs');
+  const approvedAt = '2026-01-01T00:00:00Z', readyAt = '2026-01-01T00:00:01Z', firstAt = '2026-01-01T00:00:02Z';
+  const a = { groupId: 'a', scenarios: [{ id: 's' }] };
+  const snapshot = { approvedAt, observed: Date.parse(firstAt), groups: new Map([['a',
+    { prerequisites: [{ id: 'api', at: readyAt }, { id: ' api ', at: readyAt }] }]]) };
+  assert.throws(() => claimTiming(snapshot, a), /prerequisite/);
+  const base = { runId: 'r', root: 'x', planHash: 'p', attempt: 1, approvedAt: new Date(approvedAt).toISOString(), readyAt };
+  const pending = { ...base, groupId: 'b', phase: 'start' };
+  const ctx = { ...base, report: { runId: 'r', approvedPlanSha256: 'p', groups: [{ groupId: 'a', attempt: 1 }, pending] },
+    snapshot, entries: new Map(), registry: { claims: new Map([[1, { ...base, groupId: 'a', firstAt }], [2, pending]]) } };
+  assert.equal(timings(ctx).firstMs, null);
+  pending.firstAt = approvedAt;
+  assert.equal(timings(ctx).missing, 1);
+  assert.equal(timings(ctx).measured, 1);
+  assert.equal(timings(ctx).longest.waitMs, 1000);
+});
