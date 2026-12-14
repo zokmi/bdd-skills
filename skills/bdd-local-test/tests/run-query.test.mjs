@@ -763,3 +763,42 @@ test('B1 malformed receipts and repeated transitions skip checkout and proof rea
   }
   assert.equal(f.registry().sequence, sequence);
 });
+
+
+test('B2 absence binds the original stop and result bytes through release', t => {
+  const f = coordinated(t);
+  const { claimId } = f.call('claim', 1);
+  const flags = ['--claim-id', claimId], operation = '1'.repeat(64);
+  f.call('start', 1, ...flags);
+  f.call('begin-write', 1, ...flags, '--resource', 'order', '--operation', operation);
+  f.call('interrupt', 1, ...flags);
+  f.complete();
+  const dir = f.folder(f.writer), evidence = 'lookup.json';
+  write(path.join(dir, 'write-' + operation + '.json'), { operation, claimId, evidence, checked: true,
+    outcome: 'absent', evidenceSha256: write(path.join(dir, evidence), { matches: 0 }) });
+  const stop = path.join(dir, 'resource-release.json');
+  const proof = { contractVersion: 1, requestId: claimId, groupId: 'create', attempt: 1, runId: f.plan.runId,
+    resources: f.writer.resources.map(({ id }) => ({ id, released: true })), testProcessesStopped: true,
+    savedResult: 'coordination/attempt-1/result.json', reason: 'stopped' };
+  const resolve = () => f.call('resolve-write', 1, ...flags);
+  write(stop, { ...proof, other: true });
+  assert.throws(resolve, /confirmation/);
+  for (const entry of [{ id: 1 }, { extra: true }, { id: ' api-5410' }]) {
+    const bad = structuredClone(proof);
+    Object.assign(bad.resources[0], entry);
+    write(stop, bad);
+    assert.throws(resolve, /resource release/);
+  }
+  write(stop, proof);
+  resolve();
+  const release = () => f.call('release', 1, ...flags);
+  write(stop, { ...proof, reason: 'changed' });
+  assert.throws(release, /evidence changed/);
+  write(stop, proof);
+  const result = path.join(dir, 'result.json');
+  const original = fs.readFileSync(result);
+  fs.appendFileSync(result, ' ');
+  assert.throws(release, /evidence changed/);
+  fs.writeFileSync(result, original);
+  release();
+});

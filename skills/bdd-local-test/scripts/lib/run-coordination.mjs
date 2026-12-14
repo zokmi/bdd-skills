@@ -165,9 +165,9 @@ function confirmRelease(claim) {
   const resultFile = artifact(claim.root, path.join(claim.folder, 'result.json'), true);
   const resultBytes = fs.readFileSync(resultFile);
   const result = parseContract(resultBytes, resultFile, 'result');
-  if (proof?.contractVersion !== 1 || proof.requestId !== claim.claimId ||
+  if (proof?.contractVersion !== 1 || Object.keys(proof).length !== 9 || proof.requestId !== claim.claimId ||
       proof.testProcessesStopped !== true || typeof proof.reason !== 'string' || !proof.reason.trim() ||
-      typeof proof.savedResult !== 'string' || !proof.savedResult ||
+      typeof proof.savedResult !== 'string' || !proof.savedResult.trim() ||
       fs.realpathSync.native(artifact(a.outputDir, proof.savedResult, true)) !== fs.realpathSync.native(resultFile) ||
       result.approvedPlanSha256 !== claim.planHash ||
       ['runId', 'groupId', 'attempt'].some(k => proof[k] !== claim[k] || result[k] !== claim[k])) {
@@ -175,11 +175,17 @@ function confirmRelease(claim) {
   }
   for (const list of [proof.resources, result.resourceStates]) {
     const ids = new Set(a.resources.map(r => lower(r.id)));
-    if (!Array.isArray(list) || list.some(r => r?.released !== true || !ids.delete(lower(r.id))) || ids.size) {
+    if (!Array.isArray(list) || list.length !== ids.size || list.some(r =>
+      r?.released !== true || typeof r.id !== 'string' || r.id.trim() !== r.id ||
+      (list === proof.resources && Object.keys(r).length !== 2) || !ids.delete(lower(r.id))) || ids.size) {
       throw Error('Missing resource release');
     }
   }
-  return { proofHash, resultHash: hash(resultBytes) };
+  const resultHash = hash(resultBytes);
+  if (claim.stop && (claim.stop.proofHash !== proofHash || claim.stop.resultHash !== resultHash)) {
+    throw Error('Stop evidence changed after reconciliation');
+  }
+  return { proofHash, resultHash };
 }
 
 function resolveWrite(claim) {
@@ -192,7 +198,7 @@ function resolveWrite(claim) {
   if (hash(fs.readFileSync(evidence)) !== proof.evidenceSha256) throw Error('Write evidence changed');
   if (proof.outcome === 'absent') {
     if (claim.phase !== 'interrupt') throw Error('Confirm stop before accepting absence');
-    confirmRelease(claim);
+    return { operation: claim.pending, outcome: proof.outcome, proofHash, stop: confirmRelease(claim) };
   }
   return { operation: claim.pending, outcome: proof.outcome, proofHash };
 }

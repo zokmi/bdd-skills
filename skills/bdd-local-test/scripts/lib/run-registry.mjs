@@ -112,7 +112,10 @@ function replay(claims, writes, event) {
       if (!operation || claim.pending !== operation || !['committed', 'absent'].includes(outcome)) throw Error('No matching pending write');
       claim.pending = null;
       if (outcome === 'committed') writes.set(operation, outcome);
-      else writes.delete(operation);
+      else {
+        writes.delete(operation);
+        if (event.stop) claim.stop = event.stop;
+      }
       break;
     case 'start':
     case 'interrupt':
