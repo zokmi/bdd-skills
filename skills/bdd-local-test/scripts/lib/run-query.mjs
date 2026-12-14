@@ -335,14 +335,19 @@ export function runQuery([action, ...args]) {
   if (!['status', 'next', 'resume', 'timing', 'summary', 'report'].includes(action)) return coordinate(action, args, loadRun);
   const string = { type: 'string' };
   const { values, tokens } = parseArgs({ args, tokens: true, options: {
-    dir: string, 'run-id': string, group: string, role: string, preview: { type: 'boolean' }, brief: { type: 'boolean' },
+    dir: string, 'run-id': string, group: string, role: string, limit: string, preview: { type: 'boolean' }, brief: { type: 'boolean' },
   } });
-  requireUniqueReceiptOptions(tokens, ['dir', 'run-id', 'group', 'brief', 'preview', 'role']);
+  requireUniqueReceiptOptions(tokens, ['dir', 'run-id', 'group', 'brief', 'preview', 'role', 'limit']);
+  const limit = values.limit === undefined ? undefined : Number(values.limit);
+  if (limit !== undefined && (action !== 'resume' || !values.preview || !values.brief ||
+      !/^[1-9]\d*$/.test(values.limit) || !Number.isSafeInteger(limit))) {
+    throw Error('Expected run resume --preview --brief --limit <positive integer>');
+  }
   if ((action === 'resume') !== Boolean(values.preview) || !values.dir?.trim() || !values['run-id']?.trim() ||
       (values.group !== undefined && !values.group.trim()) || (action === 'report' && values.brief) ||
       (action !== 'summary' && values.role !== undefined) ||
       (action === 'report' && values.group !== undefined)) {
-    throw Error('run timing [--brief] [--group ID] | run report | run summary --role coordinator|worker [--group ID] [--brief] | run resume --preview [--brief] | run status --dir DIR --run-id ID [--brief] [--group ID] | run next --dir DIR --run-id ID [--group ID] [--brief]');
+    throw Error('run timing [--brief] [--group ID] | run report | run summary --role coordinator|worker [--group ID] [--brief] | run resume --preview [--brief [--limit N]] | run status --dir DIR --run-id ID [--brief] [--group ID] | run next --dir DIR --run-id ID [--group ID] [--brief]');
   }
   if (action === 'summary' && !(values.role === 'coordinator' && values.group === undefined ||
       values.role === 'worker' && values.group !== undefined)) {
@@ -363,13 +368,18 @@ export function runQuery([action, ...args]) {
   if (!selected.length) throw Error('Unknown group: ' + values.group);
   if (action === 'resume' && values.brief) {
     const actions = {};
-    const preview = [];
+    const buckets = [[], [], []];
+    let total = 0;
     for (const row of selected) {
       const { groupId, attempt, action: next, reason } = recovery(row, header.coordinationEnabled);
       actions[next] = (actions[next] ?? 0) + 1;
-      if (next !== 'retain') preview.push({ groupId, attempt, action: next, reason });
+      if (next === 'retain') continue;
+      total++;
+      const bucket = buckets[limit === undefined || row.pendingOperation ? 0 : row.status === 'interrupted' ? 1 : 2];
+      if (limit === undefined || bucket.length < limit) bucket.push({ groupId, attempt, action: next, reason });
     }
-    console.log(JSON.stringify({ ...header, actions, preview }));
+    const preview = limit === undefined ? buckets[0] : buckets.flat().slice(0, limit);
+    console.log(JSON.stringify({ ...header, actions, preview, ...(limit !== undefined && { omitted: total - preview.length }) }));
     return header.issue ? 1 : 0;
   }
   if (action === 'resume') {

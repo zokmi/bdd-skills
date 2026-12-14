@@ -1261,3 +1261,26 @@ test('D7 invalid timing skips only the affected claimant and keeps earlier reser
   f.call('start', 0, '--claim-id', claimId);
   assert.equal(f.registry().claims.get(claimId).readyAt, p.at);
 });
+
+
+test('D8 limited recovery preserves totals, urgent rows and default order', t => {
+  const f = coordinated(t);
+  const { claimId } = f.call('claim', 1);
+  f.call('start', 1, '--claim-id', claimId);
+  f.call('begin-write', 1, '--claim-id', claimId, '--resource', 'order', '--operation', 'e'.repeat(64));
+  const args = ['resume', '--preview', '--brief'];
+  const all = f.query(...args);
+  const short = f.query(...args, '--limit', '1');
+  assert.deepEqual(short.actions, all.actions);
+  assert.equal(short.preview[0].action, 'verify-write');
+  assert.equal(all.preview[0].groupId, 'product');
+  assert.equal(short.omitted, all.preview.length - 1);
+  assert.equal(all.omitted, undefined);
+  assert.equal(f.query(...args, '--limit', '9').omitted, 0);
+  assert.ok(JSON.stringify(short).length < JSON.stringify(all).length);
+  for (const invalid of ['0', '-1', '2.2', '1e3', '9007199254740992']) {
+    assert.throws(() => f.query(...args, '--limit=' + invalid), /limit/);
+  }
+  assert.throws(() => f.query('status', '--limit', '1'), /limit/);
+  assert.throws(() => f.query(...args, '--limit=1', '--limit=2'), /limit/);
+});
