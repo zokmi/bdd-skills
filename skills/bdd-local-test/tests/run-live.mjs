@@ -1,6 +1,6 @@
 // Opt-in only. Each run owns a private directory, browser session and loopback listener.
 import assert from 'node:assert/strict';
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
@@ -8,9 +8,8 @@ import { createServer } from 'node:http';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
-import { promisify } from 'node:util';
+import { runPlaywrightCli } from '../scripts/lib/worktree-cli.mjs';
 
-const exec = promisify(execFile);
 const now = () => new Date().toISOString();
 
 // Use Claude Code's own local tool host without invoking a model or sending test data.
@@ -60,9 +59,10 @@ export async function liveRun(t, f, cli, write) {
   const received = Promise.withResolvers();
   const commit = Promise.withResolvers();
   const operation = createHash('sha256').update(session + ':buyer:order-1').digest('hex');
-  let productAt, orderAt, committedAt;
+  let productAt, orderAt, committedAt, pageAt, openAt, searchAt, responseAt;
   const server = createServer(async (req, res) => {
     if (req.url === '/') {
+      if (openAt) pageAt ??= Date.now();
       res.setHeader('Content-Type', 'text/html');
       return res.end('<button onclick="fetch(\'/product\').then(r=>r.json()).then(p=>document.querySelector(\'output\').textContent=p.name)">Search</button><output></output>');
     }
@@ -84,15 +84,7 @@ export async function liveRun(t, f, cli, write) {
     }
     res.writeHead(404).end();
   });
-  const options = { cwd: root, windowsHide: true, timeout: 50000 };
-  const browser = async (...args) => {
-    const flags = ['-s=' + session, ...args];
-    const result = process.platform === 'win32'
-      ? await exec('powershell.exe', ['-NoProfile', '-Command', 'playwright-cli ' + flags.join(' ')], options)
-      : await exec('playwright-cli', flags, options);
-    assert.doesNotMatch(result.stdout, /### Error/);
-    return result.stdout;
-  };
+  const browser = (...args) => runPlaywrightCli(session, args, { cwd: root });
   let opened = false;
   try {
     state.approvedAt = now();
@@ -126,13 +118,24 @@ export async function liveRun(t, f, cli, write) {
     const product = start(0);
     assert.equal(f.inspect().groups[2].reason, 'dependency');
     opened = true;
+    openAt = Date.now();
     await browser('open', url);
-    fs.writeFileSync(path.join(root, 'search.js'), `async page => {
+    const search = `async page => {
       await page.getByRole('button', { name: 'Search' }).click();
       await page.getByText('Pear', { exact: true }).waitFor();
-      return 'verified-Pear';
-    }`);
-    assert.match(await browser('run-code', '--filename=search.js'), /verified-Pear/);
+      return page.locator('output').innerText();
+    }`;
+    searchAt = Date.now();
+    const result = await browser('run-code', search);
+    responseAt = Date.now();
+    assert.equal(JSON.parse(result.result), 'Pear');
+    assert.ok(pageAt && productAt, 'Expected browser navigation and product request');
+    const readyAt = Math.max(...state.groups[0].prerequisites.map(p => Date.parse(p.at)));
+    const queryAt = Date.parse(productAt);
+    const stages = { dispatchMs: openAt - readyAt, navigateMs: pageAt - openAt,
+      afterNavigationMs: searchAt - pageAt, clickMs: queryAt - searchAt,
+      readyToQueryMs: queryAt - readyAt, verifyMs: responseAt - queryAt };
+    t.diagnostic(JSON.stringify({ session, stages }));
     product('first-operation', '--at', productAt);
     assert.equal(db.prepare('SELECT count(*) AS n FROM orders').get().n, 0);
     commit.resolve();
@@ -183,6 +186,7 @@ export async function liveRun(t, f, cli, write) {
     assert.equal(f.inspect().counts.completed, 3);
     const timing = JSON.parse(f.run('timing').stdout);
     assert.equal(timing.measured, 3);
+    assert.equal(timing.attempts.find(a => a.groupId === 'product').waitMs, stages.readyToQueryMs);
     const line = f.run('report');
     assert.equal(line.status, 0);
     fs.writeFileSync(path.join(root, 'REPORT.md'), '## BDD 執行模式\n' + line.stdout);
