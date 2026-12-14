@@ -22,7 +22,9 @@ function repositorySeed() {
   const source = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-approved-revision-seed-'));
   try {
     runGit(source, 'init', '-q', '--template=');
+    // A detached maintenance task can remove objects/maintenance.lock mid-copy.
     fs.appendFileSync(path.join(source, '.git/config'), [
+      '[maintenance]', '\tauto = false',
       '[user]', '\tname = Fixture', '\temail = bdd@example.invalid',
       '[commit]', '\tgpgsign = false', '[core]', '\tautocrlf = false', '',
     ].join('\n'));

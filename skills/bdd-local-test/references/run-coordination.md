@@ -43,3 +43,7 @@
 無法正常完成時由主代理 `interrupt`，不會解鎖。核實原程序停止、保存原 attempt 的 result.json，並於同層放置符合 [resource-release 契約](../schemas/resource-release.schema.json)的 resource-release.json。requestId 填 claimId，savedResult 相對本組 outputDir，兩檔都須逐項確認資源已釋放。先結清待查操作，再 `release`。若需重試，保留舊檔、重新核准適用範圍，建立較大 attempt 重新取得執行權。無法核實時保留占用，逾時不自動解鎖。
 
 需角色摘要、耗時或報告時，依[M3 記錄時刻](run-insights.md)在 claim 前補必要前置，正式操作後登記 first-operation。
+
+缺少觀察時仍保留實際目標占用。未登記的結果或執行中派工綁定漂移時，先核對原件與所有參與者，確認後才可新增派工。
+
+查無寫入時，resolve-write 會保留停止回執及已存結果的雜湊。release 前勿改寫原件；若原件已變動，須找回並核對原始版本。

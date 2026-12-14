@@ -8,7 +8,7 @@ import { commit, fullCommitId, repoRoot } from './git-changes.mjs';
 import { readGitBlob, readGitBlobs } from './git-blobs.mjs';
 import { checkScenarioIds, readDeclaredScenarioIds } from './module-index.mjs';
 import { git, repoIdentity, sameRemoteUrl, treeEntriesAt } from './verification-git.mjs';
-import { parseContractJson, readContract } from './parallel-contracts.mjs';
+import { parseContract, parseContractJson, readContract } from './parallel-contracts.mjs';
 import {
   approvedRepoKey, approvedScenarioKey as scenarioKey, checkPlanBeforePublication, compareApprovedPlan,
   loadApprovedPlan, matchesApprovedTarget, matchesPlanReference, sameApprovedScenario,
@@ -314,11 +314,13 @@ function checkSubmissionState(assignment, result) {
   if (states.size) throw new Error('Unexpected resource state: ' + states.values().next().value);
 }
 
-function prepareGroupResults(root, a, group, issues, versions, { repo, repoId }, approvedRevision, queries) {
+function prepareGroupResults(root, a, group, issues, versions, { repo, repoId }, approvedRevision, queries, live) {
   const resultPath = path.join(path.dirname(group.assignment), 'result.json');
   let result;
   try {
-    result = readContract(artifact(root, path.relative(root, resultPath), true), 'result');
+    const file = artifact(root, path.relative(root, resultPath), true);
+    result = live ? parseContract(live.bytes, file, 'result') : readContract(file, 'result');
+    if (live) live.released = result.resourceStates.every(r => r.released);
     for (const field of ['runId', 'groupId', 'attempt']) {
       if (result[field] !== a[field]) throw new Error('Result identity mismatch: ' + field);
     }
@@ -368,8 +370,8 @@ function groupResults(a, prepared, historicalFeatures, issues) {
   }
 }
 
-function collectSummary(assignments, destination, planFile, queries, reviewed) {
-  const records = assignments.map(file => readContract(file, 'assignment'));
+function collectSummary(assignments, destination, planFile, queries, reviewed, live) {
+  const records = live ? [live.assignment] : assignments.map(file => readContract(file, 'assignment'));
   const selectedPlan = planFile ?? records.find(a => a.approvedPlan)?.approvedPlan.path;
   const plan = reviewed ?? (selectedPlan ? loadApprovedPlan(selectedPlan) : null);
   const issues = plan ? compareApprovedPlan(plan, records) : [];
@@ -425,7 +427,7 @@ function collectSummary(assignments, destination, planFile, queries, reviewed) {
     }
     const checkout = repos.get(target);
     const approved = approvedGroups.get(a.groupId);
-    const prepared = prepareGroupResults(root, a, group, groupIssues, versions, checkout, approved?.revision, queries);
+    const prepared = prepareGroupResults(root, a, group, groupIssues, versions, checkout, approved?.revision, queries, live);
     const bound = approved?.submissions === 1 && a.runId === runId && matchesPlanReference(plan, a) &&
       approved.repo === approvedRepoKey(a.target.repo) && matchesApprovedTarget(approved.revision, a.target);
     // Permissions, environment and version details are only needed during preparation.
@@ -498,9 +500,11 @@ function collectSummary(assignments, destination, planFile, queries, reviewed) {
 
 // A live run can have other groups still executing. Validate just the submitted
 // group against its original plan digest, without publishing or inferring a run verdict.
-export function inspectSubmission(file, plan, group) {
+export function inspectSubmission(file, plan, group, assignment, bytes) {
+  const live = assignment && { assignment, bytes };
   const queries = summaryGitQueries();
-  const { summary } = collectSummary([file], null, null, queries, { ...plan, groups: [group] });
+  const { summary } = collectSummary([file], null, null, queries, { ...plan, groups: [group] }, live);
+  if (live) summary.released = live.released;
   summary.issues.push(...queries.recheck());
   return summary;
 }
