@@ -15,15 +15,18 @@ const read = file => parseContractJson(fs.readFileSync(file), file);
 
 function locksFor(a, config) {
   const locks = new Map();
+  let serviceVersion;
   function add(id, exclusive, version = null) {
     const prior = locks.get(id);
+    if (prior && prior.version !== version) throw Error('Conflicting target versions');
     locks.set(id, { id, exclusive: exclusive || Boolean(prior?.exclusive), version });
   }
   if (a.browser.isolationId) add(identity('browser', lower(a.browser.isolationId)), true);
   for (const r of a.resources) {
-    const target = config.targets && Object.hasOwn(config.targets, r.id) && config.targets[r.id];
+    if (!r.id.trim()) throw Error('Blank resource ID');
+    const target = config.targets && !Array.isArray(config.targets) && typeof config.targets === 'object' && Object.hasOwn(config.targets, r.id) && config.targets[r.id];
     if (typeof target !== 'string' || !target.trim()) throw Error('Missing shared target: ' + r.id);
-    const version = r.type === 'service' ? identity(a.target.serviceVersion) : null;
+    const version = r.type === 'service' ? (serviceVersion ??= identity(a.target.serviceVersion)) : null;
     const exclusive = r.access === 'exclusive-write' || r.type === 'browser';
     add(identity('target', lower(target)), exclusive, version);
     add(identity('local', a.runId, lower(r.id)), exclusive, version);
@@ -92,6 +95,7 @@ export function overlay(context, registry = readRegistry(context.coordination.re
       if (current.assignmentHash !== row.assignmentSha256 || current.planHash !== report.approvedPlanSha256 ||
           current.attempt !== row.attempt || report.issue || !coordinated ||
           JSON.stringify(current.locks) !== JSON.stringify(locksFor(entries.get(row.groupId).assignment, coordination))) {
+        mixed = true;
         mark(row, 'claim-drift', 'unknown');
       } else if (current.pending || current.phase === 'interrupt') {
         mark(row, current.pending ? 'verify-write' : 'confirm-stop', 'interrupted');
@@ -108,8 +112,12 @@ export function overlay(context, registry = readRegistry(context.coordination.re
           JSON.stringify(previous.locks) !== JSON.stringify(locksFor(entries.get(row.groupId).assignment, coordination))) {
         mark(row, 'new-attempt-required', 'unverified');
       }
-    } else if (row.status === 'running' || row.status === 'completed') {
+    } else if (row.status === 'running' || row.status === 'completed' || row.resultSha256) {
       mixed = true;
+    } else if (row.status === 'unknown' && !report.issue && coordinated) {
+      // M1 only reserves local IDs. An unobserved writer may hold a physical alias.
+      const a = entries.get(row.groupId)?.assignment;
+      if (a) reserve({ locks: locksFor(a, coordination), groupId: row.groupId });
     }
   }
   const completed = new Set(groups.filter(g => g.status === 'completed').map(g => g.groupId));

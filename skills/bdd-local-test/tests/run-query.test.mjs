@@ -668,3 +668,24 @@ test('R6 registry reads legacy envelopes and rejects non-file entries and sequen
   fs.mkdirSync(path.join(dir, '000000000002.json'));
   assert.throws(f.registry, /sequence/);
 });
+
+
+test('R7 unknown writers reserve aliases and active target drift suspends further claims', t => {
+  const f = coordinated(t);
+  const config = f.state.coordination;
+  const target = config.targets.order;
+  config.targets.order = config.targets['product-P'];
+  const [saved] = f.state.groups.splice(1, 1);
+  write(f.snapshot, f.state);
+  assert.equal(f.inspect().groups[0].reason, 'target-busy');
+  f.state.groups.splice(1, 0, saved);
+  config.targets.order = config.targets['api-5410'];
+  f.save();
+  assert.throws(f.inspect, /Conflicting target versions/);
+  config.targets.order = target;
+  f.save();
+  f.call('claim', 1);
+  config.targets.order += '-changed';
+  f.save();
+  assert.equal(f.inspect().groups[0].reason, 'mixed-participants');
+});
