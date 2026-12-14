@@ -31,7 +31,7 @@ function locksFor(a, config) {
     add(identity('target', lower(target)), exclusive, version);
     add(identity('local', a.runId, lower(r.id)), exclusive, version);
   }
-  return [...locks.values()].sort((a, b) => a.id.localeCompare(b.id));
+  return [...locks.values()].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
 
 function reservationIndex(registry, runId) {
@@ -39,9 +39,14 @@ function reservationIndex(registry, runId) {
   let order = 0;
   function reserve(claim) {
     for (const lock of claim.locks) {
-      let list = targets.get(lock.id);
-      if (!list) targets.set(lock.id, list = []);
-      list.push({ claim, lock, order });
+      // A lookup skips at most one owner. Only the first two holders of
+      // each access/version combination can therefore affect the answer.
+      let variants = targets.get(lock.id);
+      if (!variants) targets.set(lock.id, variants = new Map());
+      const key = lock.exclusive ? 'exclusive' : lock.version;
+      const pair = variants.get(key);
+      if (!pair) variants.set(key, [{ claim, order }]);
+      else if (pair.length === 1) pair.push({ claim, order });
     }
     order++;
   }
@@ -56,13 +61,12 @@ function reservationIndex(registry, runId) {
   function conflict(locks, skip) {
     let first;
     for (const lock of locks) {
-      for (const item of targets.get(lock.id) ?? []) {
-        if (first && item.order >= first.order) break;
-        if (item.claim === skip) continue;
-        if (item.lock.exclusive || lock.exclusive || item.lock.version !== lock.version) {
-          first = item;
-          break;
-        }
+      const variants = targets.get(lock.id);
+      if (!variants) continue;
+      for (const [key, pair] of variants) {
+        if (!lock.exclusive && key === lock.version) continue;
+        const item = pair[0].claim === skip ? pair[1] : pair[0];
+        if (item && (!first || item.order < first.order)) first = item;
       }
     }
     return first?.claim;
@@ -75,7 +79,7 @@ function mark(row, reason, status = 'waiting') {
   Object.assign(row, { status, reason });
 }
 
-export function overlay(context, registry = readRegistry(context.coordination.registryId), candidate) {
+export function overlay(context, registry = readRegistry(context.coordination.registryId), candidate, candidateLocks) {
   const { report, entries, coordination } = context;
   const { runId, groups } = report;
   const { held, latest, reserve, conflict } = reservationIndex(registry, runId);
@@ -126,7 +130,7 @@ export function overlay(context, registry = readRegistry(context.coordination.re
     if (mixed) { mark(row, 'mixed-participants', 'unknown'); continue; }
     const a = entries.get(row.groupId).assignment;
     if (a.dependsOn.some(id => !completed.has(id))) { mark(row, 'dependency'); continue; }
-    const locks = locksFor(a, coordination);
+    const locks = candidateLocks?.groupId === row.groupId ? candidateLocks.locks : locksFor(a, coordination);
     const other = conflict(locks, candidate?.groupId === row.groupId ? candidate : undefined);
     if (other) {
       row.owner = other.groupId;
@@ -241,7 +245,7 @@ function transition(action, values, loadRun) {
       event.resultHash = row.resultSha256;
     } else {
       // Keep our reservation visible to other candidates while rechecking our own readiness.
-      overlay(context, registry, claim);
+      overlay(context, registry, claim, { groupId: group, locks });
       if (row.status !== 'ready') throw Error('Not ready: ' + row.reason);
       if (action === 'claim') {
         if (values['assignment-sha256'] !== row.assignmentSha256) throw Error('Stale assignment receipt');

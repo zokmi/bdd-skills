@@ -837,3 +837,23 @@ test('B4 completed artifacts each have one validated read and one final digest c
   fs.writeFileSync(path.join(folder, 'result.json'), '{');
   assert.equal(f.inspect().groups[1].status, 'unverified');
 });
+
+
+test('B5 thousands of shared readers still block a writer and incompatible services', async () => {
+  const { overlay } = await import('../scripts/lib/run-coordination.mjs');
+  const coordination = { version: 1, allParticipants: true, targets: { api: 'shared' } };
+  const entries = new Map(), groups = [];
+  for (let k = 0; k < 2002; k++) {
+    const groupId = 'group-' + k;
+    groups.push({ groupId, status: 'ready' });
+    entries.set(groupId, { assignment: { groupId, runId: 'r', dependsOn: [], browser: {},
+      target: { serviceVersion: k === 2000 ? 'v2' : 'v1' },
+      resources: [{ id: 'api', type: 'service', access: k === 2001 ? 'exclusive-write' : 'shared-read' }] } });
+  }
+  overlay({ report: { runId: 'r', groups }, entries, coordination }, { claims: new Map() });
+  assert.equal(groups.filter(g => g.status === 'ready').length, 2000);
+  for (const group of groups.slice(-2)) {
+    assert.equal(group.owner, 'group-0');
+    assert.equal(group.reason, 'target-busy');
+  }
+});
