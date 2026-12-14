@@ -913,3 +913,24 @@ test('B8 claim reads the snapshot twice and interruption rejects a concurrent sn
   assert.equal(f.registry().sequence, 2);
   f.call('interrupt', 1, '--claim-id', claimId);
 });
+
+
+test('B9 next --brief retains claim binding, scopes waiting details and omits paths and identifiers', t => {
+  const f = coordinated(t);
+  const full = f.query('next');
+  const compact = f.query('next', '--brief');
+  assert.equal(compact.next.assignmentSha256, full.next.assignmentSha256);
+  assert.equal(compact.approvedPlanSha256, full.approvedPlanSha256);
+  assert.deepEqual(compact.next.item, { type: 'scenario', id: 'OR-01' });
+  assert.equal(compact.action, 'check-and-claim');
+  assert.ok(JSON.stringify(compact).length < JSON.stringify(full).length);
+  const waiting = f.query('next', '--brief', '--group', 'read');
+  assert.equal(waiting.group.owner, 'create');
+  assert.equal(waiting.reason, 'dependency');
+  const { claimId } = f.call('claim', 1);
+  const active = f.query('next', '--brief', '--group', 'create');
+  assert.equal(active.action, 'contact-owner');
+  assert.equal(active.next, null);
+  assert.ok(!JSON.stringify(active).includes(claimId));
+  assert.doesNotMatch(JSON.stringify(active), /source|feature|counts/);
+});
