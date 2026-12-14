@@ -40,18 +40,34 @@ export function claimTiming(snapshot, assignment) {
   return timing;
 }
 
+export function dispatchOverview(groups) {
+  let firstReady, firstGap, running, gapCount = 0, priority = 0;
+  for (const row of groups) {
+    if (row.status === 'completed') continue;
+    if (row.status === 'ready') { firstReady ??= row; continue; }
+    if (row.status === 'running') { running ??= row; continue; }
+    gapCount++;
+    const rank = row.pendingOperation ? 3 : row.status === 'interrupted' ? 2 : 1;
+    if (rank > priority) {
+      firstGap = row;
+      priority = rank;
+    }
+  }
+  return { firstReady, firstGap, running, gapCount };
+}
+
 export function summarize({ report, entries }, role, group, recovery, brief = false) {
   const { runId, approvedPlanSha256, issue, counts, groups } = report;
   const header = { runId, approvedPlanSha256, issue, role };
   const compact = ({ groupId, attempt, status, reason, owner }) => ({ groupId, attempt, status, reason, owner });
   if (role === 'coordinator' && group === undefined) {
+    const { firstReady, firstGap, gapCount } = dispatchOverview(groups);
+    const result = { ...header, counts, firstReady: firstReady?.groupId ?? null };
     if (brief) {
-      const gaps = groups.filter(g => !['completed', 'ready', 'running'].includes(g.status));
-      const first = gaps.find(g => g.pendingOperation) ?? gaps.find(g => g.status === 'interrupted') ?? gaps[0];
-      return { ...header, counts, firstReady: groups.find(g => g.status === 'ready')?.groupId ?? null,
-        gapCount: gaps.length, firstGap: first ? { ...compact(first), action: recovery(first, report.coordinationEnabled).action } : null };
+      return { ...result, gapCount, firstGap: firstGap ? { ...compact(firstGap),
+        action: recovery(firstGap, report.coordinationEnabled).action } : null };
     }
-    return { ...header, counts, firstReady: groups.find(g => g.status === 'ready')?.groupId ?? null,
+    return { ...result,
       gaps: groups.filter(g => !['completed', 'ready', 'running'].includes(g.status)).map(compact) };
   }
   const row = groups.find(g => g.groupId === group);

@@ -1,5 +1,5 @@
 import { readRegistry } from './run-registry.mjs';
-import { timestamp, summarize, timings, reportLine } from './run-insights.mjs';
+import { timestamp, dispatchOverview, summarize, timings, reportLine } from './run-insights.mjs';
 import { coordinate, overlay, recovery } from './run-coordination.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -350,12 +350,15 @@ export function runQuery([action, ...args]) {
     console.log(JSON.stringify({ ...header, actions, preview }));
     return header.issue ? 1 : 0;
   }
-  const first = selected.find(g => g.status === 'ready');
-  const waiting = selected.find(g => !['completed', 'running'].includes(g.status)) ?? selected.find(g => g.status === 'running');
-  const output = action === 'resume' ? { preview: selected.map(row => recovery(row, header.coordinationEnabled)) }
-    : action === 'next' ? { next: first ?? null, ...(!first && { reason: waiting?.reason ?? 'completed', group: waiting }) }
+  if (action === 'resume') {
+    console.log(JSON.stringify({ ...header, preview: selected.map(row => recovery(row, header.coordinationEnabled)) }));
+    return header.issue ? 1 : 0;
+  }
+  const { firstReady: first, firstGap, running } = action === 'next' || values.brief ? dispatchOverview(selected) : {};
+  const waiting = firstGap ?? running;
+  const output = action === 'next' ? { next: first ?? null, ...(!first && { reason: waiting?.reason ?? 'completed', group: waiting }) }
     : values.brief ? { firstReady: first?.groupId ?? null,
-      firstGap: waiting && waiting.status !== 'running' ? { groupId: waiting.groupId, reason: waiting.reason } : null }
+      firstGap: firstGap ? { groupId: firstGap.groupId, reason: firstGap.reason } : null }
     : { groups: selected };
   console.log(JSON.stringify({ ...header, ...output }));
   return header.issue ? 1 : 0;

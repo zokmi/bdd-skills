@@ -57,3 +57,5 @@ node "<skill 目錄>/scripts/bdd.mjs" run next --dir "<派工根目錄>" --run-i
 跨客戶端接手用 `run resume --preview` 查看建議。需要取得執行權或處理 interrupted 時，依[M2 本機並行調度與續測](run-coordination.md)操作。
 
 已完成觀察若明列角色、服務版本、授權、階段或前置，須與實測派工相符。明確矛盾時保留證據但暫不放行依賴組，核對原件後再更新觀察。
+
+status --brief、主代理精簡摘要及無就緒項的 next 依序優先顯示待查寫入、中斷、其他缺口。同級依核准順序，仍有可執行組時 next 優先列該組。

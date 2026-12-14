@@ -857,3 +857,19 @@ test('B5 thousands of shared readers still block a writer and incompatible servi
     assert.equal(group.reason, 'target-busy');
   }
 });
+
+
+test('B6 status, next and summary prioritize pending writes and preserve group filters', t => {
+  const f = coordinated(t);
+  const { claimId } = f.call('claim', 1);
+  f.call('start', 1, '--claim-id', claimId);
+  f.call('begin-write', 1, '--claim-id', claimId, '--resource', 'order', '--operation', '2'.repeat(64));
+  assert.equal(f.query('next').next.groupId, 'product');
+  f.state.groups[0].stageReady = false;
+  f.save();
+  assert.equal(f.query('status', '--brief').firstGap.groupId, 'create');
+  assert.equal(f.query('summary', '--brief', '--role', 'coordinator').firstGap.groupId, 'create');
+  assert.equal(f.query('next').reason, 'verify-write');
+  assert.equal(f.query('next', '--group', 'product').reason, 'stage');
+  assert.equal(f.query('next', '--group', 'read').group.owner, 'create');
+});

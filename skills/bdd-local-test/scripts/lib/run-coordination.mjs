@@ -129,7 +129,12 @@ export function overlay(context, registry = readRegistry(context.coordination.re
     if (row.status !== 'ready') continue;
     if (mixed) { mark(row, 'mixed-participants', 'unknown'); continue; }
     const a = entries.get(row.groupId).assignment;
-    if (a.dependsOn.some(id => !completed.has(id))) { mark(row, 'dependency'); continue; }
+    const blocker = a.dependsOn.find(id => !completed.has(id));
+    if (blocker !== undefined) {
+      row.owner = blocker;
+      mark(row, 'dependency');
+      continue;
+    }
     const locks = candidateLocks?.groupId === row.groupId ? candidateLocks.locks : locksFor(a, coordination);
     const other = conflict(locks, candidate?.groupId === row.groupId ? candidate : undefined);
     if (other) {
