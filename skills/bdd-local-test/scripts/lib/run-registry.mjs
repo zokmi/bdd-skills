@@ -49,7 +49,7 @@ export function readRegistry(registryId, runId) {
   if (!names.length) throw Error('Empty registry');
   const claims = new Map(), writes = new Map();
   const retired = new Set();
-  let previous;
+  let previous, headerHash;
   for (const [sequence, entry] of names.entries()) {
     const { name } = entry;
     const file = path.join(dir, name);
@@ -71,8 +71,9 @@ export function readRegistry(registryId, runId) {
       }
     }
     previous = hash(bytes);
+    if (!sequence) headerHash = previous;
   }
-  return { claims, writes, retired, previous, sequence: names.length, dir };
+  return { claims, writes, retired, headerHash, previous, sequence: names.length, dir };
 }
 
 export function active(claim) {
@@ -145,14 +146,33 @@ export function appendEvent(registry, change) {
   const { dir, sequence, previous, claims, writes } = registry;
   if (registry.retired?.has(change.claimId)) throw Error('Duplicate or closed claim');
   const event = { ...change, at: new Date().toISOString(), sequence, previous };
-  replay(claims, writes, event);
-  return publish(dir, sequence, event);
+  // Test the transition against only the affected state. Losing the link
+  // race must not mark a write as pending in the caller's snapshot.
+  const current = claims.get(change.claimId);
+  const pending = new Map();
+  if (current) pending.set(change.claimId, { ...current, operations: current.operations && new Set(current.operations) });
+  const keys = new Map();
+  if (writes.has(change.operation)) keys.set(change.operation, writes.get(change.operation));
+  replay(pending, keys, event);
+  checkRegistryCursor(registry);
+  if (!publish(dir, sequence, event)) return false;
+  claims.set(change.claimId, pending.get(change.claimId));
+  if (change.operation) {
+    if (keys.has(change.operation)) writes.set(change.operation, keys.get(change.operation));
+    else writes.delete(change.operation);
+  }
+  return true;
 }
 
-export function checkRegistryCursor({ dir, sequence }) {
+export function checkRegistryCursor({ dir, sequence, headerHash, previous }) {
   // A writer may have appended while a read-only report was being assembled.
-  if (fs.lstatSync(path.join(dir, filename(sequence)), { throwIfNoEntry: false }) ||
-      !fs.lstatSync(path.join(dir, filename(sequence - 1)), { throwIfNoEntry: false })?.isFile()) {
+  function matches(index, expected) {
+    const file = path.join(dir, filename(index));
+    return fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() && hash(fs.readFileSync(file)) === expected;
+  }
+  if (!fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() ||
+      !matches(sequence - 1, previous) || (sequence > 1 && !matches(0, headerHash)) ||
+      fs.lstatSync(path.join(dir, filename(sequence)), { throwIfNoEntry: false })) {
     throw Error('Registry changed during query. Read again.');
   }
 }

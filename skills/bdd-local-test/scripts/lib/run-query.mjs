@@ -281,7 +281,6 @@ function loadRun(dir, runId, runningGroup, initialState, requestedGroup) {
       throw Error('Run changed during query. Read again.');
     }
   }
-  if (initialState) verify();
   for (const row of groups) {
     const entry = entries.get(row.groupId);
     if (!entry) continue;

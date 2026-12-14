@@ -1144,3 +1144,27 @@ test('C8 active groups omitted from replacement plans suspend claims and flag ma
   assert.equal(context.report.groups[0].reason, 'claim-drift');
   assert.equal(context.report.coordinationEnabled, false);
 });
+
+
+test('C9 competing appends and replaced tails cannot change the losing snapshot', async t => {
+  const { appendEvent } = await import('../scripts/lib/run-registry.mjs');
+  const f = coordinated(t);
+  const { claimId } = f.call('claim', 1);
+  f.call('start', 1, '--claim-id', claimId);
+  const stale = f.registry();
+  const operation = '5'.repeat(64);
+  const event = { claimId, action: 'begin-write', operation };
+  f.call('claim', 0);
+  assert.throws(() => appendEvent(stale, event), /Registry changed/);
+  assert.equal(stale.claims.get(claimId).pending, null);
+  assert.equal(stale.writes.size, 0);
+  const fresh = f.registry();
+  for (const index of [0, fresh.sequence - 1]) {
+    const file = path.join(fresh.dir, String(index).padStart(12, '0') + '.json');
+    const original = fs.readFileSync(file);
+    fs.appendFileSync(file, ' ');
+    assert.throws(() => appendEvent(fresh, event), /Registry changed/);
+    fs.writeFileSync(file, original);
+  }
+  assert.equal(f.registry().sequence, fresh.sequence);
+});

@@ -304,7 +304,7 @@ function transition(action, values, loadRun) {
         event.operation = values.operation;
       }
     }
-    if (Date.now() >= context.snapshot.expires) throw Error('Observation expired');
+    context.verify();
   }
   if (!fullCheck && !bytes.equals(readStateBytes(stateFile))) throw Error('Run changed during transition');
   if (!appendEvent(registry, event)) throw Error('Registry changed. Recheck run status before continuing.');
