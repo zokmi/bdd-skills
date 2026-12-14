@@ -74,11 +74,13 @@ export function dispatchOverview(groups, limit) {
 }
 
 // Only summarize missing observations. Absence here never authorizes provisioning.
-function resourceNeeds({ report, entries, snapshot, coordination }, limit = 3, resource) {
+function resourceNeeds({ report, entries, snapshot, coordination }, limit = 3, resource, affectedLimit) {
   const needs = [];
   const seen = new Map();
   if (report.issue || (coordination && !report.coordinationEnabled)) return { needs, needsOmitted: 0 };
   const target = resource?.toLowerCase();
+  // Preserve the original focused lookup default. Broad queries opt in separately.
+  const perResource = affectedLimit ?? (target ? limit : 0);
   const completed = new Set();
   for (const row of report.groups) if (row.status === 'completed') completed.add(row.groupId);
   for (const row of report.groups) {
@@ -96,24 +98,25 @@ function resourceNeeds({ report, entries, snapshot, coordination }, limit = 3, r
         const item = needs.length < limit ? { id, type, owner, firstGroup: row.groupId, groups: 0 } : null;
         seen.set(key, item);
         if (item) {
-          if (target) Object.assign(item, { affected: [], affectedOmitted: 0 });
+          if (perResource) Object.assign(item, { affected: [], affectedOmitted: 0 });
           needs.push(item);
         }
       }
       const item = seen.get(key);
       if (!item) continue;
       item.groups++;
-      if (target) {
-        if (item.affected.length < limit) item.affected.push({ groupId: row.groupId, attempt: row.attempt, access });
+      if (perResource) {
+        if (item.affected.length < perResource) item.affected.push({ groupId: row.groupId, attempt: row.attempt, access });
         else item.affectedOmitted++;
-        break;
       }
+      if (target) break;
     }
   }
   return { needs, needsOmitted: seen.size - needs.length };
 }
 
-export function summarize(context, role, group, recovery, brief = false, limit, needs = false, resource) {
+export function summarize(context, recovery, options) {
+  const { role, group, brief, limit, needs, resource, affectedLimit } = options;
   const { report, entries } = context;
   const { runId, approvedPlanSha256, issue, counts, groups } = report;
   const header = { runId, approvedPlanSha256, issue, role };
@@ -123,7 +126,7 @@ export function summarize(context, role, group, recovery, brief = false, limit, 
     const result = { ...header, counts, firstReady: firstReady?.groupId ?? null };
     if (brief) {
       return { ...result, gapCount,
-        ...(needs && resourceNeeds(context, limit, resource)),
+        ...(needs && resourceNeeds(context, limit, resource, affectedLimit)),
         ...(ready && { ready, omitted: (counts.ready ?? 0) - ready.length,
           coordinationEnabled: report.coordinationEnabled === true }),
         firstGap: firstGap ? { ...compact(firstGap),

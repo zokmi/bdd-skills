@@ -6,7 +6,7 @@
 
 ```powershell
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-$json = node $cli parallel-plan --plan $plan --templates ./templates.json --output-dir ./dispatch-R1
+$json = node $cli parallel-plan --plan $plan --templates ./templates.json --dispatch-order --output-dir ./dispatch-R1
 if ($LASTEXITCODE -ne 0) { throw '建立派工失敗' }
 $json | Out-File -LiteralPath ./dispatch-R1.receipt.json -Encoding utf8 -NoClobber -ErrorAction Stop
 ```
