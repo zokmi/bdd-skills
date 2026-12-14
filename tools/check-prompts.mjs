@@ -166,6 +166,15 @@ export function measure(files, legacy = false, baseline = false, meter = createM
   routes.databaseSetup = [...routes.database, ...detail('sql-examples')];
   routes.isolatedBrowser = [...routes.browser, ...detail('playwright-isolated')];
   routes.uiEvidence = [...(legacy ? previous.ui : routes.ui), ...detail('worker-evidence'), ...detail('playwright-isolated')];
+  // Keep growth in a frequently repeated handoff visible even if another step shrinks.
+  for (const [key, name] of Object.entries({
+    readiness: 'run-query', coordination: 'run-coordination', insights: 'run-insights',
+    workerIntake: 'parallel-worker', workerResult: 'parallel-worker-result',
+    dispatchEntry: 'parallel-bdd', adoption: 'parallel-followup', handoff: 'parallel-assignment',
+    targetCheck: 'environment-confirmation', serviceLaunch: 'service-launch',
+  })) {
+    if (!baseline || files.has(pathOf(name))) routes[key] = [name];
+  }
   const totals = { discovery };
   for (const [key, names] of Object.entries(routes)) {
     totals[key] = 0;
@@ -247,10 +256,12 @@ export function checkPrompts(files, totals, limits) {
 
 // Absolute ceilings allow small wording fixes without ratcheting at each run.
 export const limits = {
+  readiness: 1700, coordination: 1640, insights: 1230, workerIntake: 660, workerResult: 600,
+  dispatchEntry: 585, adoption: 450, handoff: 1000, targetCheck: 730, serviceLaunch: 1200,
   planning: 1450, sharedFix: 1250, continueDispatch: 900, issueStage: 800,
-  discovery: 765, entry: 1240, dispatchCheck: 1040, service: 1000,
-  commonExecution: 610, round: 1380, reportFields: 820, data: 1360,
-  selection: 690, summaryCheck: 1010, plan: 2570, dispatch: 2650,
+  discovery: 765, entry: 1240, dispatchCheck: 1040, service: 850,
+  commonExecution: 610, round: 1260, reportFields: 820, data: 1180,
+  selection: 690, summaryCheck: 965, plan: 2570, dispatch: 2650,
   summary: 1480, paging: 545, launch: 3450, reuse: 2140, fixtures: 2480,
   engineering: 1500, apiSetup: 1900, database: 1800, databaseSetup: 2200,
   isolatedBrowser: 850, uiEvidence: 3550,
@@ -259,7 +270,8 @@ export const limits = {
 };
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const { values } = parseArgs({ options: { base: { type: 'string' }, files: { type: 'boolean' } } });
+  const { values } = parseArgs({ options: { base: { type: 'string' }, files: { type: 'boolean' }, changed: { type: 'boolean' } } });
+  if (values.changed && !values.base) throw Error('--changed requires --base');
   const files = workspace();
   const meter = createMeter();
   const { totals, sizes } = measure(files, false, false, meter);
@@ -268,7 +280,10 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   const before = old && measure(old, !old.has(pathOf('parallel-assignment')), true, meter).totals;
   console.log('o200k_base', before ? 'base current delta%' : 'current');
   for (const [key, count] of Object.entries(totals)) {
-    console.log(key, before ? [before[key], count, ((count / before[key] - 1) * 100).toFixed(1)].join(' ') : count);
+    if (values.changed && before[key] === count) continue;
+    if (!before) console.log(key, count);
+    else if (!before[key]) console.log(key, before[key] ?? '-', count, 'n/a');
+    else console.log(key, before[key], count, ((count / before[key] - 1) * 100).toFixed(1));
   }
   for (const error of checkPrompts(files, totals, limits)) {
     console.error(error);

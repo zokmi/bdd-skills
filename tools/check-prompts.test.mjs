@@ -153,3 +153,22 @@ test('prompt anchors understand repeated headings, encoded links and fenced exam
   assert.equal(errors.filter(e => e.includes('unknown anchor')).length, 2);
   assert.equal(errors.filter(e => e.includes('invalid link encoding')).length, 2);
 });
+
+
+test('each hot document has an independent ceiling and old releases can lack optional routes', () => {
+  const docs = new Map(originals);
+  const { totals, sizes } = measure(docs, false, false, meter);
+  for (const [route, name] of [
+    ['readiness','run-query'], ['coordination','run-coordination'], ['insights','run-insights'],
+    ['workerIntake','parallel-worker'], ['workerResult','parallel-worker-result'],
+    ['dispatchEntry','parallel-bdd'], ['adoption','parallel-followup'], ['handoff','parallel-assignment'],
+    ['targetCheck','environment-confirmation'], ['serviceLaunch','service-launch'],
+  ]) {
+    const file = 'skills/bdd-local-test/references/' + name + '.md';
+    assert.equal(totals[route], sizes.get(file).tokens);
+    assert.equal(checkPrompts(new Map(), { [route]: limits[route] + 1 }, limits).length, 1);
+  }
+  docs.delete('skills/bdd-local-test/references/run-query.md');
+  assert.equal(measure(docs, false, true, meter).totals.readiness, undefined);
+  assert.throws(() => measure(docs, false, false, meter), /Missing prompt for readiness/);
+});
