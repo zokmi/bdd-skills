@@ -1,4 +1,4 @@
-import { readRegistry } from './run-registry.mjs';
+import { readRegistry, checkRegistryCursor } from './run-registry.mjs';
 import { timestamp, dispatchOverview, summarize, timings, reportLine } from './run-insights.mjs';
 import { coordinate, overlay, recovery } from './run-coordination.mjs';
 import fs from 'node:fs';
@@ -267,13 +267,16 @@ function loadRun(dir, runId, runningGroup, initialState) {
   for (const entry of entries.values()) {
     if (entry.resultHash === undefined) entry.resultHash = hashFile(entry.result);
   }
-  checkPlanBeforePublication(plan);
-  const latest = discover(root);
-  if (initial !== hashFile(snapshotFile) || Date.now() >= snapshot.expires ||
-      latest.length !== files.length || latest.some((item, i) => item.file !== files[i].file) ||
-      [...entries.values()].some(e => hashFile(e.file) !== e.hash || hashFile(e.result) !== e.resultHash)) {
-    throw Error('Run changed during query. Read again.');
+  function verify() {
+    checkPlanBeforePublication(plan);
+    const latest = discover(root);
+    if (latest.length !== files.length || latest.some((item, i) => item.file !== files[i].file) ||
+        [...entries.values()].some(e => hashFile(e.file) !== e.hash || hashFile(e.result) !== e.resultHash) ||
+        initial !== hashFile(snapshotFile) || Date.now() >= snapshot.expires) {
+      throw Error('Run changed during query. Read again.');
+    }
   }
+  if (initialState) verify();
   for (const row of groups) {
     const entry = entries.get(row.groupId);
     if (!entry) continue;
@@ -287,7 +290,7 @@ function loadRun(dir, runId, runningGroup, initialState) {
   }
   const report = { runId, approvedPlanSha256: plan.reference.sha256, groups,
     ...(reason && { issue: reason }), ...(issues.length && { firstIssue: issues[0] }) };
-  return { ...context, root, report, entries, snapshot };
+  return { ...context, root, report, entries, snapshot, verify };
 }
 
 function inspectContext(dir, runId) {
@@ -299,6 +302,8 @@ function inspectContext(dir, runId) {
     overlay(context, context.registry);
     report.coordinationEnabled = context.coordination.version === 1 && context.coordination.allParticipants === true;
   }
+  context.verify();
+  if (context.registry) checkRegistryCursor(context.registry);
   const counts = {};
   for (const row of groups) counts[row.status] = (counts[row.status] ?? 0) + 1;
   report.counts = counts;

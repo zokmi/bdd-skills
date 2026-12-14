@@ -139,3 +139,11 @@ export function appendEvent(registry, change) {
   replay(claims, writes, event);
   return publish(dir, sequence, event);
 }
+
+export function checkRegistryCursor({ dir, sequence }) {
+  // A writer may have appended while a read-only report was being assembled.
+  if (fs.lstatSync(path.join(dir, filename(sequence)), { throwIfNoEntry: false }) ||
+      !fs.lstatSync(path.join(dir, filename(sequence - 1)), { throwIfNoEntry: false })?.isFile()) {
+    throw Error('Registry changed during query. Read again.');
+  }
+}

@@ -974,3 +974,19 @@ test('B10 restored checkouts isolate config, HEAD, index and tracked scenario co
     assert.equal(hash(path.join(f.folder(f.assignments[0]), 'assignment.json')), f.state.groups[0].assignmentSha256);
   }
 });
+
+
+test('C1 read-only output rechecks snapshots and registry changes during replay', t => {
+  const f = coordinated(t);
+  const read = fs.readFileSync;
+  const { dir } = f.registry();
+  let mutate = () => fs.appendFileSync(f.snapshot, ' ');
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    const data = read(file, ...args);
+    if (file === path.join(dir, '000000000000.json')) mutate();
+    return data;
+  });
+  assert.throws(f.inspect, /Run changed/);
+  mutate = () => write(path.join(dir, '000000000001.json'), {});
+  assert.throws(f.inspect, /Registry changed/);
+});
