@@ -1,3 +1,4 @@
+import { snapshotFixture } from './fixture-snapshot.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once, EventEmitter } from 'node:events';
@@ -25,8 +26,7 @@ function write(file, value) {
 let seed;
 function seedCheckout(repo, feature) {
   if (seed) {
-    for (const dir of seed.dirs) fs.mkdirSync(path.join(repo, dir), { recursive: true });
-    for (const [file, bytes] of seed.files) fs.writeFileSync(path.join(repo, file), bytes);
+    seed.restore(repo);
     return seed.head;
   }
   fs.mkdirSync(path.dirname(path.join(repo, feature)), { recursive: true });
@@ -38,15 +38,7 @@ function seedCheckout(repo, feature) {
   git('add', '-f', feature);
   git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'seed');
   const head = git('rev-parse', 'HEAD');
-  const dirs = [''], files = [];
-  for (const name of fs.readdirSync(repo, { recursive: true })) {
-    const file = path.join(repo, name);
-    const info = fs.lstatSync(file);
-    if (info.isDirectory()) dirs.push(name);
-    else if (info.isFile()) files.push([name, fs.readFileSync(file)]);
-    else throw Error('Unexpected entry in clean Git seed');
-  }
-  seed = { head, dirs, files };
+  seed = { head, restore: snapshotFixture(repo) };
   return head;
 }
 
@@ -1213,4 +1205,21 @@ test('C10 worker exits, IPC failures and normal replies remove every listener', 
   worker.emit('message', 'ready');
   assert.equal(await ready, 'ready');
   clean();
+});
+
+
+test('D1 snapshot preserves binary data and empty folders without merging checkouts', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-copy-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
+  const dest = path.join(root, 'copy');
+  fs.mkdirSync(path.join(root, 'empty'));
+  fs.writeFileSync(path.join(root, 'data'), Buffer.from([0, 255]));
+  const restore = snapshotFixture(root);
+  fs.writeFileSync(path.join(root, 'data'), 'edited');
+  restore(dest);
+  assert.throws(() => restore(dest), { code: 'EEXIST' });
+  assert.deepEqual(fs.readdirSync(path.join(dest, 'empty')), []);
+  assert.deepEqual(fs.readFileSync(path.join(dest, 'data')), Buffer.from([0, 255]));
+  fs.symlinkSync(dest, path.join(root, 'link'), 'junction');
+  assert.throws(() => snapshotFixture(root), /Unexpected fixture entry/);
 });
