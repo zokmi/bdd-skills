@@ -744,3 +744,22 @@ test('R10 scan selects numeric latest and refuses malformed or incomplete retrie
   fs.mkdirSync(path.join(dir, 'attempt-01'));
   assert.throws(f.inspect, /Invalid attempt/);
 });
+
+
+test('B1 malformed receipts and repeated transitions skip checkout and proof reads', t => {
+  const f = coordinated(t);
+  const { claimId } = f.call('claim', 1);
+  const flags = ['--claim-id', claimId];
+  f.call('start', 1, ...flags);
+  f.call('begin-write', 1, ...flags, '--resource', 'order', '--operation', 'a'.repeat(64));
+  const sequence = f.registry().sequence;
+  fs.unlinkSync(path.join(f.folder(f.writer), 'assignment.json'));
+  assert.throws(() => f.call('start', 1, ...flags), /transition/);
+  assert.throws(() => f.call('release', 1, ...flags), /unresolved/);
+  assert.throws(() => f.call('finish', 1, ...flags), /unresolved/);
+  for (const operation of ['bad', 'a'.repeat(64)]) {
+    assert.throws(() => f.call('begin-write', 1, ...flags, '--resource', 'order', '--operation', operation),
+      /operation SHA|already recorded/);
+  }
+  assert.equal(f.registry().sequence, sequence);
+});

@@ -73,6 +73,18 @@ export function active(claim) {
 
 const allowed = { start: ['claim'], interrupt: ['claim', 'start'], finish: ['start'], release: ['interrupt'] };
 
+export function checkTransition(claim, action, writes, operation) {
+  if (!claim || !active(claim)) throw Error('Unknown or closed claim');
+  if (Object.hasOwn(allowed, action) &&
+      (!allowed[action].includes(claim.phase) || (claim.pending && action !== 'interrupt'))) {
+    throw Error('Invalid transition or unresolved write');
+  }
+  if (action === 'begin-write' &&
+      (claim.phase !== 'start' || claim.pending || writes.has(operation) || claim.operations?.has(operation))) {
+    throw Error('Operation already recorded or not started');
+  }
+}
+
 function replay(claims, writes, event) {
   const { claimId, action, operation, outcome } = event;
   if (action === 'claim') {
@@ -81,7 +93,7 @@ function replay(claims, writes, event) {
     return;
   }
   const claim = claims.get(claimId);
-  if (!claim || !active(claim)) throw Error('Unknown or closed claim');
+  checkTransition(claim, action, writes, operation);
   claim.lastEventAt = event.at;
   switch (action) {
     case 'first-operation':
@@ -92,9 +104,6 @@ function replay(claims, writes, event) {
       claim.firstAt = event.firstAt;
       break;
     case 'begin-write':
-      if (claim.phase !== 'start' || claim.pending || writes.has(operation) || claim.operations?.has(operation)) {
-        throw Error('Operation already recorded or not started');
-      }
       claim.pending = operation;
       (claim.operations ??= new Set()).add(operation);
       writes.set(operation, 'pending');
@@ -109,9 +118,6 @@ function replay(claims, writes, event) {
     case 'interrupt':
     case 'finish':
     case 'release': {
-      if (!allowed[action].includes(claim.phase) || (claim.pending && action !== 'interrupt')) {
-        throw Error('Invalid transition or unresolved write');
-      }
       if (action === 'start') claim.startedAt = event.at;
       claim.phase = action;
       if (!active(claim)) claim.operations = null;

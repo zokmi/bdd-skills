@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util';
 import { requireUniqueReceiptOptions } from './receipt-options.mjs';
 import { parseContractJson, parseContract } from './parallel-contracts.mjs';
 import { artifact } from './summary-evidence.mjs';
-import { active, appendEvent, hash, initRegistry, readRegistry } from './run-registry.mjs';
+import { active, checkTransition, appendEvent, hash, initRegistry, readRegistry } from './run-registry.mjs';
 
 const digest = /^[0-9a-f]{64}$/;
 const identity = (...parts) => hash(JSON.stringify(parts));
@@ -199,6 +199,8 @@ function resolveWrite(claim) {
 
 function transition(action, values, loadRun) {
   const { dir, group, 'run-id': runId, 'claim-id': id } = values;
+  if (action === 'claim' && !digest.test(values['assignment-sha256'])) throw Error('Invalid assignment SHA-256');
+  if (action === 'begin-write' && !digest.test(values.operation)) throw Error('Invalid operation SHA-256');
   const root = fs.realpathSync.native(dir);
   const snapshot = read(path.join(root, 'run-state.json'));
   if (snapshot?.runId !== runId || !snapshot.coordination?.registryId) throw Error('M2 registry binding required');
@@ -208,6 +210,7 @@ function transition(action, values, loadRun) {
     throw Error('Claim does not belong to this run and group');
   }
 
+  if (claim) checkTransition(claim, action, registry.writes, values.operation);
   const event = { action, claimId: id ?? randomUUID() };
   if (action === 'first-operation') {
     if (!Number.isFinite(timestamp(values.at))) throw Error('Invalid operation timestamp');
@@ -242,7 +245,7 @@ function transition(action, values, loadRun) {
       }
       if (action === 'begin-write') {
         const resource = assignment.resources.find(r => r.id === values.resource);
-        if (!digest.test(values.operation) || resource?.type !== 'data' || resource.access !== 'exclusive-write' ||
+        if (resource?.type !== 'data' || resource.access !== 'exclusive-write' ||
             !assignment.environment.writeAuthorized || !assignment.dataScope.some(v => lower(v) === lower(resource.id))) {
           throw Error('Expected authorized exclusive data resource and SHA-256 operation key');
         }
