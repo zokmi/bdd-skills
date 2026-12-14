@@ -625,3 +625,21 @@ test('gitignore --check --compact preserves ordered diagnostics and Git display 
   const { failureGroups } = compactGitignoreResult({ failures: [full.failures[0], quoted, full.failures[1]] });
   assert.deepEqual(failureGroups.map(entry => entry.paths ?? entry), [[full.failures[0].path], quoted, [full.failures[1].path]]);
 });
+
+
+test('D3 Git seeds leave existing files alone and never import the first case', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-empty-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
+  fs.writeFileSync(path.join(root, 'keep'), 'first');
+  copyEmptyGitDir(root);
+  fs.appendFileSync(path.join(root, '.git/config'), '# private\n');
+  assert.throws(() => copyEmptyGitDir(root), /fresh Git fixture/);
+  for (const name of ['copy', '測試']) {
+    const dir = path.join(root, name);
+    copyEmptyGitDir(dir);
+    assert.deepEqual(fs.readdirSync(dir), ['.git']);
+    assert.doesNotMatch(fs.readFileSync(path.join(dir, '.git/config'), 'utf8'), /# private/);
+    assert.equal(execFileSync('git', ['-C', dir, 'status', '--porcelain']).length, 0);
+  }
+  assert.equal(fs.readFileSync(path.join(root, 'keep'), 'utf8'), 'first');
+});
