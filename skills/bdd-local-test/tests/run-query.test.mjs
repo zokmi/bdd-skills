@@ -1223,3 +1223,19 @@ test('D1 snapshot preserves binary data and empty folders without merging checko
   fs.symlinkSync(dest, path.join(root, 'link'), 'junction');
   assert.throws(() => snapshotFixture(root), /Unexpected fixture entry/);
 });
+
+
+test('D6 unscoped data writers wait before claiming without delaying readers', t => {
+  const f = coordinated(t);
+  f.writer.dataScope = [];
+  f.save();
+  const row = f.query('next', '--group', 'create', '--brief');
+  assert.equal(row.reason, 'data-scope');
+  assert.equal(row.group.resource, 'order');
+  assert.equal(f.query('next').next.groupId, 'product');
+  assert.throws(() => f.call('claim', 1), /data-scope/);
+  assert.equal(f.registry().claims.size, 0);
+  f.writer.dataScope = ['ORDER'];
+  f.save();
+  assert.ok(f.call('claim', 1).claimId);
+});

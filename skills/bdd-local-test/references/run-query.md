@@ -63,3 +63,5 @@ status --brief、主代理精簡摘要及無就緒項的 next 依序優先顯示
 `run next --brief` 保留 runId、核准雜湊、下一組 attempt、派工雜湊、首項類型與 ID，省略全輪計數和檔案路徑。無就緒項時查看 reason、action 與 group 的等待對象。需要原件路徑或接手編號時再查完整狀態。仍需核對原件與執行權。
 
 瀏覽器資源一律獨占，工作階段名稱去除頭尾空白後比對。派工資源 ID 不可有頭尾空白，owner 必須有實值。
+
+獨占寫入的 data 資源 ID 必須列入 dataScope。遇到 data-scope 時先核對授權與派工，不可自行擴大範圍。

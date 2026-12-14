@@ -146,8 +146,14 @@ function classify(plan, group, entry, snapshot) {
       ((a.scenarios.length || a.resources.some(r => r.type === 'service')) && !a.target.serviceVersion?.trim())) {
     return stop(row, 'waiting', 'service-version');
   }
-  const resourceIds = new Set(a.resources.map(r => key(r.id)));
-  if (a.dataScope.some(id => !resourceIds.has(key(id)))) return stop(row, 'waiting', 'data-scope');
+  const scope = new Set(a.dataScope.map(key));
+  for (const r of a.resources) {
+    const scoped = scope.delete(key(r.id));
+    if (!scoped && r.type === 'data' && r.access === 'exclusive-write') {
+      return stop(row, 'waiting', 'data-scope', { resource: r.id, owner: r.owner });
+    }
+  }
+  if (scope.size) return stop(row, 'waiting', 'data-scope');
   const ready = new Set(observation.readyResources ?? []);
   for (const r of a.resources) {
     if (!ready.has(r.id)) return stop(row, 'waiting', 'resource', { resource: r.id, owner: r.owner });
