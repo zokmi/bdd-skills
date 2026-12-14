@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { checkPrompts, limits, measure, workspace } from './check-prompts.mjs';
+import { promptEntries, decodePrompts, createMeter, checkPrompts, limits, measure, workspace } from './check-prompts.mjs';
+
+const originals = workspace();
+const meter = createMeter();
 
 test('prompt budgets include discovery, role-specific paths and repeated API workers', () => {
-  const docs = workspace();
-  const { totals } = measure(docs);
+  const docs = new Map(originals);
+  const { totals } = measure(docs, false, false, meter);
   assert.deepEqual(checkPrompts(docs, totals, limits), []);
   assert.equal(totals.threeApiGroups, totals.dispatch + 3 * totals.api + totals.summary);
   assert.deepEqual(Object.keys(totals).sort(), Object.keys(limits).sort());
@@ -27,7 +30,7 @@ test('prompt checks detect broken references, stale sections, copied blocks and 
 });
 
 test('standalone preparation routes reach target checks and keep execution and cleanup distinct', () => {
-  const docs = workspace();
+  const docs = new Map(originals);
   const from = name => docs.get('skills/bdd-' + name + '/SKILL.md');
   for (const role of ['environment-prepare', 'fixture-prepare']) {
     assert.ok(from('local-test').includes('../bdd-' + role + '/SKILL.md'));
@@ -39,7 +42,7 @@ test('standalone preparation routes reach target checks and keep execution and c
 });
 
 test('recovery and issue routing stay independent of worker instructions', () => {
-  const docs = workspace();
+  const docs = new Map(originals);
   const prefix = 'skills/bdd-local-test/references/';
   const links = name => [...docs.get(prefix + name + '.md').matchAll(/\]\(([^)#]+)/g)].map(match => match[1]);
   assert.ok(links('parallel-followup').includes('resume-run.md'));
@@ -53,20 +56,20 @@ test('recovery and issue routing stay independent of worker instructions', () =>
 
 test('pre-split baselines count scheduling in the original dispatch contract', () => {
   const prefix = 'skills/bdd-local-test/references/';
-  const docs = workspace();
+  const docs = new Map(originals);
   for (const name of ['parallel-assignment', 'parallel-scheduling', 'resume-run', 'stage-writeback']) {
     docs.delete(prefix + name + '.md');
   }
-  const { totals, sizes } = measure(docs, true, true);
+  const { totals, sizes } = measure(docs, true, true, meter);
   assert.equal(totals.continueDispatch, totals.dispatch + sizes.get(prefix + 'parallel-followup.md').tokens);
   assert.equal(totals.issueStage, sizes.get(prefix + 'execution-order.md').tokens);
-  assert.throws(() => measure(docs), /Missing prompt/);
+  assert.throws(() => measure(docs, false, false, meter), /Missing prompt/);
 });
 
 test('worker routes charge optional setup and evidence only when loaded', () => {
-  const docs = workspace();
+  const docs = new Map(originals);
   const prefix = 'skills/bdd-local-test/references/';
-  const { totals, sizes } = measure(docs);
+  const { totals, sizes } = measure(docs, false, false, meter);
   const details = [
     ['apiSetup', 'api', 'api-example', 'test-kit-api'],
     ['databaseSetup', 'database', 'sql-examples', 'test-kit-sql'],
@@ -81,8 +84,91 @@ test('worker routes charge optional setup and evidence only when loaded', () => 
   const evidence = prefix + 'worker-evidence.md';
   assert.equal(totals.uiEvidence - totals.ui, sizes.get(evidence).tokens + totals.isolatedBrowser - totals.browser);
   docs.delete(evidence);
-  const old = measure(docs, false, true).totals;
+  const old = measure(docs, false, true, meter).totals;
   for (const [full, basic] of details) assert.equal(old[full], old[basic]);
   assert.equal(old.uiEvidence, old.ui);
-  assert.throws(() => measure(docs), /Missing prompt/);
+  assert.throws(() => measure(docs, false, false, meter), /Missing prompt/);
+});
+
+
+test('per-comparison meter reuses only exact text and keeps discovery separate', () => {
+  let calls = 0;
+  const count = createMeter(value => { calls++; return [...value]; });
+  const path = 'skills/example/SKILL.md';
+  const text = '\uFEFF---\nname: 例\ndescription: 🧪\n---\nname: ignored';
+  const first = count(path, text);
+  assert.equal(first.chars, [...text].length);
+  assert.equal(first.discovery, [...'name: 例\ndescription: 🧪'].length);
+  assert.equal(first.tokens, first.chars);
+  assert.equal(count(path, text), first);
+  assert.equal(calls, 2);
+  assert.ok(Object.isFrozen(first));
+  assert.equal(count('other.md', text).discovery, 0);
+  assert.equal(calls, 3);
+  assert.equal(count(path, text + '!').tokens, first.tokens + 1);
+  assert.equal(calls, 5);
+  const docs = new Map(originals);
+  const a = measure(docs, false, false, count);
+  const previous = calls;
+  const b = measure(docs, false, true, count);
+  assert.equal(calls, previous);
+  assert.deepEqual(a.totals, b.totals);
+  a.sizes.clear();
+  assert.equal(b.sizes.size, docs.size);
+});
+
+
+test('historical prompts share blobs and reject corrupt tree or batch data', () => {
+  const oid = 'f'.repeat(40), second = 'a'.repeat(64);
+  const a = 'skills/a/SKILL.md', b = 'skills/b/references/x\ty.md';
+  const tree = '100644 blob ' + oid + '\t' + a + '\0';
+  const entries = promptEntries(tree + tree.replace(a, b) + tree.replace(a, 'other.txt'));
+  assert.deepEqual([...entries], [[oid, [a, b]]]);
+  assert.ok(promptEntries(tree.replace(oid, second)).has(second));
+  for (const bad of ['missing', tree.replace('100644', '120000'), tree.replace('blob', 'tree'), tree.replace(oid, '1')]) {
+    assert.throws(() => promptEntries(bad), /Invalid Git/);
+  }
+  const batch = oid + ' blob 5\n單\r\n\n';
+  assert.deepEqual([...decodePrompts(entries, Buffer.from(batch))], [[a, '單\n'], [b, '單\n']]);
+  for (const bad of ['', batch.slice(0,-1), batch + 'extra', batch.replace(oid, second),
+      batch.replace('blob','tree'), batch.replace('5','-1'), batch.replace('5','9'), batch.replace('5','2.5')]) {
+    assert.throws(() => decodePrompts(entries, Buffer.from(bad)), /Git/);
+  }
+});
+
+
+test('prompt anchors understand repeated headings, encoded links and fenced examples', () => {
+  const file = 'skills/a/SKILL.md';
+  const ref = 'skills/a/references/說 明.md';
+  const link = 'references/' + encodeURIComponent('說 明.md');
+  const docs = new Map([[file, ['# Local', '[here](#local)', '[x](' + link + '#%E6%B8%AC%E8%A9%A6)',
+    '[x](' + link + '#測試-1)', '[x](' + link + '#測試-2)', '[x](' + link + '#last-title)',
+    '[remote](//example.com/path.md)', '[empty](references/empty.md)'].join('\n')],
+    [ref, ['# 測試', '  ## 測試 ###', '### 測試', '~~~js', '# hidden', '~~~',
+      '````sh', '```', '# hidden2', '````', '## Last Title'].join('\n')],
+    ['skills/a/references/empty.md', '']]);
+  assert.deepEqual(checkPrompts(docs, {}, {}), []);
+  docs.set(file, '[x](' + link + '#hidden) [x](' + link + '#hidden2) [x](bad%ZZ.md) [y](#bad%)');
+  const errors = checkPrompts(docs, {}, {});
+  assert.equal(errors.filter(e => e.includes('unknown anchor')).length, 2);
+  assert.equal(errors.filter(e => e.includes('invalid link encoding')).length, 2);
+});
+
+
+test('each hot document has an independent ceiling and old releases can lack optional routes', () => {
+  const docs = new Map(originals);
+  const { totals, sizes } = measure(docs, false, false, meter);
+  for (const [route, name] of [
+    ['readiness','run-query'], ['coordination','run-coordination'], ['insights','run-insights'],
+    ['workerIntake','parallel-worker'], ['workerResult','parallel-worker-result'],
+    ['dispatchEntry','parallel-bdd'], ['adoption','parallel-followup'], ['handoff','parallel-assignment'],
+    ['targetCheck','environment-confirmation'], ['serviceLaunch','service-launch'],
+  ]) {
+    const file = 'skills/bdd-local-test/references/' + name + '.md';
+    assert.equal(totals[route], sizes.get(file).tokens);
+    assert.equal(checkPrompts(new Map(), { [route]: limits[route] + 1 }, limits).length, 1);
+  }
+  docs.delete('skills/bdd-local-test/references/run-query.md');
+  assert.equal(measure(docs, false, true, meter).totals.readiness, undefined);
+  assert.throws(() => measure(docs, false, false, meter), /Missing prompt for readiness/);
 });

@@ -35,18 +35,50 @@ export function workspace() {
 function revision(ref) {
   const git = (args, input) => execFileSync('git', args, { cwd: root, input, maxBuffer: 16 * 1024 * 1024 });
   const tree = git(['rev-parse', '--verify', '--end-of-options', ref + '^{tree}']).toString().trim();
-  const entries = git(['ls-tree', '-rz', tree, '--', 'skills']).toString().split('\0')
-    .map(row => row.split('\t')).filter(([, file]) => isPrompt(file));
-  if (!entries.length) throw Error('No prompts in ' + ref);
-  const bytes = git(['cat-file', '--batch'], entries.map(([info]) => info.split(' ')[2] + '\n').join(''));
+  const entries = promptEntries(git(['ls-tree', '-rz', tree, '--', 'skills']).toString());
+  if (!entries.size) throw Error('No prompts in ' + ref);
+  const bytes = git(['cat-file', '--batch'], [...entries.keys()].join('\n') + '\n');
+  return decodePrompts(entries, bytes);
+}
+
+// Group identical blobs before sending the request to Git. Paths may contain tabs.
+export function promptEntries(tree) {
+  const entries = new Map();
+  for (const row of tree.split('\0')) {
+    if (!row) continue;
+    const tab = row.indexOf('\t');
+    if (tab < 0) throw Error('Invalid Git tree entry');
+    const file = row.slice(tab + 1);
+    if (!isPrompt(file)) continue;
+    const [mode, type, oid] = row.slice(0, tab).split(' ');
+    if (!/^100(?:644|755)$/.test(mode) || type !== 'blob' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(oid)) {
+      throw Error('Invalid Git prompt entry: ' + file);
+    }
+    if (!entries.has(oid)) entries.set(oid, []);
+    entries.get(oid).push(file);
+  }
+  return entries;
+}
+
+export function decodePrompts(entries, bytes) {
+  const docs = new Map();
   let offset = 0;
-  return new Map(entries.map(([, file]) => {
-    const start = bytes.indexOf(10, offset) + 1;
-    const length = Number(bytes.toString('ascii', offset, start - 1).split(' ')[2]);
-    if (!Number.isSafeInteger(length)) throw Error('Invalid Git blob for ' + file);
-    offset = start + length + 1;
-    return [file, normalize(bytes.toString('utf8', start, start + length))];
-  }));
+  for (const [oid, files] of entries) {
+    const end = bytes.indexOf(10, offset);
+    const header = end < 0 ? '' : bytes.toString('utf8', offset, end);
+    const length = Number(header.split(' ')[2]);
+    if (!Number.isSafeInteger(length) || length < 0 || header !== oid + ' blob ' + length) {
+      throw Error('Invalid Git blob header for ' + files[0]);
+    }
+    const start = end + 1;
+    offset = start + length;
+    if (bytes[offset] !== 10) throw Error('Invalid Git blob boundary for ' + files[0]);
+    const text = normalize(bytes.toString('utf8', start, offset));
+    for (const file of files) docs.set(file, text);
+    offset++;
+  }
+  if (offset !== bytes.length) throw Error('Unexpected trailing Git data');
+  return docs;
 }
 
 // Fixed reading lists for specific steps, not entire acceptance runs.
@@ -91,15 +123,33 @@ const previous = {
   report: ['reporting'],
 };
 
-export function measure(files, legacy = false, baseline = false) {
+// Keep one measurement per path within a comparison. No cross-run content cache.
+export function createMeter(tokenize = encode) {
+  const cache = new Map();
+  return (file, text) => {
+    const previous = cache.get(file);
+    if (previous?.text === text) return previous;
+    let chars = 0;
+    for (const _ of text) chars++;
+    let discovery = 0;
+    if (file.endsWith('/SKILL.md')) {
+      const end = text.indexOf('\n---\n');
+      const header = (end < 0 ? text : text.slice(0, end)).replace(/^\uFEFF/, '');
+      discovery = tokenize(header.split('\n').filter(row => /^(name|description):/.test(row)).join('\n')).length;
+    }
+    const entry = Object.freeze({ text, chars, tokens: tokenize(text).length, discovery });
+    cache.set(file, entry);
+    return entry;
+  };
+}
+
+export function measure(files, legacy = false, baseline = false, meter = createMeter()) {
   const sizes = new Map();
   let discovery = 0;
   for (const [file, text] of files) {
-    sizes.set(file, { chars: [...text].length, tokens: encode(text).length });
-    if (file.endsWith('/SKILL.md')) {
-      const header = text.replace(/^\uFEFF/, '').split('\n---\n')[0];
-      discovery += encode(header.split('\n').filter(row => /^(name|description):/.test(row)).join('\n')).length;
-    }
+    const value = meter(file, text);
+    sizes.set(file, { chars: value.chars, tokens: value.tokens });
+    discovery += value.discovery;
   }
   // Before the routing split, recovery guidance lived in the coordinator documents.
   const routes = { ...cases };
@@ -116,6 +166,15 @@ export function measure(files, legacy = false, baseline = false) {
   routes.databaseSetup = [...routes.database, ...detail('sql-examples')];
   routes.isolatedBrowser = [...routes.browser, ...detail('playwright-isolated')];
   routes.uiEvidence = [...(legacy ? previous.ui : routes.ui), ...detail('worker-evidence'), ...detail('playwright-isolated')];
+  // Keep growth in a frequently repeated handoff visible even if another step shrinks.
+  for (const [key, name] of Object.entries({
+    readiness: 'run-query', coordination: 'run-coordination', insights: 'run-insights',
+    workerIntake: 'parallel-worker', workerResult: 'parallel-worker-result',
+    dispatchEntry: 'parallel-bdd', adoption: 'parallel-followup', handoff: 'parallel-assignment',
+    targetCheck: 'environment-confirmation', serviceLaunch: 'service-launch',
+  })) {
+    if (!baseline || files.has(pathOf(name))) routes[key] = [name];
+  }
   const totals = { discovery };
   for (const [key, names] of Object.entries(routes)) {
     totals[key] = 0;
@@ -132,6 +191,29 @@ export function measure(files, legacy = false, baseline = false) {
 export function checkPrompts(files, totals, limits) {
   const errors = [];
   const paragraphs = new Map();
+  const anchors = new Map();
+  function headings(name, doc) {
+    if (anchors.has(name)) return anchors.get(name);
+    const ids = new Set();
+    let fence;
+    for (const line of doc.split('\n')) {
+      const marker = /^ {0,3}(\u0060{3,}|~{3,})(.*)$/.exec(line);
+      if (fence) {
+        if (marker && marker[1].startsWith(fence) && !marker[2].trim()) fence = undefined;
+        continue;
+      }
+      if (marker) { fence = marker[1]; continue; }
+      const heading = /^ {0,3}#{1,6}[ \t]+(.+)$/.exec(line);
+      if (!heading) continue;
+      const base = heading[1].replace(/\s+#+\s*$/, '').trim().toLowerCase()
+        .replace(/[^\p{L}\p{N}\p{M} _-]/gu, '').replaceAll(' ', '-');
+      let id = base, suffix = 0;
+      while (ids.has(id)) id = base + '-' + ++suffix;
+      ids.add(id);
+    }
+    anchors.set(name, ids);
+    return ids;
+  }
   const workers = new Set(['parallel-worker', 'parallel-worker-result', 'local-execution', 'worker-evidence'].map(pathOf));
   const coordinator = new Set([
     'execution-mode', 'execution-workflow', 'parallel-followup', 'resume-run', 'bdd-local-test',
@@ -139,20 +221,25 @@ export function checkPrompts(files, totals, limits) {
   ].map(pathOf));
   for (const [file, text] of files) {
     for (const [, href] of text.matchAll(/\]\(([^\s)]+)\)/g)) {
-      const [target, anchor] = href.split('#');
-      if (/^[a-z][\w+.-]*:/i.test(target) || (target && !target.endsWith('.md'))) continue;
-      const name = target ? posix.join(posix.dirname(file), decodeURIComponent(target)) : file;
+      const [rawTarget, rawAnchor] = href.split(/#(.*)/s);
+      if (/^[a-z][\w+.-]*:/i.test(rawTarget) || rawTarget.startsWith('//')) continue;
+      let target, anchor;
+      try {
+        target = decodeURIComponent(rawTarget);
+        anchor = rawAnchor && decodeURIComponent(rawAnchor);
+      } catch {
+        errors.push(file + ' invalid link encoding ' + href);
+        continue;
+      }
+      if (target && !target.endsWith('.md')) continue;
+      const name = target ? posix.join(posix.dirname(file), target) : file;
       if (!isPrompt(name) && name.includes('/assets/')) continue;
       if (workers.has(file) && coordinator.has(name)) {
         errors.push('Worker should not load coordinator instructions: ' + name);
       }
       const doc = files.get(name);
-      if (!doc) errors.push(file + ' missing ' + name);
-      else if (anchor) {
-        const ids = [...doc.matchAll(/^#{1,6} (.+)$/gm)].map(m =>
-          m[1].trim().toLowerCase().replace(/[^\p{L}\p{N}\p{M} _-]/gu, '').replaceAll(' ', '-'));
-        if (!ids.includes(decodeURIComponent(anchor))) errors.push(file + ' unknown anchor ' + href);
-      }
+      if (doc === undefined) errors.push(file + ' missing ' + name);
+      else if (anchor && !headings(name, doc).has(anchor)) errors.push(file + ' unknown anchor ' + href);
     }
     for (const raw of text.split(/\n\s*\n/)) {
       const block = raw.trim().replace(/\s+/g, ' ');
@@ -169,10 +256,12 @@ export function checkPrompts(files, totals, limits) {
 
 // Absolute ceilings allow small wording fixes without ratcheting at each run.
 export const limits = {
+  readiness: 1700, coordination: 1640, insights: 1230, workerIntake: 660, workerResult: 600,
+  dispatchEntry: 585, adoption: 450, handoff: 1000, targetCheck: 730, serviceLaunch: 1200,
   planning: 1450, sharedFix: 1250, continueDispatch: 900, issueStage: 800,
-  discovery: 765, entry: 1240, dispatchCheck: 1040, service: 1000,
-  commonExecution: 610, round: 1380, reportFields: 820, data: 1360,
-  selection: 690, summaryCheck: 1010, plan: 2570, dispatch: 2650,
+  discovery: 765, entry: 1240, dispatchCheck: 1040, service: 850,
+  commonExecution: 610, round: 1260, reportFields: 820, data: 1180,
+  selection: 690, summaryCheck: 965, plan: 2570, dispatch: 2650,
   summary: 1480, paging: 545, launch: 3450, reuse: 2140, fixtures: 2480,
   engineering: 1500, apiSetup: 1900, database: 1800, databaseSetup: 2200,
   isolatedBrowser: 850, uiEvidence: 3550,
@@ -181,15 +270,20 @@ export const limits = {
 };
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const { values } = parseArgs({ options: { base: { type: 'string' }, files: { type: 'boolean' } } });
+  const { values } = parseArgs({ options: { base: { type: 'string' }, files: { type: 'boolean' }, changed: { type: 'boolean' } } });
+  if (values.changed && !values.base) throw Error('--changed requires --base');
   const files = workspace();
-  const { totals, sizes } = measure(files);
+  const meter = createMeter();
+  const { totals, sizes } = measure(files, false, false, meter);
   if (values.files) for (const [file, size] of sizes) console.log(file, size.chars, size.tokens);
   const old = values.base && revision(values.base);
-  const before = old && measure(old, !old.has(pathOf('parallel-assignment')), true).totals;
+  const before = old && measure(old, !old.has(pathOf('parallel-assignment')), true, meter).totals;
   console.log('o200k_base', before ? 'base current delta%' : 'current');
   for (const [key, count] of Object.entries(totals)) {
-    console.log(key, before ? [before[key], count, ((count / before[key] - 1) * 100).toFixed(1)].join(' ') : count);
+    if (values.changed && before[key] === count) continue;
+    if (!before) console.log(key, count);
+    else if (!before[key]) console.log(key, before[key] ?? '-', count, 'n/a');
+    else console.log(key, before[key], count, ((count / before[key] - 1) * 100).toFixed(1));
   }
   for (const error of checkPrompts(files, totals, limits)) {
     console.error(error);

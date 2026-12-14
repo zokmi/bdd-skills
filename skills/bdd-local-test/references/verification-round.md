@@ -1,6 +1,6 @@
 # 依回執選讀驗證輪次
 
-在本機以同一份回執的 `verificationPath`、零起算的 `roundIndex` 與受測 SHA 選輪，只交付所需的 stdout。寫入回執取 `head`，含 `commitExceptions` 的比對回執取 `recorded.head`。
+本機以同份回執的 `verificationPath`、零起算 `roundIndex` 與受測 SHA 選輪，只交所需 stdout。寫入回執取 `head`，含 `commitExceptions` 的比對回執取 `recorded.head`。
 
 ```sh
 node "<skill 目錄>/scripts/bdd.mjs" verification-round --file "<verificationPath>" --index "<roundIndex>" --head "<受測 SHA>" --part counts
@@ -8,20 +8,20 @@ node "<skill 目錄>/scripts/bdd.mjs" verification-round --file "<verificationPa
 
 | 交接目的 | `--part` 與可選篩選 | 回傳內容 |
 | --- | --- | --- |
-| 判斷原件規模 | `inventory` | 全輪提交、檔案、異動路徑、工程項與來源筆數、不同 Feature 數、情境列數及 ID 出現次數。舊輪缺欄位則省略。ID 次數可能重複，實測結果另查 `counts`。 |
-| 只核對計數 | `counts` | 原輪次的 `result`（通過／失敗／阻塞／未執行）。舊輪缺計數時不得判全通過。 |
+| 判斷原件規模 | `inventory` | 提交、檔案、異動路徑、工程項與來源筆數、不同 Feature 數、情境列數及 ID 次數（可重複）。實測結果查 `counts`。 |
+| 只核對計數 | `counts` | 原 `result`（通過／失敗／阻塞／未執行）。缺計數勿判全過。 |
 | 填版本表 | `result` | 時間、repo、分支、基準、四項計數、異動路徑、受測快照 `revision` 及備註。 |
-| 交接或排查上批快照 | `snapshot` | repo、紀錄時間、原始 `worktreeSnapshot`（HEAD、tree、單號、輸出目錄、本機 ref）。由後續選測核對 Git 物件與引用。 |
-| 列提交或還原對照 | `commit-subjects` 只取 `sha`、`subject`，`commits` 取原始欄位。皆可加 `--commit "<完整 SHA>"` | 依原序保留符合的每筆提交，含重複 SHA。接受 40 或 64 位。 |
-| 核對情境 | `scenarios`，可加 `--path "<原紀錄 Feature 路徑>"` | 單檔可重複加 `--scenario ID`，多檔用 `--feature-path a.feature --scenario A --feature-path b.feature --scenario B` 各自限定 ID，依原序保留命中列的角色、完整 ID 清單與版本。同列命中多次只列一次。 |
+| 查上批快照 | `snapshot` | repo、紀錄時間、原始 `worktreeSnapshot`（HEAD、tree、單號、輸出目錄、本機 ref）。由後續選測核對 Git 物件與引用。 |
+| 列提交或還原對照 | `commit-subjects` 只取 `sha`、`subject`，`commits` 取原始欄位。皆可加 `--commit "<完整 SHA>"` | 原序保留重複 SHA（40 或 64 位）。 |
+| 核對情境 | `scenarios`，可加 `--path "<原紀錄 Feature 路徑>"` | 單檔可重複加 `--scenario ID`，多檔用 `--feature-path a.feature --scenario A --feature-path b.feature --scenario B` 各自限定 ID，按原序列角色、完整 ID 與版本，同列只回一次。 |
 | 核對檔案 | `files`，可加 `--path "<原紀錄的 repo 相對路徑>"` | 版本、模式、範圍、`base`、`baseRef`、異動路徑。篩選時只列所選檔案的原雜湊、模式與異動狀態，已記錄刪除保留 `null`。 |
 | 核對工程項目 | `engineering`，可加 `--check "<ID>"` | 原順序的檢查 ID 及來源。 |
 
-各投影附 `roundIndex`、`head`，舊輪未記的欄位維持省略。`--commit`、`--path`、`--check` 均可依表中投影重複指定。任何指定值未記錄、輪次索引或 HEAD 不符，整批以退出碼 2 停止。需要完整單輪才省略 `--part` 或選 `round`。
+各投影附 `roundIndex`、`head`，舊輪缺欄省略。`--commit`、`--path`、`--check` 均可依表中投影重複指定。任何指定值未記錄、輪次索引或 HEAD 不符，整批以退出碼 2 停止。需要完整單輪才省略 `--part` 或選 `round`。
 
-同輪查多項時重複指定 `--part`，只讀一次原件並合併欄位。例如 `--part counts --part scenarios --path 訂單.feature --part engineering --check DB-01` 一次核對計數、指定情境與工程來源，也能併查提交。任一篩選落空時整批不輸出。
+同輪多查重複 `--part`，一次讀取並合併。例如 `--part counts --part scenarios --path 訂單.feature --part engineering --check DB-01` 一次核對計數、指定情境與工程來源，也能併查提交。任一篩選落空時整批不輸出。
 
-`round` 單獨使用，`commits`、`commit-subjects`、`commit-shas` 三擇一。同時篩選兩類路徑可用 `--part scenarios --feature-path 訂單.feature --scenario ORD-02 --part files --file-path tool.sh`，兩個路徑選項各可重複，未篩選的投影保留全部資料。不可混用 `--path`。用 `--path` 時只選 `files` 或 `scenarios` 其中一種。篩選 `files` 並加選 `result` 時，共用的 `dirtyPaths` 只列指定檔案。
+`round` 單獨使用，`commits`、`commit-subjects`、`commit-shas` 三擇一。同時篩選兩類路徑可用 `--part scenarios --feature-path 訂單.feature --scenario ORD-02 --part files --file-path tool.sh`，兩種路徑均可重複，未篩投影全留。勿混用 `--path`，後者限 `files`、`scenarios` 二擇一。篩選 `files` 並加選 `result` 時，共用的 `dirtyPaths` 只列指定檔案。
 
 持有重跑回執 `roundSha256` 時，加 `--round-sha256 <原輪雜湊>`。先驗整輪才選讀明細，即使 HEAD 未變也能攔截內容異動。此值與整份 verification.json 的檔案雜湊不同。
 
@@ -29,6 +29,6 @@ node "<skill 目錄>/scripts/bdd.mjs" verification-round --file "<verificationPa
 
 `--part scenarios` 可加一次 `--role changed` 或 `--role regression`。只按角色查無符合列時回空陣列。指定的路徑與 ID 必須全部在該角色命中，否則整次查詢失敗。
 
-只核對版本用 `--part commit-shas`，回傳 `commits` 完整 SHA 字串陣列，保留原順序與重複列。可重複 `--commit` 限定範圍，與 `commits`、`commit-subjects` 三擇一。
+只查版本用 `--part commit-shas`，`commits` 回完整 SHA 字串陣列，原序保留重複列。可重複 `--commit` 篩選。
 
 持有 `--compact-rerun` 且需同步對照時才[還原精簡比對](verification-rerun.md)。
