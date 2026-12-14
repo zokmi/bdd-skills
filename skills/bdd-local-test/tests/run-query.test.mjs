@@ -32,7 +32,8 @@ function seedCheckout(repo, feature) {
   fs.mkdirSync(path.dirname(path.join(repo, feature)), { recursive: true });
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
   git('init', '-q', '--template=');
-  fs.appendFileSync(path.join(repo, '.git', 'config'), '[core]\n\tautocrlf = false\n');
+  // Keep Git from creating a transient maintenance.lock during the seed snapshot.
+  fs.appendFileSync(path.join(repo, '.git', 'config'), '[core]\n\tautocrlf = false\n[maintenance]\n\tauto = false\n');
   fs.writeFileSync(path.join(repo, feature), '@OR-01\nScenario: Product\n@OR-02\nScenario: Create order\n@OR-03\nScenario: Read order\n');
   git('add', '-f', feature);
   git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'seed');
