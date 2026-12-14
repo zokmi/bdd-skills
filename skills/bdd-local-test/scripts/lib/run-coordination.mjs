@@ -77,8 +77,11 @@ export function overlay(context, registry = readRegistry(context.coordination.re
         mark(row, current.phase === 'claim' ? 'claimed' : 'active', 'running');
       }
     } else if (previous) {
-      if (previous.phase !== 'finish' || previous.assignmentHash !== row.assignmentSha256 ||
-          previous.resultHash !== row.resultSha256 || row.status !== 'completed') {
+      if (previous.phase !== 'finish' || previous.attempt !== row.attempt ||
+          previous.planHash !== report.approvedPlanSha256 || !row.released || !coordinated ||
+          previous.assignmentHash !== row.assignmentSha256 ||
+          previous.resultHash !== row.resultSha256 || row.status !== 'completed' ||
+          JSON.stringify(previous.locks) !== JSON.stringify(locksFor(entries.get(row.groupId).assignment, coordination))) {
         mark(row, 'new-attempt-required', 'unverified');
       }
     } else if (row.status === 'running' || row.status === 'completed') {

@@ -565,3 +565,23 @@ if (process.env.BDD_M3_LIVE === '1') {
   const { liveRun } = await import('./run-live.mjs');
   test('M3 live API, named browser and Claude Code handoff', { timeout: 180000 }, t => liveRun(t, coordinated(t), cli, write));
 }
+
+
+test('R1 a finished dependency still needs matching targets, release and participation', t => {
+  const f = coordinated(t);
+  const { claimId } = f.call('claim', 1);
+  f.call('start', 1, '--claim-id', claimId);
+  f.complete();
+  f.call('finish', 1, '--claim-id', claimId);
+  const config = f.state.coordination;
+  for (const [obj, key, change] of [[config.targets, 'order', 'other'], [config, 'allParticipants', false],
+    [f.state.groups[1], 'released', false]]) {
+    const old = obj[key];
+    obj[key] = change;
+    f.save();
+    assert.notEqual(f.inspect().groups[2].status, 'ready');
+    obj[key] = old;
+  }
+  f.save();
+  assert.equal(f.inspect().groups[2].status, 'ready');
+});
