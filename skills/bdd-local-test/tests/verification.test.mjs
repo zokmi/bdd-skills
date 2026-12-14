@@ -1386,3 +1386,17 @@ test('verification-round rejects ambiguous receipt inputs before file access', t
   for (const key of ['file','index','head','expand-rerun']) assert.throws(()=>readVerificationRound(['--'+key,'a','--'+key+'=b']),/不可重複/);
   assert.equal(read.mock.callCount(),0);
 });
+
+
+test('D2 verification copies keep refs, index, objects and worktree private', t => {
+  const a = fixture(t);
+  fs.writeFileSync(path.join(a.repo, 'readme'), 'changed');
+  a.git('add', '.');
+  a.git('commit', '-qm', 'private');
+  const b = fixture(t);
+  assert.equal(b.base, a.base);
+  assert.equal(b.git('rev-parse', 'HEAD'), b.base);
+  assert.equal(b.git('status', '--porcelain'), '');
+  assert.equal(b.git('rev-list', '--all'), b.base);
+  assert.equal(fs.readFileSync(path.join(b.repo, 'readme'), 'utf8'), 'base\n');
+});
