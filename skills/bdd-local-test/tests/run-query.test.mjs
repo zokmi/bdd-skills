@@ -15,8 +15,38 @@ const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
 const hash = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 function write(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(value));
-  return hash(file);
+  const json = JSON.stringify(value);
+  fs.writeFileSync(file, json);
+  return createHash('sha256').update(json).digest('hex');
+}
+
+// Snapshot the tiny, freshly committed fixture once per test process.
+// Restore independent files (including index and refs) without hard links.
+let seed;
+function seedCheckout(repo, feature) {
+  if (seed) {
+    for (const dir of seed.dirs) fs.mkdirSync(path.join(repo, dir), { recursive: true });
+    for (const [file, bytes] of seed.files) fs.writeFileSync(path.join(repo, file), bytes);
+    return seed.head;
+  }
+  fs.mkdirSync(path.dirname(path.join(repo, feature)), { recursive: true });
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  git('init', '-q', '--template=');
+  fs.appendFileSync(path.join(repo, '.git', 'config'), '[core]\n\tautocrlf = false\n');
+  fs.writeFileSync(path.join(repo, feature), '@OR-01\nScenario: Product\n@OR-02\nScenario: Create order\n@OR-03\nScenario: Read order\n');
+  git('add', '-f', feature);
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'seed');
+  const head = git('rev-parse', 'HEAD');
+  const dirs = [''], files = [];
+  for (const name of fs.readdirSync(repo, { recursive: true })) {
+    const file = path.join(repo, name);
+    const info = fs.lstatSync(file);
+    if (info.isDirectory()) dirs.push(name);
+    else if (info.isFile()) files.push([name, fs.readFileSync(file)]);
+    else throw Error('Unexpected entry in clean Git seed');
+  }
+  seed = { head, dirs, files };
+  return head;
 }
 
 function fixture(t) {
@@ -24,14 +54,7 @@ function fixture(t) {
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
   const repo = path.join(root, 'checkout');
   const feature = '.bdd/modules/store/orders/list.feature';
-  fs.mkdirSync(path.dirname(path.join(repo, feature)), { recursive: true });
-  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
-  git('init', '-q', '--template=');
-  git('config', 'core.autocrlf', 'false');
-  fs.writeFileSync(path.join(repo, feature), '@OR-01\nScenario: Product\n@OR-02\nScenario: Create order\n@OR-03\nScenario: Read order\n');
-  git('add', '-f', feature);
-  git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'seed');
-  const head = git('rev-parse', 'HEAD');
+  const head = seedCheckout(repo, feature);
   const plan = contractExample('approved-plan');
   delete plan.selections;
   plan.scope = 'non-batch';
@@ -933,4 +956,20 @@ test('B9 next --brief retains claim binding, scopes waiting details and omits pa
   assert.equal(active.next, null);
   assert.ok(!JSON.stringify(active).includes(claimId));
   assert.doesNotMatch(JSON.stringify(active), /source|feature|counts/);
+});
+
+
+test('B10 restored checkouts isolate config, HEAD, index and tracked scenario content', t => {
+  const original = fixture(t);
+  const copy = fixture(t);
+  const feature = original.assignments[0].scenarios[0].feature;
+  const files = ['.git/HEAD', '.git/index', '.git/config', feature];
+  const before = files.map(file => hash(path.join(original.repo, file)));
+  for (const file of files) fs.writeFileSync(path.join(copy.repo, file), 'changed');
+  const fresh = fixture(t);
+  for (const f of [original, fresh]) {
+    assert.deepEqual(files.map(file => hash(path.join(f.repo, file))), before);
+    assert.equal(f.inspect().groups[0].status, 'ready');
+    assert.equal(hash(path.join(f.folder(f.assignments[0]), 'assignment.json')), f.state.groups[0].assignmentSha256);
+  }
 });
