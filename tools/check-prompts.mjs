@@ -182,6 +182,29 @@ export function measure(files, legacy = false, baseline = false, meter = createM
 export function checkPrompts(files, totals, limits) {
   const errors = [];
   const paragraphs = new Map();
+  const anchors = new Map();
+  function headings(name, doc) {
+    if (anchors.has(name)) return anchors.get(name);
+    const ids = new Set();
+    let fence;
+    for (const line of doc.split('\n')) {
+      const marker = /^ {0,3}(\u0060{3,}|~{3,})(.*)$/.exec(line);
+      if (fence) {
+        if (marker && marker[1].startsWith(fence) && !marker[2].trim()) fence = undefined;
+        continue;
+      }
+      if (marker) { fence = marker[1]; continue; }
+      const heading = /^ {0,3}#{1,6}[ \t]+(.+)$/.exec(line);
+      if (!heading) continue;
+      const base = heading[1].replace(/\s+#+\s*$/, '').trim().toLowerCase()
+        .replace(/[^\p{L}\p{N}\p{M} _-]/gu, '').replaceAll(' ', '-');
+      let id = base, suffix = 0;
+      while (ids.has(id)) id = base + '-' + ++suffix;
+      ids.add(id);
+    }
+    anchors.set(name, ids);
+    return ids;
+  }
   const workers = new Set(['parallel-worker', 'parallel-worker-result', 'local-execution', 'worker-evidence'].map(pathOf));
   const coordinator = new Set([
     'execution-mode', 'execution-workflow', 'parallel-followup', 'resume-run', 'bdd-local-test',
@@ -189,20 +212,25 @@ export function checkPrompts(files, totals, limits) {
   ].map(pathOf));
   for (const [file, text] of files) {
     for (const [, href] of text.matchAll(/\]\(([^\s)]+)\)/g)) {
-      const [target, anchor] = href.split('#');
-      if (/^[a-z][\w+.-]*:/i.test(target) || (target && !target.endsWith('.md'))) continue;
-      const name = target ? posix.join(posix.dirname(file), decodeURIComponent(target)) : file;
+      const [rawTarget, rawAnchor] = href.split(/#(.*)/s);
+      if (/^[a-z][\w+.-]*:/i.test(rawTarget) || rawTarget.startsWith('//')) continue;
+      let target, anchor;
+      try {
+        target = decodeURIComponent(rawTarget);
+        anchor = rawAnchor && decodeURIComponent(rawAnchor);
+      } catch {
+        errors.push(file + ' invalid link encoding ' + href);
+        continue;
+      }
+      if (target && !target.endsWith('.md')) continue;
+      const name = target ? posix.join(posix.dirname(file), target) : file;
       if (!isPrompt(name) && name.includes('/assets/')) continue;
       if (workers.has(file) && coordinator.has(name)) {
         errors.push('Worker should not load coordinator instructions: ' + name);
       }
       const doc = files.get(name);
-      if (!doc) errors.push(file + ' missing ' + name);
-      else if (anchor) {
-        const ids = [...doc.matchAll(/^#{1,6} (.+)$/gm)].map(m =>
-          m[1].trim().toLowerCase().replace(/[^\p{L}\p{N}\p{M} _-]/gu, '').replaceAll(' ', '-'));
-        if (!ids.includes(decodeURIComponent(anchor))) errors.push(file + ' unknown anchor ' + href);
-      }
+      if (doc === undefined) errors.push(file + ' missing ' + name);
+      else if (anchor && !headings(name, doc).has(anchor)) errors.push(file + ' unknown anchor ' + href);
     }
     for (const raw of text.split(/\n\s*\n/)) {
       const block = raw.trim().replace(/\s+/g, ' ');

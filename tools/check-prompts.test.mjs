@@ -135,3 +135,21 @@ test('historical prompts share blobs and reject corrupt tree or batch data', () 
     assert.throws(() => decodePrompts(entries, Buffer.from(bad)), /Git/);
   }
 });
+
+
+test('prompt anchors understand repeated headings, encoded links and fenced examples', () => {
+  const file = 'skills/a/SKILL.md';
+  const ref = 'skills/a/references/說 明.md';
+  const link = 'references/' + encodeURIComponent('說 明.md');
+  const docs = new Map([[file, ['# Local', '[here](#local)', '[x](' + link + '#%E6%B8%AC%E8%A9%A6)',
+    '[x](' + link + '#測試-1)', '[x](' + link + '#測試-2)', '[x](' + link + '#last-title)',
+    '[remote](//example.com/path.md)', '[empty](references/empty.md)'].join('\n')],
+    [ref, ['# 測試', '  ## 測試 ###', '### 測試', '~~~js', '# hidden', '~~~',
+      '````sh', '```', '# hidden2', '````', '## Last Title'].join('\n')],
+    ['skills/a/references/empty.md', '']]);
+  assert.deepEqual(checkPrompts(docs, {}, {}), []);
+  docs.set(file, '[x](' + link + '#hidden) [x](' + link + '#hidden2) [x](bad%ZZ.md) [y](#bad%)');
+  const errors = checkPrompts(docs, {}, {});
+  assert.equal(errors.filter(e => e.includes('unknown anchor')).length, 2);
+  assert.equal(errors.filter(e => e.includes('invalid link encoding')).length, 2);
+});
