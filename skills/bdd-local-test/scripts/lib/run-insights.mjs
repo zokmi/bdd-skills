@@ -79,11 +79,11 @@ export function summarize({ report, entries }, role, group, recovery, brief = fa
     resources: brief || issue ? undefined : a?.resources.map(({ id, access }) => ({ id, access })) };
 }
 
-function measure({ groupId, attempt, scenarioId, approvedAt, readyAt, lastPrerequisite, firstAt, phase }) {
+function measure({ groupId, attempt, scenarioId, approvedAt, readyAt, lastPrerequisite, firstAt, phase, startedAt }) {
   const operation = timestamp(firstAt);
   const ready = timestamp(readyAt);
   const approved = timestamp(approvedAt);
-  const invalid = operation < approved || operation < ready || ready < approved;
+  const invalid = operation < approved || operation < ready || ready < approved || operation < timestamp(startedAt);
   const badOperation = firstAt !== undefined && !Number.isFinite(operation);
   firstAt = !invalid && Number.isFinite(operation) ? iso(operation) : undefined;
   readyAt = Number.isFinite(ready) ? iso(ready) : undefined;
@@ -102,10 +102,17 @@ export function timings({ report, registry, entries, root, snapshot }, brief = f
     if (!byGroup.has(c.groupId)) byGroup.set(c.groupId, []);
     byGroup.get(c.groupId).push(c);
   }
-  let first = null, longest = null, measured = 0, missing = 0, pending = 0, unknownFirst = false;
+  let first = null, longest = null, measured = 0, missing = 0, pending = 0, earliestUnknown = Infinity;
   const approvals = new Set();
-  function add(t, started = false) {
-    if (started && !t.firstAt) unknownFirst = true;
+  function add(t, claim) {
+    // A later start cannot outrank an earlier observed operation.
+    if (!t.firstAt && (claim?.phase === 'start' || t.state === 'unmeasured')) {
+      const neverStarted = ['interrupt', 'release'].includes(claim?.phase) && claim.startedAt === undefined;
+      if (!neverStarted) {
+        const start = timestamp(claim?.startedAt);
+        earliestUnknown = Math.min(earliestUnknown, Number.isFinite(start) ? start : -Infinity);
+      }
+    }
     attempts?.push(t);
     if (t.approvedAt) approvals.add(t.approvedAt);
     if (t.firstAt && (!first || t.firstAt < first.firstAt)) first = t;
@@ -113,10 +120,7 @@ export function timings({ report, registry, entries, root, snapshot }, brief = f
       measured++;
       if (!longest || t.waitMs > longest.waitMs) longest = t;
     } else if (t.state === 'pending') pending++;
-    else {
-      missing++;
-      if (!t.firstAt) unknownFirst = true;
-    }
+    else missing++;
   }
   for (const row of groups) {
     if (groupId !== undefined && row.groupId !== groupId) continue;
@@ -129,7 +133,7 @@ export function timings({ report, registry, entries, root, snapshot }, brief = f
         if (c.assignmentHash !== row.assignmentSha256) continue;
         current = true;
       }
-      add(measure(c), c.phase === 'start');
+      add(measure(c), c);
     }
     if (!current) {
       add(measure({ ...row, scenarioId: a?.scenarios[0]?.id,
@@ -139,11 +143,13 @@ export function timings({ report, registry, entries, root, snapshot }, brief = f
   const reviewed = timestamp(snapshot.approvedAt);
   if (reviewed <= snapshot.observed) approvals.add(iso(reviewed));
   const approvedAt = approvals.size === 1 ? approvals.values().next().value : null;
+  const operation = timestamp(first?.firstAt);
+  const unknownFirst = first ? earliestUnknown <= operation : earliestUnknown < Infinity;
   const firstGap = issue ? 'review-required' : approvals.size > 1 ? 'approval-conflict'
     : !measured && !missing && !pending ? 'engineering-only'
     : unknownFirst ? 'operation-missing' : !first ? 'not-started'
     : !approvedAt || !first.approvedAt ? 'approval-missing' : undefined;
-  const firstMs = firstGap ? null : timestamp(first.firstAt) - timestamp(approvedAt);
+  const firstMs = firstGap ? null : operation - timestamp(approvedAt);
   return { runId, approvedPlanSha256, ...(groupId !== undefined && { groupId }), issue, approvedAt, firstMs, ...(firstGap && { firstGap }), first, longest,
     measured, missing, pending, ...(attempts && { attempts }) };
 }

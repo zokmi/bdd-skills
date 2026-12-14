@@ -1101,3 +1101,26 @@ test('C6 scoped timing includes only the selected group, also in brief mode', t 
   assert.throws(() => f.query('timing', '--group', 'unknown'), /Unknown group/);
   assert.throws(() => f.query('report', '--group', 'product'), /run report/);
 });
+
+
+test('C7 only an earlier or uncertain missing operation blocks a known first time', async () => {
+  const { timings } = await import('../scripts/lib/run-insights.mjs');
+  const base = { runId: 'r', root: 'x', planHash: 'p', attempt: 1, phase: 'start',
+    approvedAt: '2026-01-01T00:00:00Z', readyAt: '2026-01-01T00:00:01Z' };
+  const a = { ...base, groupId: 'a', firstAt: '2026-01-01T00:00:03Z' };
+  const b = { ...base, groupId: 'b', startedAt: '2026-01-01T00:00:04Z' };
+  const ctx = { ...base, report: { runId: 'r', approvedPlanSha256: 'p', groups: [b, a] },
+    registry: { claims: new Map([[1, a], [2, b]]) }, snapshot: {}, entries: new Map() };
+  assert.equal(timings(ctx).firstMs, 3000);
+  b.phase = 'finish';
+  assert.equal(timings(ctx).firstMs, 3000);
+  assert.equal(timings(ctx).missing, 1);
+  b.startedAt = a.firstAt;
+  assert.equal(timings(ctx).firstGap, 'operation-missing');
+  delete b.startedAt;
+  assert.equal(timings(ctx).firstMs, null);
+  b.phase = 'interrupt';
+  assert.equal(timings(ctx).firstMs, 3000);
+  a.startedAt = '2026-01-01T00:00:04Z';
+  assert.equal(timings(ctx).firstMs, null);
+});

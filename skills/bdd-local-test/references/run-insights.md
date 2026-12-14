@@ -21,7 +21,7 @@ claim 前在本輪 run-state.json 根層提供 approvedAt（本批核准確認�
 
 首案從 approvedAt 算到最早實際操作。就緒後等待另按 attempt 計算，與全批首案可能分屬不同組。缺必要時刻標未量測，尚未操作標待定，純工程批次不適用。時間以 UTC 回傳，耗時以毫秒計算。來源為執行者提供的時刻，須核對日誌及時鐘。舊輪不補估。
 
-若另有已 start 的組尚未登記首個操作，first 只代表目前最早紀錄，首案總耗時 firstMs 暫不採計。前置 ID 去除頭尾空白後不得重複；時刻倒置不計入等待統計。
+若漏登操作的組可能更早開始，first 僅代表已知紀錄，firstMs 暫不採計。確認在首案之後才 start 或未啟動即中斷的組，不影響已知首案。前置 ID 去除頭尾空白後不得重複；時刻倒置不計入等待統計。
 
 先用 `summary --role coordinator --brief` 看缺口數與首個建議，待查寫入和中斷優先。`summary --role worker --group <組別> --brief` 省略完整項目與資源清單。`resume --preview --brief` 統計各動作，只列需處理的組別、attempt、原因與動作，查證時再按組讀完整回執。
 
