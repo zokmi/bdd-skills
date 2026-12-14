@@ -3,7 +3,8 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import test, { after } from 'node:test';
+import test from 'node:test';
+import { snapshotFixture } from './fixture-snapshot.mjs';
 import { captureApprovedRevision } from '../scripts/lib/approved-revision.mjs';
 import { checkoutMetadata, dirtyPaths } from '../scripts/lib/verification-git.mjs';
 import { captureWorktreeSnapshot, pinWorktreeSnapshot, previousWorktreeChanges } from '../scripts/lib/worktree-snapshot.mjs';
@@ -11,16 +12,20 @@ import { fixture as verificationFixture, localVerification } from './verificatio
 
 let seed;
 const removeDirectory = dir => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
-after(() => { if (seed) removeDirectory(seed); });
+
 
 function runGit(repo, ...args) {
   return execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trimEnd();
 }
 
-function repositorySeed() {
-  if (seed) return seed;
-  const source = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-approved-revision-seed-'));
-  try {
+function fixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-approved-revision-'));
+  t.after(() => removeDirectory(root));
+  const repo = path.join(root, 'repo');
+  if (seed) seed.restore(repo);
+  else {
+    fs.mkdirSync(repo);
+    const source = repo;
     runGit(source, 'init', '-q', '--template=');
     // A detached maintenance task can remove objects/maintenance.lock mid-copy.
     fs.appendFileSync(path.join(source, '.git/config'), [
@@ -32,37 +37,19 @@ function repositorySeed() {
     fs.writeFileSync(path.join(source, 'source'), 'committed');
     runGit(source, 'add', '.');
     runGit(source, 'commit', '-qm', 'initial revision');
-    seed = source;
-    return seed;
-  } catch (error) {
-    removeDirectory(source);
-    throw error;
-  }
-}
-
-function fixture(t) {
-  const source = repositorySeed();
-  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-approved-revision-'));
-  t.after(() => removeDirectory(repo));
-  // This seed contains only directories and regular files. Create parents
-  // explicitly to avoid intermittent cpSync ENOENT on macOS runners.
-  for (const name of fs.readdirSync(source, { recursive: true })) {
-    const from = path.join(source, name), to = path.join(repo, name);
-    if (fs.statSync(from).isDirectory()) fs.mkdirSync(to, { recursive: true });
-    else fs.copyFileSync(from, to);
+    seed = { restore: snapshotFixture(repo), head: runGit(repo, 'rev-parse', 'HEAD') };
   }
   const git = (...args) => runGit(repo, ...args);
   const write = (name, data) => fs.writeFileSync(path.join(repo, name), data);
-  return { repo, git, write, capture: () => captureApprovedRevision(repo) };
+  return { repo, git, write, head: seed.head, capture: () => captureApprovedRevision(repo) };
 }
 
 test('captures HEAD and ignores generated output without refreshing the Git index', t => {
-  const { repo, git, write, capture } = fixture(t);
+  const { repo, git, write, capture, head } = fixture(t);
   fs.mkdirSync(path.join(repo, '.bdd/output'), { recursive: true });
   write('.bdd/output/report.json', 'first');
   const index = path.join(repo, '.git/index');
   const stamp = fs.statSync(index, { bigint: true }).mtimeNs;
-  const head = git('rev-parse', 'HEAD');
   assert.deepEqual(capture(), { head, dirtySha256: null });
   write('.bdd/output/report.json', 'second');
   assert.deepEqual(capture(), { head, dirtySha256: null });
@@ -73,8 +60,8 @@ test('captures HEAD and ignores generated output without refreshing the Git inde
 });
 
 test('a verification snapshot uses staged modes and the current worktree bytes when Git emulates them', t => {
-  const { repo, git, write } = fixture(t);
-  const head = git('rev-parse', 'HEAD'), record = path.join(repo, '.git', 'verification.json');
+  const { repo, git, write, head } = fixture(t);
+  const record = path.join(repo, '.git', 'verification.json');
   git('config', 'core.fileMode', 'false');
   git('config', 'core.symlinks', 'false');
   git('update-index', '--chmod=+x', '--', 'source');
@@ -105,7 +92,8 @@ test('index flags introduced during worktree capture cannot hide an untested pro
   write('hidden-source', 'initial');
   git('add', '--', 'hidden-source');
   git('commit', '-qm', 'additional tracked file');
-  const head = git('rev-parse', 'HEAD'), file = path.join(repo, '.git', 'verification.json');
+  const head = git('rev-parse', 'HEAD');
+  const file = path.join(repo, '.git', 'verification.json');
   const getStat = fs.statSync, realIndex = path.join(fs.realpathSync.native(repo), '.git', 'index');
   let reads = 0, folded = 0, visibleNamesCopied = 0;
   const slice = String.prototype.slice;
@@ -438,7 +426,7 @@ test('dirty snapshots hash actual contents when the filesystem reports a nominal
 
 test('binds the checked-out submodule revision and its actual dirty content', t => {
   const { repo, git, write, capture } = fixture(t);
-  fs.cpSync(repositorySeed(), path.join(repo, 'nested'), { recursive: true, verbatimSymlinks: true });
+  seed.restore(path.join(repo, 'nested'));
   write('.gitmodules', '[submodule "nested"]\n\tpath = nested\n\turl = ./nested\n');
   git('add', '.gitmodules', 'nested');
   git('commit', '-qm', 'submodule');
@@ -487,4 +475,16 @@ test('binds the checked-out submodule revision and its actual dirty content', t 
   assert.notEqual(capture().dirtySha256, newHead);
   git('config', 'diff.ignoreSubmodules', 'all');
   assert.deepEqual(previousWorktreeChanges(repo, head, file).paths, ['nested']);
+});
+
+
+test('D4 approved revision copies isolate staged changes and ignored evidence', t => {
+  const a = fixture(t);
+  a.write('source', 'updated');
+  a.git('add', 'source');
+  const b = fixture(t);
+  assert.equal(a.head, b.head);
+  assert.equal(b.git('show', ':source'), 'committed');
+  assert.equal(b.git('check-ignore', '.bdd/output/local'), '.bdd/output/local');
+  assert.deepEqual(b.capture(), { head: b.head, dirtySha256: null });
 });
