@@ -26,3 +26,5 @@ claim 前在本輪 run-state.json 根層提供 approvedAt（本批核准確認�
 先用 `summary --role coordinator --brief` 看缺口數與首個建議，待查寫入和中斷優先。`summary --role worker --group <組別> --brief` 省略完整項目與資源清單。`resume --preview --brief` 統計各動作，只列需處理的組別、attempt、原因與動作，查證時再按組讀完整回執。
 
 firstMs 無法計算時，firstGap 標明原因。approval-conflict 表示核准時刻不一致，approval-missing 或 operation-missing 表示時刻缺漏，not-started 表示尚未開始，engineering-only 表示純工程，review-required 表示需重審。不同時區先換算成 UTC。
+
+`run timing --group <組別>` 僅計算該組的首案、最長等待、歷次 attempt 和筆數。回執含 groupId，可加 --brief 省略明細。查全批或產生報告時省略 --group；run report 僅接受全批。

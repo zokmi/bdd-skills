@@ -1077,3 +1077,27 @@ test('C5 unknown groups and stale assignment receipts skip result reads', t => {
   assert.throws(() => f.query('claim', '--group', 'product', '--assignment-sha256', '0'.repeat(64)), /Stale assignment/);
   assert.equal(reads, 0);
 });
+
+
+test('C6 scoped timing includes only the selected group, also in brief mode', t => {
+  const f = coordinated(t);
+  f.state.approvedAt = f.state.observedAt;
+  f.state.groups[0].prerequisites = [{ id: 'catalog', at: f.state.observedAt }];
+  f.save();
+  const { claimId } = f.call('claim', 0);
+  f.call('start', 0, '--claim-id', claimId);
+  f.call('first-operation', 0, '--claim-id', claimId, '--at', new Date().toISOString());
+  const { attempts, ...metrics } = f.query('timing', '--group', 'product');
+  assert.equal(attempts.length, 1);
+  assert.equal(metrics.groupId, 'product');
+  assert.equal(metrics.measured, 1);
+  assert.equal(metrics.pending, 0);
+  assert.deepEqual(f.query('timing', '--group', 'product', '--brief'), metrics);
+  const waiting = f.query('timing', '--group', 'read');
+  assert.equal(waiting.pending, 1);
+  assert.equal(waiting.first, null);
+  assert.doesNotMatch(JSON.stringify(waiting), /catalog|OR-01/);
+  assert.equal(f.query('timing').attempts.length, 3);
+  assert.throws(() => f.query('timing', '--group', 'unknown'), /Unknown group/);
+  assert.throws(() => f.query('report', '--group', 'product'), /run report/);
+});

@@ -329,8 +329,8 @@ export function runQuery([action, ...args]) {
   if ((action === 'resume') !== Boolean(values.preview) || !values.dir?.trim() || !values['run-id']?.trim() ||
       (values.group !== undefined && !values.group.trim()) || (action === 'report' && values.brief) ||
       (action !== 'summary' && values.role !== undefined) ||
-      (['report', 'timing'].includes(action) && values.group !== undefined)) {
-    throw Error('run timing [--brief] | run report | run summary --role coordinator|worker [--group ID] [--brief] | run resume --preview [--brief] | run status --dir DIR --run-id ID [--brief] [--group ID] | run next --dir DIR --run-id ID [--group ID] [--brief]');
+      (action === 'report' && values.group !== undefined)) {
+    throw Error('run timing [--brief] [--group ID] | run report | run summary --role coordinator|worker [--group ID] [--brief] | run resume --preview [--brief] | run status --dir DIR --run-id ID [--brief] [--group ID] | run next --dir DIR --run-id ID [--group ID] [--brief]');
   }
   if (action === 'summary' && !(values.role === 'coordinator' && values.group === undefined ||
       values.role === 'worker' && values.group !== undefined)) {
@@ -343,7 +343,7 @@ export function runQuery([action, ...args]) {
     return header.issue ? 1 : 0;
   }
   if (action === 'timing' || action === 'report') {
-    const timing = timings(context, action === 'report' || values.brief);
+    const timing = timings(context, action === 'report' || values.brief, values.group);
     console.log(action === 'report' ? reportLine(timing) : JSON.stringify(timing));
     return header.issue ? 1 : 0;
   }

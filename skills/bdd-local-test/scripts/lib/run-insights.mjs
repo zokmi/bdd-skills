@@ -93,12 +93,12 @@ function measure({ groupId, attempt, scenarioId, approvedAt, readyAt, lastPrereq
   return { groupId, attempt, scenarioId, approvedAt, readyAt, lastPrerequisite, firstAt, waitMs, state };
 }
 
-export function timings({ report, registry, entries, root, snapshot }, brief = false) {
+export function timings({ report, registry, entries, root, snapshot }, brief = false, groupId) {
   const { runId, approvedPlanSha256, groups, issue } = report;
   const attempts = brief ? undefined : [];
   const byGroup = new Map();
   for (const c of registry?.claims.values() ?? []) {
-    if (c.root !== root || c.runId !== runId || c.planHash !== approvedPlanSha256) continue;
+    if ((groupId !== undefined && c.groupId !== groupId) || c.root !== root || c.runId !== runId || c.planHash !== approvedPlanSha256) continue;
     if (!byGroup.has(c.groupId)) byGroup.set(c.groupId, []);
     byGroup.get(c.groupId).push(c);
   }
@@ -119,6 +119,7 @@ export function timings({ report, registry, entries, root, snapshot }, brief = f
     }
   }
   for (const row of groups) {
+    if (groupId !== undefined && row.groupId !== groupId) continue;
     const a = entries.get(row.groupId)?.assignment;
     if (a && !a.scenarios.length) continue;
     let current = false;
@@ -143,7 +144,7 @@ export function timings({ report, registry, entries, root, snapshot }, brief = f
     : unknownFirst ? 'operation-missing' : !first ? 'not-started'
     : !approvedAt || !first.approvedAt ? 'approval-missing' : undefined;
   const firstMs = firstGap ? null : timestamp(first.firstAt) - timestamp(approvedAt);
-  return { runId, approvedPlanSha256, issue, approvedAt, firstMs, ...(firstGap && { firstGap }), first, longest,
+  return { runId, approvedPlanSha256, ...(groupId !== undefined && { groupId }), issue, approvedAt, firstMs, ...(firstGap && { firstGap }), first, longest,
     measured, missing, pending, ...(attempts && { attempts }) };
 }
 
