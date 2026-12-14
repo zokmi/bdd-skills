@@ -1,5 +1,5 @@
 import { readRegistry, checkRegistryCursor } from './run-registry.mjs';
-import { timestamp, claimTiming, TimingError, dispatchOverview, summarize, timings, reportLine } from './run-insights.mjs';
+import { timestamp, claimTiming, TimingError, dispatchOverview, readyReceipt, summarize, timings, reportLine } from './run-insights.mjs';
 import { coordinate, overlay, recovery } from './run-coordination.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -335,19 +335,24 @@ export function runQuery([action, ...args]) {
   if (!['status', 'next', 'resume', 'timing', 'summary', 'report'].includes(action)) return coordinate(action, args, loadRun);
   const string = { type: 'string' };
   const { values, tokens } = parseArgs({ args, tokens: true, options: {
-    dir: string, 'run-id': string, group: string, role: string, limit: string, preview: { type: 'boolean' }, brief: { type: 'boolean' },
+    dir: string, 'run-id': string, group: string, role: string, limit: string, needs: { type: 'boolean' }, preview: { type: 'boolean' }, brief: { type: 'boolean' },
   } });
-  requireUniqueReceiptOptions(tokens, ['dir', 'run-id', 'group', 'brief', 'preview', 'role', 'limit']);
+  requireUniqueReceiptOptions(tokens, ['dir', 'run-id', 'group', 'brief', 'preview', 'role', 'limit', 'needs']);
   const limit = values.limit === undefined ? undefined : Number(values.limit);
-  if (limit !== undefined && (action !== 'resume' || !values.preview || !values.brief ||
+  if (values.needs && (action !== 'summary' || values.role !== 'coordinator' || !values.brief)) {
+    throw Error('--needs requires run summary --role coordinator --brief');
+  }
+  const limitAllowed = (action === 'resume' && values.preview) ||
+    (action === 'summary' && values.role === 'coordinator' && values.group === undefined);
+  if (limit !== undefined && (!limitAllowed || !values.brief ||
       !/^[1-9]\d*$/.test(values.limit) || !Number.isSafeInteger(limit))) {
-    throw Error('Expected run resume --preview --brief --limit <positive integer>');
+    throw Error('Expected run resume --preview or run summary --role coordinator with --brief --limit <positive integer>');
   }
   if ((action === 'resume') !== Boolean(values.preview) || !values.dir?.trim() || !values['run-id']?.trim() ||
       (values.group !== undefined && !values.group.trim()) || (action === 'report' && values.brief) ||
       (action !== 'summary' && values.role !== undefined) ||
       (action === 'report' && values.group !== undefined)) {
-    throw Error('run timing [--brief] [--group ID] | run report | run summary --role coordinator|worker [--group ID] [--brief] | run resume --preview [--brief [--limit N]] | run status --dir DIR --run-id ID [--brief] [--group ID] | run next --dir DIR --run-id ID [--group ID] [--brief]');
+    throw Error('run timing [--brief] [--group ID] | run report | run summary --role coordinator [--brief [--limit N] [--needs]] | run summary --role worker --group ID [--brief] | run resume --preview [--brief [--limit N]] | run status --dir DIR --run-id ID [--brief] [--group ID] | run next --dir DIR --run-id ID [--group ID] [--brief]');
   }
   if (action === 'summary' && !(values.role === 'coordinator' && values.group === undefined ||
       values.role === 'worker' && values.group !== undefined)) {
@@ -356,7 +361,7 @@ export function runQuery([action, ...args]) {
   const context = inspectContext(values.dir, values['run-id'], values.group);
   const { groups, ...header } = context.report;
   if (action === 'summary') {
-    console.log(JSON.stringify(summarize(context, values.role, values.group, recovery, values.brief)));
+    console.log(JSON.stringify(summarize(context, values.role, values.group, recovery, values.brief, limit, values.needs)));
     return header.issue ? 1 : 0;
   }
   if (action === 'timing' || action === 'report') {
@@ -391,10 +396,7 @@ export function runQuery([action, ...args]) {
   if (action === 'next' && values.brief) {
     const row = first ?? waiting;
     const actionHint = row ? recovery(row, header.coordinationEnabled).action : 'retain';
-    const next = first ? {
-      groupId: first.groupId, attempt: first.attempt, assignmentSha256: first.assignmentSha256,
-      item: { type: first.item.type, id: first.item.id },
-    } : null;
+    const next = first ? readyReceipt(first) : null;
     const group = !first && waiting ? {
       groupId: waiting.groupId, attempt: waiting.attempt, owner: waiting.owner, resource: waiting.resource,
     } : undefined;

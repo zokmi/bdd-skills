@@ -1322,3 +1322,88 @@ test('D10 canonical UTC costs one parse and conflicting approvals stay unresolve
   assert.equal(metrics.approvedAt, null);
   assert.equal(metrics.measured, 3);
 });
+
+test('bounded coordinator summary selects independent groups without authorizing or reserving them', t => {
+  const f = coordinated(t);
+  const args = ['summary', '--role', 'coordinator', '--brief'];
+  const plain = f.query(...args);
+  assert.equal(plain.ready, undefined);
+  const one = f.query(...args, '--limit', '1');
+  assert.equal(one.omitted, 1);
+  assert.equal(one.coordinationEnabled, true);
+  assert.deepEqual(one.ready, [f.query('next', '--brief').next]);
+  const both = f.query(...args, '--limit', '3');
+  assert.deepEqual(both.ready.map(r => r.groupId), ['product', 'create']);
+  assert.equal(both.omitted, 0);
+  const cli = f.run(...args, '--limit', '3');
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.deepEqual(JSON.parse(cli.stdout), both);
+  assert.equal(both.firstGap.reason, 'dependency');
+  assert.doesNotMatch(JSON.stringify(both), /claimId|outputDir|apiUrl|\.feature/);
+  assert.equal(f.registry().claims.size, 0);
+  f.call('claim', 0);
+  assert.deepEqual(f.query(...args, '--limit=2').ready.map(r => r.groupId), ['create']);
+  f.call('claim', 1);
+  assert.deepEqual(f.query(...args, '--limit=2').ready, []);
+});
+
+test('bounded coordinator summary respects shared browser conflicts and manual mode', t => {
+  const f = coordinated(t);
+  const args = ['summary', '--role', 'coordinator', '--brief', '--limit=2'];
+  f.writer.browser.isolationId = f.assignments[0].browser.isolationId;
+  f.save();
+  assert.deepEqual(f.query(...args).ready.map(r => r.groupId), ['product']);
+  delete f.state.coordination;
+  f.save();
+  assert.equal(f.query(...args).coordinationEnabled, false);
+  assert.throws(() => f.query('summary', '--role', 'worker', '--group', 'product', '--brief', '--limit=1'), /limit/);
+  assert.throws(() => f.query('summary', '--role', 'coordinator', '--limit=1'), /limit/);
+  assert.throws(() => f.query(...args, '--limit=2'), /limit/);
+});
+
+test('resource needs combine missing observations by owner without queueing dependent groups', t => {
+  const f = coordinated(t);
+  const args = ['summary', '--role', 'coordinator', '--brief'];
+  for (const row of f.state.groups) row.readyResources = [];
+  f.save();
+  assert.equal(f.query(...args).needs, undefined);
+  const result = f.query(...args, '--needs', '--limit=2');
+  assert.deepEqual(result.needs.map(({ id, firstGroup, groups }) => [id, firstGroup, groups]),
+    [['api-5410', 'product', 2], ['product-P', 'product', 2]]);
+  assert.equal(result.needsOmitted, 1);
+  assert.deepEqual(result.ready, []);
+  const cli = f.run(...args, '--needs');
+  assert.equal(cli.status, 0, cli.stderr);
+  const full = JSON.parse(cli.stdout);
+  assert.deepEqual(full.needs[2], { id: 'order', type: 'data', owner: 'create', firstGroup: 'create', groups: 1 });
+  assert.equal(full.needsOmitted, 0);
+  assert.doesNotMatch(cli.stdout, /localhost|credentialRef|orders:tenant|claimId|outputDir/);
+  assert.equal(f.registry().claims.size, 0);
+});
+
+test('resource needs keep ready work visible and skip unauthorized, claimed or stale observations', t => {
+  const f = coordinated(t);
+  const args = ['summary', '--role', 'coordinator', '--brief', '--needs', '--limit=1'];
+  f.state.groups[1].readyResources = ['api-5410', 'product-P'];
+  f.save();
+  const out = f.query(...args);
+  assert.equal(out.ready[0].groupId, 'product');
+  assert.equal(out.needs[0].id, 'order');
+  f.state.groups[1].authorized = false;
+  f.save();
+  assert.deepEqual(f.query(...args).needs, []);
+  f.call('claim', 0);
+  f.state.groups[0].readyResources = [];
+  f.save();
+  assert.deepEqual(f.query(...args).needs, []);
+  f.state.validUntil = f.state.observedAt;
+  f.save();
+  assert.deepEqual(f.query(...args).needs, []);
+});
+
+test('resource needs reject incompatible options before loading the run', () => {
+  for (const flags of [['status'], ['resume', '--preview', '--brief'], ['summary', '--role', 'coordinator'],
+    ['summary', '--role', 'worker', '--group', 'g', '--brief'], ['summary', '--role', 'coordinator', '--brief', '--needs']]) {
+    assert.throws(() => runQuery([...flags, '--needs', '--dir', 'missing', '--run-id', 'r']), /needs/);
+  }
+});
