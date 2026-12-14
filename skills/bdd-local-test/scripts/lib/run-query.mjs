@@ -104,7 +104,9 @@ function classify(plan, group, entry, snapshot) {
     try { summary = inspectSubmission(file, plan, group); }
     catch { return stop(row, 'unverified', 'invalid-result', { source: result }); }
     row.counts = summary.counts;
-    if (summary.issues.length) return stop(row, 'unverified', 'check-evidence', { source: result });
+    if (summary.issues.length) return stop(row, 'unverified', 'check-evidence', {
+      source: result, firstIssue: summary.issues[0],
+    });
     if (!summary.eligibleForReview) return stop(row, 'incomplete', 'non-passing', { source: result });
     if (!bound || observation.activity !== 'completed' || observation.resultSha256 !== entry.resultHash) {
       return stop(row, 'unverified', snapshot.reason ?? 'confirm-completion', { source: result });

@@ -42,7 +42,13 @@ function fixture(t) {
   const source = repositorySeed();
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-approved-revision-'));
   t.after(() => removeDirectory(repo));
-  fs.cpSync(source, repo, { recursive: true, verbatimSymlinks: true });
+  // This seed contains only directories and regular files. Create parents
+  // explicitly to avoid intermittent cpSync ENOENT on macOS runners.
+  for (const name of fs.readdirSync(source, { recursive: true })) {
+    const from = path.join(source, name), to = path.join(repo, name);
+    if (fs.statSync(from).isDirectory()) fs.mkdirSync(to, { recursive: true });
+    else fs.copyFileSync(from, to);
+  }
   const git = (...args) => runGit(repo, ...args);
   const write = (name, data) => fs.writeFileSync(path.join(repo, name), data);
   return { repo, git, write, capture: () => captureApprovedRevision(repo) };
