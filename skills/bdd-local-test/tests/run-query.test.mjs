@@ -1013,3 +1013,28 @@ test('C2 scoped replay drops foreign closed claims but retains operations, activ
   assert.equal(other.previous, f.registry().previous);
   assert.equal(f.registry().claims.size, 2);
 });
+
+
+test('C3 write reconciliation rejects stale or circular receipts without losing the pending operation', t => {
+  const f = coordinated(t);
+  const flags = ['--claim-id', f.call('claim', 1).claimId];
+  const operation = '4'.repeat(64);
+  f.call('start', 1, ...flags);
+  f.call('begin-write', 1, ...flags, '--resource', 'order', '--operation', operation);
+  const folder = f.folder(f.writer), file = path.join(folder, 'assignment.json');
+  const proof = { claimId: flags[1], operation, checked: true, outcome: 'committed',
+    evidence: 'lookup.json', evidenceSha256: write(path.join(folder, 'lookup.json'), { matches: 1 }) };
+  const resolve = patch => {
+    write(path.join(folder, 'write-' + operation + '.json'), { ...proof, ...patch });
+    f.call('resolve-write', 1, ...flags);
+  };
+  for (const patch of [{ runId: 'other' }, { groupId: 'x' }, { attempt: 2 }, { evidenceSha256: 'bad' }]) {
+    assert.throws(() => resolve(patch), /not verified/);
+  }
+  assert.throws(() => resolve({ evidence: 'assignment.json', evidenceSha256: hash(file) }), /independent/);
+  fs.appendFileSync(file, ' ');
+  assert.throws(() => resolve({}), /assignment changed/);
+  assert.equal(f.registry().writes.get(operation), 'pending');
+  f.save();
+  resolve({});
+});

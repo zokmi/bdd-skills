@@ -168,12 +168,16 @@ function savedProof(claim, filename) {
   return { proof: parseContractJson(bytes, file), proofHash: hash(bytes) };
 }
 
-function confirmRelease(claim) {
-  const { proof, proofHash } = savedProof(claim, 'resource-release.json');
+function originalAssignment(claim) {
   const file = artifact(claim.root, path.join(claim.folder, 'assignment.json'), true);
   const assignmentBytes = fs.readFileSync(file);
   if (hash(assignmentBytes) !== claim.assignmentHash) throw Error('Original assignment changed');
-  const a = parseContract(assignmentBytes, file, 'assignment');
+  return parseContract(assignmentBytes, file, 'assignment');
+}
+
+function confirmRelease(claim) {
+  const { proof, proofHash } = savedProof(claim, 'resource-release.json');
+  const a = originalAssignment(claim);
   const resultFile = artifact(claim.root, path.join(claim.folder, 'result.json'), true);
   const resultBytes = fs.readFileSync(resultFile);
   const result = parseContract(resultBytes, resultFile, 'result');
@@ -205,11 +209,19 @@ function resolveWrite(claim) {
   const { proof, proofHash } = savedProof(claim, 'write-' + claim.pending + '.json');
   if (proof?.claimId !== claim.claimId || proof.operation !== claim.pending ||
       proof.checked !== true || !['committed', 'absent'].includes(proof.outcome) ||
-      typeof proof.evidence !== 'string' || !proof.evidence.trim()) throw Error('Write outcome not verified');
-  const evidence = artifact(path.join(claim.root, claim.folder), proof.evidence, true, true);
+      typeof proof.evidence !== 'string' || !proof.evidence.trim() ||
+      typeof proof.evidenceSha256 !== 'string' || !digest.test(proof.evidenceSha256) ||
+      ['runId', 'groupId', 'attempt'].some(k => Object.hasOwn(proof, k) && proof[k] !== claim[k])) throw Error('Write outcome not verified');
+  if (proof.outcome === 'absent' && claim.phase !== 'interrupt') throw Error('Confirm stop before accepting absence');
+  if (proof.outcome === 'committed') originalAssignment(claim);
+  const folder = path.join(claim.root, claim.folder);
+  const evidence = artifact(folder, proof.evidence, true, true);
+  if (path.dirname(evidence) === folder &&
+      /^(?:assignment|result|resource-release|write-[0-9a-f]{64})\.json$/i.test(path.basename(evidence))) {
+    throw Error('Expected independent lookup evidence');
+  }
   if (hash(fs.readFileSync(evidence)) !== proof.evidenceSha256) throw Error('Write evidence changed');
   if (proof.outcome === 'absent') {
-    if (claim.phase !== 'interrupt') throw Error('Confirm stop before accepting absence');
     return { operation: claim.pending, outcome: proof.outcome, proofHash, stop: confirmRelease(claim) };
   }
   return { operation: claim.pending, outcome: proof.outcome, proofHash };
