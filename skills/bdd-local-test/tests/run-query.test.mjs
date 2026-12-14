@@ -276,14 +276,20 @@ function coordinated(t) {
       ...(action === 'claim' ? ['--assignment-sha256', f.state.groups[i].assignmentSha256] : []), ...extra];
   }
   function call(action, i, ...extra) {
+    return capture(args(action, i, ...extra));
+  }
+  function query(action, ...extra) {
+    return capture([action, '--dir', f.root, '--run-id', f.plan.runId, ...extra]);
+  }
+  function capture(argv) {
     let output;
     const log = t.mock.method(console, 'log', v => { output = JSON.parse(v); });
     try {
-      assert.equal(runQuery(args(action, i, ...extra)), 0);
+      assert.equal(runQuery(argv), 0);
       return output;
     } finally { log.mock.restore(); }
   }
-  return { ...f, call, args, initialize, writer, registry: () => readRegistry(f.state.coordination.registryId) };
+  return { ...f, query, call, args, initialize, writer, registry: () => readRegistry(f.state.coordination.registryId) };
 }
 
 test('M2 independent shared readers coexist, replay never grants again and finish verifies the submitted attempt', t => {
@@ -496,7 +502,7 @@ test('M3 measures actual operations, independent waits, frozen observations and 
   delete f.state.groups[1].prerequisites;
   f.save();
   const sequence = f.registry().sequence;
-  const timing = JSON.parse(f.run('timing', '--brief').stdout);
+  const timing = f.query('timing', '--brief');
   assert.equal(timing.attempts, undefined);
   assert.equal(timing.firstMs, Date.parse(first) - base + 6000);
   assert.equal(timing.first.scenarioId, 'OR-01');
@@ -514,7 +520,7 @@ test('M3 limits summary scope, rejects ambiguous roles and never estimates missi
   assert.equal(JSON.parse(worker.stdout).action, 'check-and-claim');
   assert.deepEqual(JSON.parse(worker.stdout).items, ['OR-01']);
   assert.doesNotMatch(worker.stdout, /OR-02|credentialRef|apiUrl|outputDir|claimId|registryId/);
-  const main = JSON.parse(f.run('summary', '--role', 'coordinator').stdout);
+  const main = f.query('summary', '--role', 'coordinator');
   assert.equal(main.firstReady, 'product');
   assert.equal(main.gaps[0].reason, 'dependency');
   assert.equal(f.run('summary', '--role', 'worker').status, 2);
@@ -524,9 +530,9 @@ test('M3 limits summary scope, rejects ambiguous roles and never estimates missi
   assert.throws(() => f.call('claim', 0), /prerequisite/);
   const { claimId } = f.call('claim', 1);
   f.call('start', 1, '--claim-id', claimId);
-  assert.equal(JSON.parse(f.run('timing').stdout).first, null);
+  assert.equal(f.query('timing').first, null);
   f.call('first-operation', 1, '--claim-id', claimId, '--at', new Date().toISOString());
-  const timing = JSON.parse(f.run('timing').stdout);
+  const timing = f.query('timing');
   assert.equal(timing.firstMs, null);
   assert.equal(timing.longest, null);
   assert.equal(timing.missing, 1);
@@ -694,10 +700,10 @@ test('R7 unknown writers reserve aliases and active target drift suspends furthe
 test('R8 brief receipts restrict details and prioritize unresolved writes', t => {
   const f = coordinated(t);
   const flags = ['--role', 'worker', '--group', 'product'];
-  const full = f.run('summary', ...flags);
-  const brief = f.run('summary', ...flags, '--brief');
-  assert.ok(brief.stdout.length < full.stdout.length);
-  const worker = JSON.parse(brief.stdout);
+  const full = f.query('summary', ...flags);
+  const brief = f.query('summary', ...flags, '--brief');
+  assert.ok(JSON.stringify(brief).length < JSON.stringify(full).length);
+  const worker = brief;
   assert.equal(worker.item.id, 'OR-01');
   assert.equal(worker.resources, undefined);
   assert.equal(worker.items, undefined);
@@ -706,10 +712,18 @@ test('R8 brief receipts restrict details and prioritize unresolved writes', t =>
   f.call('begin-write', 1, '--claim-id', claimId, '--resource', 'order', '--operation', 'c'.repeat(64));
   f.state.groups[0].stageReady = false;
   f.save();
-  const main = JSON.parse(f.run('summary', '--role', 'coordinator', '--brief').stdout);
+  const main = f.query('summary', '--role', 'coordinator', '--brief');
   assert.equal(main.firstGap.action, 'verify-write');
   assert.equal(main.gapCount, 3);
-  const preview = f.run('resume', '--preview', '--brief');
-  assert.equal(JSON.parse(preview.stdout).actions['verify-write'], 1);
-  assert.ok(!preview.stdout.includes(claimId));
+  const preview = f.query('resume', '--preview', '--brief');
+  assert.equal(preview.actions['verify-write'], 1);
+  assert.ok(!JSON.stringify(preview).includes(claimId));
+});
+
+
+test('R9 invalid role combinations fail before reading the worktree', () => {
+  const args = ['summary', '--dir', 'missing-run', '--run-id', 'x'];
+  for (const extra of [[], ['--role', 'worker'], ['--role', 'coordinator', '--group', 'x'], ['--role', 'bad']]) {
+    assert.throws(() => runQuery([...args, ...extra]), /Expected coordinator/);
+  }
 });

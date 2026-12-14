@@ -301,6 +301,10 @@ export function runQuery([action, ...args]) {
       (['report', 'timing'].includes(action) && values.group !== undefined)) {
     throw Error('run timing [--brief] | run report | run summary --role coordinator|worker [--group ID] [--brief] | run resume --preview [--brief] | run status --dir DIR --run-id ID [--brief] [--group ID] | run next --dir DIR --run-id ID [--group ID]');
   }
+  if (action === 'summary' && !(values.role === 'coordinator' && values.group === undefined ||
+      values.role === 'worker' && values.group !== undefined)) {
+    throw Error('Expected coordinator without --group or worker with one known --group');
+  }
   const context = inspectContext(values.dir, values['run-id']);
   const { groups, ...header } = context.report;
   if (action === 'summary') {
