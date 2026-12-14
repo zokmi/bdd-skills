@@ -35,18 +35,50 @@ export function workspace() {
 function revision(ref) {
   const git = (args, input) => execFileSync('git', args, { cwd: root, input, maxBuffer: 16 * 1024 * 1024 });
   const tree = git(['rev-parse', '--verify', '--end-of-options', ref + '^{tree}']).toString().trim();
-  const entries = git(['ls-tree', '-rz', tree, '--', 'skills']).toString().split('\0')
-    .map(row => row.split('\t')).filter(([, file]) => isPrompt(file));
-  if (!entries.length) throw Error('No prompts in ' + ref);
-  const bytes = git(['cat-file', '--batch'], entries.map(([info]) => info.split(' ')[2] + '\n').join(''));
+  const entries = promptEntries(git(['ls-tree', '-rz', tree, '--', 'skills']).toString());
+  if (!entries.size) throw Error('No prompts in ' + ref);
+  const bytes = git(['cat-file', '--batch'], [...entries.keys()].join('\n') + '\n');
+  return decodePrompts(entries, bytes);
+}
+
+// Group identical blobs before sending the request to Git. Paths may contain tabs.
+export function promptEntries(tree) {
+  const entries = new Map();
+  for (const row of tree.split('\0')) {
+    if (!row) continue;
+    const tab = row.indexOf('\t');
+    if (tab < 0) throw Error('Invalid Git tree entry');
+    const file = row.slice(tab + 1);
+    if (!isPrompt(file)) continue;
+    const [mode, type, oid] = row.slice(0, tab).split(' ');
+    if (!/^100(?:644|755)$/.test(mode) || type !== 'blob' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(oid)) {
+      throw Error('Invalid Git prompt entry: ' + file);
+    }
+    if (!entries.has(oid)) entries.set(oid, []);
+    entries.get(oid).push(file);
+  }
+  return entries;
+}
+
+export function decodePrompts(entries, bytes) {
+  const docs = new Map();
   let offset = 0;
-  return new Map(entries.map(([, file]) => {
-    const start = bytes.indexOf(10, offset) + 1;
-    const length = Number(bytes.toString('ascii', offset, start - 1).split(' ')[2]);
-    if (!Number.isSafeInteger(length)) throw Error('Invalid Git blob for ' + file);
-    offset = start + length + 1;
-    return [file, normalize(bytes.toString('utf8', start, start + length))];
-  }));
+  for (const [oid, files] of entries) {
+    const end = bytes.indexOf(10, offset);
+    const header = end < 0 ? '' : bytes.toString('utf8', offset, end);
+    const length = Number(header.split(' ')[2]);
+    if (!Number.isSafeInteger(length) || length < 0 || header !== oid + ' blob ' + length) {
+      throw Error('Invalid Git blob header for ' + files[0]);
+    }
+    const start = end + 1;
+    offset = start + length;
+    if (bytes[offset] !== 10) throw Error('Invalid Git blob boundary for ' + files[0]);
+    const text = normalize(bytes.toString('utf8', start, offset));
+    for (const file of files) docs.set(file, text);
+    offset++;
+  }
+  if (offset !== bytes.length) throw Error('Unexpected trailing Git data');
+  return docs;
 }
 
 // Fixed reading lists for specific steps, not entire acceptance runs.

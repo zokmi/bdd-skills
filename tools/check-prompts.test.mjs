@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createMeter, checkPrompts, limits, measure, workspace } from './check-prompts.mjs';
+import { promptEntries, decodePrompts, createMeter, checkPrompts, limits, measure, workspace } from './check-prompts.mjs';
 
 const originals = workspace();
 const meter = createMeter();
@@ -115,4 +115,23 @@ test('per-comparison meter reuses only exact text and keeps discovery separate',
   assert.deepEqual(a.totals, b.totals);
   a.sizes.clear();
   assert.equal(b.sizes.size, docs.size);
+});
+
+
+test('historical prompts share blobs and reject corrupt tree or batch data', () => {
+  const oid = 'f'.repeat(40), second = 'a'.repeat(64);
+  const a = 'skills/a/SKILL.md', b = 'skills/b/references/x\ty.md';
+  const tree = '100644 blob ' + oid + '\t' + a + '\0';
+  const entries = promptEntries(tree + tree.replace(a, b) + tree.replace(a, 'other.txt'));
+  assert.deepEqual([...entries], [[oid, [a, b]]]);
+  assert.ok(promptEntries(tree.replace(oid, second)).has(second));
+  for (const bad of ['missing', tree.replace('100644', '120000'), tree.replace('blob', 'tree'), tree.replace(oid, '1')]) {
+    assert.throws(() => promptEntries(bad), /Invalid Git/);
+  }
+  const batch = oid + ' blob 5\n單\r\n\n';
+  assert.deepEqual([...decodePrompts(entries, Buffer.from(batch))], [[a, '單\n'], [b, '單\n']]);
+  for (const bad of ['', batch.slice(0,-1), batch + 'extra', batch.replace(oid, second),
+      batch.replace('blob','tree'), batch.replace('5','-1'), batch.replace('5','9'), batch.replace('5','2.5')]) {
+    assert.throws(() => decodePrompts(entries, Buffer.from(bad)), /Git/);
+  }
 });
