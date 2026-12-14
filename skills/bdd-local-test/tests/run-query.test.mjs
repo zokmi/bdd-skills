@@ -651,3 +651,20 @@ test('R5 pending operations cannot certify first time and inverted waits stay un
   assert.equal(timings(ctx).measured, 1);
   assert.equal(timings(ctx).longest.waitMs, 1000);
 });
+
+
+test('R6 registry reads legacy envelopes and rejects non-file entries and sequence gaps', t => {
+  const f = coordinated(t);
+  const { dir } = f.registry();
+  const header = path.join(dir, '000000000000.json');
+  write(header, JSON.parse(fs.readFileSync(header)));
+  fs.writeFileSync(path.join(dir, '.abc-def.tmp'), 'staging');
+  const claim = f.call('claim', 0);
+  assert.equal(f.registry().claims.get(claim.claimId).operations, null);
+  const gap = path.join(dir, '000000000003.json');
+  write(gap, {});
+  assert.throws(f.registry, /sequence/);
+  fs.unlinkSync(gap);
+  fs.mkdirSync(path.join(dir, '000000000002.json'));
+  assert.throws(f.registry, /sequence/);
+});

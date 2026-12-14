@@ -19,7 +19,8 @@ export function publish(dir, sequence, event) {
   const fd = fs.openSync(temp, 'wx', 0o600);
   try {
     try {
-      fs.writeFileSync(fd, JSON.stringify({ event, checksum: hash(JSON.stringify(event)) }) + '\n');
+      const json = JSON.stringify(event);
+      fs.writeFileSync(fd, '{"event":' + json + ',"checksum":"' + hash(json) + '"}\n');
       fs.fsyncSync(fd);
     } finally { fs.closeSync(fd); }
     try { fs.linkSync(temp, path.join(dir, filename(sequence))); }
@@ -42,13 +43,16 @@ export function initRegistry() {
 export function readRegistry(registryId) {
   const dir = directory();
   if (!fs.lstatSync(dir).isDirectory()) throw Error('Invalid registry directory');
-  const names = fs.readdirSync(dir).filter(name => !/^\.[a-f0-9-]+\.tmp$/.test(name)).sort();
+  const names = fs.readdirSync(dir, { withFileTypes: true })
+    .filter(entry => !/^\.[a-f0-9-]+\.tmp$/.test(entry.name))
+    .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
   if (!names.length) throw Error('Empty registry');
   const claims = new Map(), writes = new Map();
   let previous;
-  for (const [sequence, name] of names.entries()) {
+  for (const [sequence, entry] of names.entries()) {
+    const { name } = entry;
     const file = path.join(dir, name);
-    if (name !== filename(sequence) || !fs.lstatSync(file).isFile()) throw Error('Invalid registry sequence');
+    if (name !== filename(sequence) || !entry.isFile()) throw Error('Invalid registry sequence');
     const bytes = fs.readFileSync(file);
     const { event, checksum } = JSON.parse(bytes);
     if (!event || checksum !== hash(JSON.stringify(event))) throw Error('Registry checksum mismatch');
@@ -67,11 +71,13 @@ export function active(claim) {
   return !['finish', 'release'].includes(claim.phase);
 }
 
+const allowed = { start: ['claim'], interrupt: ['claim', 'start'], finish: ['start'], release: ['interrupt'] };
+
 function replay(claims, writes, event) {
   const { claimId, action, operation, outcome } = event;
   if (action === 'claim') {
     if (claims.has(claimId)) throw Error('Duplicate claim');
-    claims.set(claimId, { ...event, lastEventAt: event.at, phase: action, pending: null, operations: new Set() });
+    claims.set(claimId, { ...event, lastEventAt: event.at, phase: action, pending: null, operations: null });
     return;
   }
   const claim = claims.get(claimId);
@@ -86,11 +92,11 @@ function replay(claims, writes, event) {
       claim.firstAt = event.firstAt;
       break;
     case 'begin-write':
-      if (claim.phase !== 'start' || claim.pending || writes.has(operation) || claim.operations.has(operation)) {
+      if (claim.phase !== 'start' || claim.pending || writes.has(operation) || claim.operations?.has(operation)) {
         throw Error('Operation already recorded or not started');
       }
       claim.pending = operation;
-      claim.operations.add(operation);
+      (claim.operations ??= new Set()).add(operation);
       writes.set(operation, 'pending');
       break;
     case 'resolve-write':
@@ -103,12 +109,12 @@ function replay(claims, writes, event) {
     case 'interrupt':
     case 'finish':
     case 'release': {
-      const allowed = { start: ['claim'], interrupt: ['claim', 'start'], finish: ['start'], release: ['interrupt'] };
       if (!allowed[action].includes(claim.phase) || (claim.pending && action !== 'interrupt')) {
         throw Error('Invalid transition or unresolved write');
       }
       if (action === 'start') claim.startedAt = event.at;
       claim.phase = action;
+      if (!active(claim)) claim.operations = null;
       claim.resultHash = event.resultHash;
       break;
     }
