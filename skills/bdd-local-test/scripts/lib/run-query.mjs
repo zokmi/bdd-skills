@@ -21,29 +21,31 @@ function requireDirectory(file) {
   if (!stat(file)?.isDirectory()) throw Error('Expected a local run directory: ' + file);
 }
 
-function directory(file) {
-  requireDirectory(file);
-  return fs.readdirSync(file).sort();
-}
-
 // Only the highest numbered attempt in each physical group directory is current.
 // An incomplete retry must never silently fall back to a previous pass.
 function discover(root) {
   const base = path.join(root, 'groups');
   const entries = [];
-  if (!stat(base)) return entries;
-  for (const name of directory(base)) {
+  const baseInfo = stat(base);
+  if (!baseInfo) return entries;
+  if (!baseInfo.isDirectory()) throw Error('Expected a local run directory: ' + base);
+  const groups = fs.readdirSync(base, { withFileTypes: true });
+  groups.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  for (const entry of groups) {
+    if (entry.isFile()) continue;
+    const name = entry.name;
     const dir = path.join(base, name);
-    if (stat(dir)?.isFile()) continue;
-    requireDirectory(dir);
+    if (!entry.isDirectory()) throw Error('Expected a local run directory: ' + dir);
     const coordination = path.join(dir, 'coordination');
-    const attempts = directory(coordination).filter(n => n.startsWith('attempt-')).map(n => {
+    requireDirectory(coordination);
+    let attempt = 0;
+    for (const n of fs.readdirSync(coordination)) {
+      if (!n.startsWith('attempt-')) continue;
       const number = Number(n.slice(8));
       if (!Number.isSafeInteger(number) || number < 1 || n !== 'attempt-' + number) throw Error('Invalid attempt directory');
-      return number;
-    }).sort((a, b) => b - a);
-    if (!attempts.length) throw Error('Missing group attempt: ' + name);
-    const attempt = attempts[0];
+      if (number > attempt) attempt = number;
+    }
+    if (!attempt) throw Error('Missing group attempt: ' + name);
     const folder = path.join(coordination, 'attempt-' + attempt);
     requireDirectory(folder);
     const file = path.join(folder, 'assignment.json');
@@ -248,8 +250,9 @@ function loadRun(dir, runId, runningGroup) {
     reason: entries.has(groupId) ? reason : 'missing-assignment',
   })) : schedule(plan, entries, snapshot, context.coordination);
   checkPlanBeforePublication(plan);
+  const latest = discover(root);
   if (initial !== hashFile(snapshotFile) || Date.now() >= snapshot.expires ||
-      JSON.stringify(files) !== JSON.stringify(discover(root)) ||
+      latest.length !== files.length || latest.some((item, i) => item.file !== files[i].file) ||
       [...entries.values()].some(e => hashFile(e.file) !== e.hash || hashFile(e.result) !== e.resultHash)) {
     throw Error('Run changed during query. Read again.');
   }

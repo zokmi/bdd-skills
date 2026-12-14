@@ -727,3 +727,20 @@ test('R9 invalid role combinations fail before reading the worktree', () => {
     assert.throws(() => runQuery([...args, ...extra]), /Expected coordinator/);
   }
 });
+
+
+test('R10 scan selects numeric latest and refuses malformed or incomplete retries', t => {
+  const f = fixture(t);
+  const a = f.assignments[0];
+  fs.writeFileSync(path.join(f.root, 'groups', 'notes.txt'), '');
+  for (const attempt of [2, 10, 9]) {
+    a.attempt = f.state.groups[0].attempt = attempt;
+    f.save();
+  }
+  assert.equal(f.inspect().groups[0].attempt, 10);
+  const dir = path.join(a.outputDir, 'coordination');
+  fs.mkdirSync(path.join(dir, 'attempt-11'));
+  assert.throws(f.inspect, /assignment/i);
+  fs.mkdirSync(path.join(dir, 'attempt-01'));
+  assert.throws(f.inspect, /Invalid attempt/);
+});
