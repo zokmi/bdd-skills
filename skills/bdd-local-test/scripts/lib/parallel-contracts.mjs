@@ -10,9 +10,9 @@ export function parseContractJson(bytes, file) {
 }
 
 export function checkResourceIds(resources) {
-  if (resources.length < 2) return;
   const ids = new Set();
   for (const { id } of resources) {
+    if (!id.trim() || id !== id.trim()) throw new Error('Invalid assigned resource ID');
     const key = id.toLowerCase();
     if (ids.has(key)) throw new Error('Duplicate assigned resource ID: ' + id);
     ids.add(key);
@@ -35,3 +35,5 @@ export function parseContract(bytes, file, kind) {
   if (kind === 'assignment') checkResourceIds(record.resources);
   return record;
 }
+
+export const exclusiveResource = resource => resource.access === 'exclusive-write' || resource.type === 'browser';

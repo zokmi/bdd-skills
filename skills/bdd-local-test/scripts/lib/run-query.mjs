@@ -1,12 +1,12 @@
-import { readRegistry } from './run-registry.mjs';
-import { timestamp, dispatchOverview, summarize, timings, reportLine } from './run-insights.mjs';
+import { readRegistry, checkRegistryCursor } from './run-registry.mjs';
+import { timestamp, claimTiming, TimingError, dispatchOverview, summarize, timings, reportLine } from './run-insights.mjs';
 import { coordinate, overlay, recovery } from './run-coordination.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { requireUniqueReceiptOptions } from './receipt-options.mjs';
-import { parseContract, parseContractJson } from './parallel-contracts.mjs';
+import { exclusiveResource, parseContract, parseContractJson } from './parallel-contracts.mjs';
 import {
   approvedRepoKey, checkDependencies, checkPlanBeforePublication, compareApprovedPlan,
   liveRevisionIssues, loadApprovedPlan,
@@ -94,7 +94,7 @@ function stop(row, status, reason, detail = {}) {
   return Object.assign(row, { status, reason, ...detail });
 }
 
-function classify(plan, group, entry, snapshot) {
+function classify(plan, group, entry, snapshot, checkTiming) {
   const row = { groupId: group.groupId, attempt: entry?.attempt ?? null };
   if (!entry) return stop(row, 'unknown', 'missing-assignment');
   const { file, result, assignment: a } = entry;
@@ -146,37 +146,52 @@ function classify(plan, group, entry, snapshot) {
       ((a.scenarios.length || a.resources.some(r => r.type === 'service')) && !a.target.serviceVersion?.trim())) {
     return stop(row, 'waiting', 'service-version');
   }
-  const resourceIds = new Set(a.resources.map(r => key(r.id)));
-  if (a.dataScope.some(id => !resourceIds.has(key(id)))) return stop(row, 'waiting', 'data-scope');
+  const scope = new Set(a.dataScope.map(key));
+  for (const r of a.resources) {
+    const scoped = scope.delete(key(r.id));
+    if (!scoped && r.type === 'data' && r.access === 'exclusive-write') {
+      return stop(row, 'waiting', 'data-scope', { resource: r.id, owner: r.owner });
+    }
+  }
+  if (scope.size) return stop(row, 'waiting', 'data-scope');
   const ready = new Set(observation.readyResources ?? []);
   for (const r of a.resources) {
     if (!ready.has(r.id)) return stop(row, 'waiting', 'resource', { resource: r.id, owner: r.owner });
   }
   if (observation.preconditionsVerified !== true) return stop(row, 'waiting', 'preconditions');
+  // Existing holders use the timing frozen at claim, even after observations rotate.
+  if (checkTiming) {
+    try { entry.timing = claimTiming(snapshot, a); }
+    catch (error) {
+      if (!(error instanceof TimingError)) throw error;
+      return stop(row, 'waiting', 'prerequisite-timing');
+    }
+  }
   return stop(row, 'ready', 'confirmed');
 }
 
-function schedule(plan, entries, snapshot, coordinated) {
+function schedule(plan, entries, snapshot, coordinated, checkTiming) {
   const rows = new Map();
   const holders = new Map();
   const sessions = new Map();
   const owners = new Map();
   function reserve(a) {
-    if (a.browser.isolationId) sessions.set(key(a.browser.isolationId), a.groupId);
+    if (a.browser.isolationId) sessions.set(key(a.browser.isolationId.trim()), a.groupId);
     for (const r of a.resources) {
       const id = key(r.id);
       const existing = holders.get(id);
-      if (!existing || r.access === 'exclusive-write') holders.set(id, { groupId: a.groupId, access: r.access });
+      if (!existing || exclusiveResource(r)) holders.set(id, { groupId: a.groupId, exclusive: exclusiveResource(r) });
     }
   }
   for (const g of plan.groups) {
     const entry = entries.get(g.groupId);
-    const row = classify(plan, g, entry, snapshot);
+    const row = classify(plan, g, entry, snapshot, coordinated && checkTiming);
     rows.set(g.groupId, row);
     if (!entry) continue;
     const a = entry.assignment;
     for (const r of a.resources) {
       const id = key(r.id);
+      if (!r.owner.trim()) throw Error('Missing resource owner: ' + r.id);
       const previous = owners.get(id);
       if (previous && (previous.owner !== r.owner || previous.type !== r.type ||
           (r.type === 'service' && previous.version !== a.target.serviceVersion))) throw Error('Conflicting resource identity: ' + r.id);
@@ -194,14 +209,14 @@ function schedule(plan, entries, snapshot, coordinated) {
       stop(row, 'waiting', 'dependency', { owner: pending });
       continue;
     }
-    const session = a.browser.isolationId && sessions.get(key(a.browser.isolationId));
+    const session = a.browser.isolationId && sessions.get(key(a.browser.isolationId.trim()));
     if (session) {
       stop(row, 'waiting', 'browser-conflict', { owner: session });
       continue;
     }
     for (const resource of a.resources) {
       const other = holders.get(key(resource.id));
-      if (other && (other.access !== 'shared-read' || resource.access !== 'shared-read')) {
+      if (other && (other.exclusive || exclusiveResource(resource))) {
         stop(row, 'waiting', 'resource-conflict', { owner: other.groupId, resource: resource.id });
         break;
       }
@@ -226,7 +241,7 @@ function hashFile(file) {
   return bytes && digest(bytes);
 }
 
-function loadRun(dir, runId, runningGroup, initialState) {
+function loadRun(dir, runId, runningGroup, initialState, requestedGroup) {
   const context = {};
   const root = fs.realpathSync.native(dir);
   const files = discover(root);
@@ -250,6 +265,10 @@ function loadRun(dir, runId, runningGroup, initialState) {
   const plan = loadApprovedPlan(stat(planFile) ? planFile : records[0]?.approvedPlan?.path ?? planFile);
   if (plan.runId !== runId) throw Error('Approved plan does not match --run-id');
   const ids = new Set(plan.groups.map(g => g.groupId));
+  if (requestedGroup !== undefined && !ids.has(requestedGroup)) throw Error('Unknown group: ' + requestedGroup);
+  if (initialState?.expectedHash && entries.get(requestedGroup)?.hash !== initialState.expectedHash) {
+    throw Error('Stale assignment receipt');
+  }
   const issues = compareApprovedPlan(plan, records);
   checkDependencies(ids, records, issues);
   const snapshot = readSnapshot(snapshotFile, plan, Date.now(), context, snapshotBytes, initialState?.snapshot);
@@ -258,21 +277,23 @@ function loadRun(dir, runId, runningGroup, initialState) {
   let reason;
   if (plan.contractVersion !== 3) reason = 'legacy-plan';
   else if (issues.length) reason = 'invalid-dispatch';
+  else if (snapshot.reason === 'plan-changed' || snapshot.reason === 'review-required') reason = snapshot.reason;
   else if (liveRevisionIssues(plan.groups, records).length) reason = 'review-required';
-  if (!reason && (snapshot.reason === 'plan-changed' || snapshot.reason === 'review-required')) reason = snapshot.reason;
   const groups = reason ? plan.groups.map(({ groupId }) => ({
     groupId, attempt: entries.get(groupId)?.attempt ?? null, status: 'unknown',
     reason: entries.has(groupId) ? reason : 'missing-assignment',
-  })) : schedule(plan, entries, snapshot, context.coordination);
+  })) : schedule(plan, entries, snapshot, context.coordination, !initialState || initialState.expectedHash !== undefined);
   for (const entry of entries.values()) {
     if (entry.resultHash === undefined) entry.resultHash = hashFile(entry.result);
   }
-  checkPlanBeforePublication(plan);
-  const latest = discover(root);
-  if (initial !== hashFile(snapshotFile) || Date.now() >= snapshot.expires ||
-      latest.length !== files.length || latest.some((item, i) => item.file !== files[i].file) ||
-      [...entries.values()].some(e => hashFile(e.file) !== e.hash || hashFile(e.result) !== e.resultHash)) {
-    throw Error('Run changed during query. Read again.');
+  function verify() {
+    checkPlanBeforePublication(plan);
+    const latest = discover(root);
+    if (latest.length !== files.length || latest.some((item, i) => item.file !== files[i].file) ||
+        [...entries.values()].some(e => hashFile(e.file) !== e.hash || hashFile(e.result) !== e.resultHash) ||
+        initial !== hashFile(snapshotFile) || Date.now() >= snapshot.expires) {
+      throw Error('Run changed during query. Read again.');
+    }
   }
   for (const row of groups) {
     const entry = entries.get(row.groupId);
@@ -287,18 +308,19 @@ function loadRun(dir, runId, runningGroup, initialState) {
   }
   const report = { runId, approvedPlanSha256: plan.reference.sha256, groups,
     ...(reason && { issue: reason }), ...(issues.length && { firstIssue: issues[0] }) };
-  return { ...context, root, report, entries, snapshot };
+  return { ...context, root, report, entries, snapshot, verify };
 }
 
-function inspectContext(dir, runId) {
-  const context = loadRun(dir, runId);
+function inspectContext(dir, runId, requestedGroup) {
+  const context = loadRun(dir, runId, undefined, undefined, requestedGroup);
   const { report } = context;
   const { groups } = report;
   if (context.coordination !== undefined) {
-    context.registry = readRegistry(context.coordination?.registryId);
+    context.registry = readRegistry(context.coordination?.registryId, runId);
     overlay(context, context.registry);
-    report.coordinationEnabled = context.coordination.version === 1 && context.coordination.allParticipants === true;
   }
+  context.verify();
+  if (context.registry) checkRegistryCursor(context.registry);
   const counts = {};
   for (const row of groups) counts[row.status] = (counts[row.status] ?? 0) + 1;
   report.counts = counts;
@@ -313,27 +335,32 @@ export function runQuery([action, ...args]) {
   if (!['status', 'next', 'resume', 'timing', 'summary', 'report'].includes(action)) return coordinate(action, args, loadRun);
   const string = { type: 'string' };
   const { values, tokens } = parseArgs({ args, tokens: true, options: {
-    dir: string, 'run-id': string, group: string, role: string, preview: { type: 'boolean' }, brief: { type: 'boolean' },
+    dir: string, 'run-id': string, group: string, role: string, limit: string, preview: { type: 'boolean' }, brief: { type: 'boolean' },
   } });
-  requireUniqueReceiptOptions(tokens, ['dir', 'run-id', 'group', 'brief', 'preview', 'role']);
+  requireUniqueReceiptOptions(tokens, ['dir', 'run-id', 'group', 'brief', 'preview', 'role', 'limit']);
+  const limit = values.limit === undefined ? undefined : Number(values.limit);
+  if (limit !== undefined && (action !== 'resume' || !values.preview || !values.brief ||
+      !/^[1-9]\d*$/.test(values.limit) || !Number.isSafeInteger(limit))) {
+    throw Error('Expected run resume --preview --brief --limit <positive integer>');
+  }
   if ((action === 'resume') !== Boolean(values.preview) || !values.dir?.trim() || !values['run-id']?.trim() ||
       (values.group !== undefined && !values.group.trim()) || (action === 'report' && values.brief) ||
       (action !== 'summary' && values.role !== undefined) ||
-      (['report', 'timing'].includes(action) && values.group !== undefined)) {
-    throw Error('run timing [--brief] | run report | run summary --role coordinator|worker [--group ID] [--brief] | run resume --preview [--brief] | run status --dir DIR --run-id ID [--brief] [--group ID] | run next --dir DIR --run-id ID [--group ID] [--brief]');
+      (action === 'report' && values.group !== undefined)) {
+    throw Error('run timing [--brief] [--group ID] | run report | run summary --role coordinator|worker [--group ID] [--brief] | run resume --preview [--brief [--limit N]] | run status --dir DIR --run-id ID [--brief] [--group ID] | run next --dir DIR --run-id ID [--group ID] [--brief]');
   }
   if (action === 'summary' && !(values.role === 'coordinator' && values.group === undefined ||
       values.role === 'worker' && values.group !== undefined)) {
     throw Error('Expected coordinator without --group or worker with one known --group');
   }
-  const context = inspectContext(values.dir, values['run-id']);
+  const context = inspectContext(values.dir, values['run-id'], values.group);
   const { groups, ...header } = context.report;
   if (action === 'summary') {
     console.log(JSON.stringify(summarize(context, values.role, values.group, recovery, values.brief)));
     return header.issue ? 1 : 0;
   }
   if (action === 'timing' || action === 'report') {
-    const timing = timings(context, action === 'report' || values.brief);
+    const timing = timings(context, action === 'report' || values.brief, values.group);
     console.log(action === 'report' ? reportLine(timing) : JSON.stringify(timing));
     return header.issue ? 1 : 0;
   }
@@ -341,13 +368,18 @@ export function runQuery([action, ...args]) {
   if (!selected.length) throw Error('Unknown group: ' + values.group);
   if (action === 'resume' && values.brief) {
     const actions = {};
-    const preview = [];
+    const buckets = [[], [], []];
+    let total = 0;
     for (const row of selected) {
       const { groupId, attempt, action: next, reason } = recovery(row, header.coordinationEnabled);
       actions[next] = (actions[next] ?? 0) + 1;
-      if (next !== 'retain') preview.push({ groupId, attempt, action: next, reason });
+      if (next === 'retain') continue;
+      total++;
+      const bucket = buckets[limit === undefined || row.pendingOperation ? 0 : row.status === 'interrupted' ? 1 : 2];
+      if (limit === undefined || bucket.length < limit) bucket.push({ groupId, attempt, action: next, reason });
     }
-    console.log(JSON.stringify({ ...header, actions, preview }));
+    const preview = limit === undefined ? buckets[0] : buckets.flat().slice(0, limit);
+    console.log(JSON.stringify({ ...header, actions, preview, ...(limit !== undefined && { omitted: total - preview.length }) }));
     return header.issue ? 1 : 0;
   }
   if (action === 'resume') {

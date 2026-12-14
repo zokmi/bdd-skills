@@ -1,6 +1,12 @@
 export function timestamp(value) {
   if (typeof value !== 'string' ||
       !/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(value)) return NaN;
+  // Registry timestamps are already canonical UTC. Round-trip once to reject
+  // normalized calendar overflows without parsing midnight separately.
+  if (value.length === 24 && value.endsWith('Z')) {
+    const time = Date.parse(value);
+    return Number.isFinite(time) && new Date(time).toISOString() === value ? time : NaN;
+  }
   const date = value.slice(0, 10);
   const midnight = Date.parse(date);
   if (!Number.isFinite(midnight) || new Date(midnight).toISOString().slice(0, 10) !== date) return NaN;
@@ -8,6 +14,8 @@ export function timestamp(value) {
 }
 
 const iso = ms => new Date(ms).toISOString();
+
+export class TimingError extends Error {}
 
 // Freeze the actual prerequisites for this attempt before observations rotate.
 export function claimTiming(snapshot, assignment) {
@@ -18,17 +26,17 @@ export function claimTiming(snapshot, assignment) {
   const timing = { scenarioId };
   const approved = timestamp(approvedAt);
   if (approvedAt !== undefined) {
-    if (!(approved <= observed)) throw Error('Invalid approval time');
+    if (!(approved <= observed)) throw new TimingError('Invalid approval time');
     timing.approvedAt = iso(approved);
   }
   if (prerequisites !== undefined) {
-    if (!Array.isArray(prerequisites) || !prerequisites.length) throw Error('Expected necessary prerequisites');
+    if (!Array.isArray(prerequisites) || !prerequisites.length) throw new TimingError('Expected necessary prerequisites');
     const seen = new Set();
     let latest = -Infinity;
     for (const p of prerequisites) {
       const time = timestamp(p?.at);
       if (typeof p?.id !== 'string' || !p.id.trim() || seen.has(p.id.trim()) ||
-          !(time <= observed) || time < approved) throw Error('Invalid prerequisite');
+          !(time <= observed) || time < approved) throw new TimingError('Invalid prerequisite');
       seen.add(p.id.trim());
       if (time > latest) {
         latest = time;
@@ -79,11 +87,11 @@ export function summarize({ report, entries }, role, group, recovery, brief = fa
     resources: brief || issue ? undefined : a?.resources.map(({ id, access }) => ({ id, access })) };
 }
 
-function measure({ groupId, attempt, scenarioId, approvedAt, readyAt, lastPrerequisite, firstAt, phase }) {
+function measure({ groupId, attempt, scenarioId, approvedAt, readyAt, lastPrerequisite, firstAt, phase, startedAt }) {
   const operation = timestamp(firstAt);
   const ready = timestamp(readyAt);
   const approved = timestamp(approvedAt);
-  const invalid = operation < approved || operation < ready || ready < approved;
+  const invalid = operation < approved || operation < ready || ready < approved || (Number.isFinite(operation) && operation < timestamp(startedAt));
   const badOperation = firstAt !== undefined && !Number.isFinite(operation);
   firstAt = !invalid && Number.isFinite(operation) ? iso(operation) : undefined;
   readyAt = Number.isFinite(ready) ? iso(ready) : undefined;
@@ -93,32 +101,45 @@ function measure({ groupId, attempt, scenarioId, approvedAt, readyAt, lastPrereq
   return { groupId, attempt, scenarioId, approvedAt, readyAt, lastPrerequisite, firstAt, waitMs, state };
 }
 
-export function timings({ report, registry, entries, root, snapshot }, brief = false) {
+export function timings({ report, registry, entries, root, snapshot }, brief = false, groupId) {
   const { runId, approvedPlanSha256, groups, issue } = report;
   const attempts = brief ? undefined : [];
   const byGroup = new Map();
   for (const c of registry?.claims.values() ?? []) {
-    if (c.root !== root || c.runId !== runId || c.planHash !== approvedPlanSha256) continue;
+    if ((groupId !== undefined && c.groupId !== groupId) || c.root !== root || c.runId !== runId || c.planHash !== approvedPlanSha256) continue;
     if (!byGroup.has(c.groupId)) byGroup.set(c.groupId, []);
     byGroup.get(c.groupId).push(c);
   }
-  let first = null, longest = null, measured = 0, missing = 0, pending = 0, unknownFirst = false;
-  const approvals = new Set();
-  function add(t, started = false) {
-    if (started && !t.firstAt) unknownFirst = true;
+  let first = null, longest = null, measured = 0, missing = 0, pending = 0, earliestUnknown = Infinity;
+  const reviewed = timestamp(snapshot.approvedAt);
+  let approvedAt = reviewed <= snapshot.observed ? iso(reviewed) : null;
+  let conflict = false;
+  function add(t, claim) {
+    // A later start cannot outrank an earlier observed operation.
+    if (!t.firstAt && (claim?.phase === 'start' || t.state === 'unmeasured')) {
+      const neverStarted = ['interrupt', 'release'].includes(claim?.phase) && claim.startedAt === undefined;
+      if (!neverStarted) {
+        const start = timestamp(claim?.startedAt);
+        earliestUnknown = Math.min(earliestUnknown, Number.isFinite(start) ? start : -Infinity);
+      }
+    }
     attempts?.push(t);
-    if (t.approvedAt) approvals.add(t.approvedAt);
+    if (t.approvedAt && !conflict) {
+      approvedAt ??= t.approvedAt;
+      if (approvedAt !== t.approvedAt) {
+        conflict = true;
+        approvedAt = null;
+      }
+    }
     if (t.firstAt && (!first || t.firstAt < first.firstAt)) first = t;
     if (t.state === 'measured') {
       measured++;
       if (!longest || t.waitMs > longest.waitMs) longest = t;
     } else if (t.state === 'pending') pending++;
-    else {
-      missing++;
-      if (!t.firstAt) unknownFirst = true;
-    }
+    else missing++;
   }
   for (const row of groups) {
+    if (groupId !== undefined && row.groupId !== groupId) continue;
     const a = entries.get(row.groupId)?.assignment;
     if (a && !a.scenarios.length) continue;
     let current = false;
@@ -128,28 +149,30 @@ export function timings({ report, registry, entries, root, snapshot }, brief = f
         if (c.assignmentHash !== row.assignmentSha256) continue;
         current = true;
       }
-      add(measure(c), c.phase === 'start');
+      add(measure(c), c);
     }
     if (!current) {
-      add(measure({ ...row, scenarioId: a?.scenarios[0]?.id,
+      add(measure({ groupId: row.groupId, attempt: row.attempt, scenarioId: a?.scenarios[0]?.id,
         phase: registry && ['ready', 'waiting'].includes(row.status) ? 'claim' : undefined }));
     }
   }
-  const reviewed = timestamp(snapshot.approvedAt);
-  if (reviewed <= snapshot.observed) approvals.add(iso(reviewed));
-  const approvedAt = approvals.size === 1 ? approvals.values().next().value : null;
-  const firstGap = issue ? 'review-required' : approvals.size > 1 ? 'approval-conflict'
+  const operation = first ? Date.parse(first.firstAt) : NaN;
+  const unknownFirst = first ? earliestUnknown <= operation : earliestUnknown < Infinity;
+  const firstGap = issue ? 'review-required' : conflict ? 'approval-conflict'
     : !measured && !missing && !pending ? 'engineering-only'
     : unknownFirst ? 'operation-missing' : !first ? 'not-started'
     : !approvedAt || !first.approvedAt ? 'approval-missing' : undefined;
-  const firstMs = firstGap ? null : timestamp(first.firstAt) - timestamp(approvedAt);
-  return { runId, approvedPlanSha256, issue, approvedAt, firstMs, ...(firstGap && { firstGap }), first, longest,
+  const firstMs = firstGap ? null : operation - Date.parse(approvedAt);
+  return { runId, approvedPlanSha256, ...(groupId !== undefined && { groupId }), issue, approvedAt, firstMs, ...(firstGap && { firstGap }), first, longest,
     measured, missing, pending, ...(attempts && { attempts }) };
 }
 
 export function reportLine({ runId, issue, approvedAt, firstMs, firstGap, first, longest, measured, missing, pending }) {
-  const safe = s => String(s).replace(/[\r\n\t|<>]/g, ' ').replace(/[/_*#[\]~`\\]/g, '\\$&');
-  const label = t => safe(t.groupId) + '/attempt-' + t.attempt + '/' + safe(t.scenarioId);
+  const safe = s => String(s ?? '未提供').replaceAll('&', '&amp;').replace(/[\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069|<>]/g, ' ').replace(/[/_*#[\]~`\\]/g, '\\$&');
+  const prefix = '- 準備耗時（' + safe(runId) + '）';
+  if (issue) return prefix + '未量測，需重審 ' + safe(issue);
+  if (!measured && !missing && !pending) return prefix + '不適用（純工程）';
+  const label = t => safe(t.groupId) + '/attempt-' + safe(t.attempt) + '/' + safe(t.scenarioId);
   const seconds = ms => (ms / 1000).toFixed(3) + ' 秒';
   const reason = { 'approval-conflict': '核准時刻不一致', 'operation-missing': '缺操作時刻',
     'approval-missing': '缺核准時刻' }[firstGap];
@@ -157,10 +180,7 @@ export function reportLine({ runId, issue, approvedAt, firstMs, firstGap, first,
     : pending && !first && !missing ? '待定' : '未量測';
   const wait = longest ? label(longest) + ' ' + safe(longest.lastPrerequisite) + ' ' +
     longest.readyAt + ' → ' + longest.firstAt + ' ' + seconds(longest.waitMs) : '未量測';
-  const prefix = '- 準備耗時（' + safe(runId) + '）';
-  if (issue) return prefix + '未量測，需重審 ' + safe(issue);
-  if (!measured && !missing && !pending) return prefix + '不適用（純工程）';
   return prefix + '核准 ' + (approvedAt ?? '未量測') + ' → 首案 ' +
     (first ? label(first) + ' ' + first.firstAt : '尚無紀錄') + '，' + duration +
-    '。已量測組最長等待 ' + wait + '。已量測 ' + measured + '，未量測 ' + missing + '，待定 ' + pending + '。';
+    '。最長已量測等待 ' + wait + '。按嘗試次數統計，已量測 ' + measured + '，未量測 ' + missing + '，待定 ' + pending + '。';
 }

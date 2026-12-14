@@ -40,7 +40,7 @@ export function initRegistry() {
   return { registryId };
 }
 
-export function readRegistry(registryId) {
+export function readRegistry(registryId, runId) {
   const dir = directory();
   if (!fs.lstatSync(dir).isDirectory()) throw Error('Invalid registry directory');
   const names = fs.readdirSync(dir, { withFileTypes: true })
@@ -48,7 +48,8 @@ export function readRegistry(registryId) {
     .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
   if (!names.length) throw Error('Empty registry');
   const claims = new Map(), writes = new Map();
-  let previous;
+  const retired = new Set();
+  let previous, headerHash;
   for (const [sequence, entry] of names.entries()) {
     const { name } = entry;
     const file = path.join(dir, name);
@@ -60,11 +61,19 @@ export function readRegistry(registryId) {
       if (event.version !== 1 || !registryId || registryId !== event.registryId) throw Error('Registry identity mismatch');
     } else {
       if (event.previous !== previous || event.sequence !== sequence || !event.claimId) throw Error('Registry history changed');
+      if (retired.has(event.claimId)) throw Error('Duplicate or closed claim');
       replay(claims, writes, event);
+      if (runId && (event.action === 'finish' || event.action === 'release') &&
+          claims.get(event.claimId).runId !== runId) {
+        // Retain the ID for replay checks and all operation keys across runs.
+        retired.add(event.claimId);
+        claims.delete(event.claimId);
+      }
     }
     previous = hash(bytes);
+    if (!sequence) headerHash = previous;
   }
-  return { claims, writes, previous, sequence: names.length, dir };
+  return { claims, writes, retired, headerHash, previous, sequence: names.length, dir };
 }
 
 export function active(claim) {
@@ -135,7 +144,35 @@ function replay(claims, writes, event) {
 // Never retry a stale decision at a new sequence number.
 export function appendEvent(registry, change) {
   const { dir, sequence, previous, claims, writes } = registry;
+  if (registry.retired?.has(change.claimId)) throw Error('Duplicate or closed claim');
   const event = { ...change, at: new Date().toISOString(), sequence, previous };
-  replay(claims, writes, event);
-  return publish(dir, sequence, event);
+  // Test the transition against only the affected state. Losing the link
+  // race must not mark a write as pending in the caller's snapshot.
+  const current = claims.get(change.claimId);
+  const pending = new Map();
+  if (current) pending.set(change.claimId, { ...current, operations: current.operations && new Set(current.operations) });
+  const keys = new Map();
+  if (writes.has(change.operation)) keys.set(change.operation, writes.get(change.operation));
+  replay(pending, keys, event);
+  checkRegistryCursor(registry);
+  if (!publish(dir, sequence, event)) return false;
+  claims.set(change.claimId, pending.get(change.claimId));
+  if (change.operation) {
+    if (keys.has(change.operation)) writes.set(change.operation, keys.get(change.operation));
+    else writes.delete(change.operation);
+  }
+  return true;
+}
+
+export function checkRegistryCursor({ dir, sequence, headerHash, previous }) {
+  // A writer may have appended while a read-only report was being assembled.
+  function matches(index, expected) {
+    const file = path.join(dir, filename(index));
+    return fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() && hash(fs.readFileSync(file)) === expected;
+  }
+  if (!fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() ||
+      !matches(sequence - 1, previous) || (sequence > 1 && !matches(0, headerHash)) ||
+      fs.lstatSync(path.join(dir, filename(sequence)), { throwIfNoEntry: false })) {
+    throw Error('Registry changed during query. Read again.');
+  }
 }

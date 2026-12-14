@@ -1,6 +1,7 @@
+import { snapshotFixture } from './fixture-snapshot.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
+import { once, EventEmitter } from 'node:events';
 import { fork, execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -25,8 +26,7 @@ function write(file, value) {
 let seed;
 function seedCheckout(repo, feature) {
   if (seed) {
-    for (const dir of seed.dirs) fs.mkdirSync(path.join(repo, dir), { recursive: true });
-    for (const [file, bytes] of seed.files) fs.writeFileSync(path.join(repo, file), bytes);
+    seed.restore(repo);
     return seed.head;
   }
   fs.mkdirSync(path.dirname(path.join(repo, feature)), { recursive: true });
@@ -38,15 +38,7 @@ function seedCheckout(repo, feature) {
   git('add', '-f', feature);
   git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'seed');
   const head = git('rev-parse', 'HEAD');
-  const dirs = [''], files = [];
-  for (const name of fs.readdirSync(repo, { recursive: true })) {
-    const file = path.join(repo, name);
-    const info = fs.lstatSync(file);
-    if (info.isDirectory()) dirs.push(name);
-    else if (info.isFile()) files.push([name, fs.readFileSync(file)]);
-    else throw Error('Unexpected entry in clean Git seed');
-  }
-  seed = { head, dirs, files };
+  seed = { head, restore: snapshotFixture(repo) };
   return head;
 }
 
@@ -436,27 +428,56 @@ test('M2 separate runs with different local IDs cannot take the same physical wr
   assert.equal(second.inspect().groups[0].reason, 'target-busy');
 });
 
+function workerReply(worker, message) {
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      worker.off('message', received);
+      worker.off('error', failed);
+      worker.off('exit', exited);
+      clearTimeout(timer);
+    };
+    const received = value => { cleanup(); resolve(value); };
+    const failed = error => { cleanup(); reject(error); };
+    const exited = code => failed(Error('Claim worker exited before replying: ' + code));
+    const timer = setTimeout(() => failed(Error('Claim worker timed out')), 30000);
+    worker.once('message', received);
+    worker.once('error', failed);
+    worker.once('exit', exited);
+    if (message) worker.send(message, error => { if (error) failed(error); });
+  });
+}
+
 test('M2 two-process claim race grants exactly one reservation per round', { timeout: 180000 }, async t => {
   const f = coordinated(t);
   const workers = await Promise.all([0, 1].map(async () => {
     const worker = fork(fileURLToPath(new URL('./run-claim-worker.mjs', import.meta.url)), [], {
       execArgv: [], windowsHide: true,
     });
-    t.after(() => worker.kill());
-    await once(worker, 'message');
+    t.after(async () => {
+      if (worker.exitCode !== null || worker.signalCode !== null) return;
+      const exit = once(worker, 'exit');
+      worker.kill();
+      await exit;
+    });
+    assert.equal(await workerReply(worker), 'ready');
     return worker;
   }));
   const rounds = process.env.BDD_CLAIM_STRESS === '1' ? 100 : 2;
   for (let i = 0; i < rounds; i++) {
-    f.initialize(path.join(f.root, 'round-' + i));
-    const results = await Promise.all(workers.map(async worker => {
-      const reply = once(worker, 'message');
-      worker.send({ dir: process.env.BDD_RUN_REGISTRY_DIR, args: f.args('claim', 1) });
-      return (await reply)[0];
-    }));
+    if (i) {
+      process.env.BDD_RUN_REGISTRY_DIR = path.join(f.root, 'round-' + i);
+      Object.assign(f.state.coordination, initRegistry());
+      write(f.snapshot, f.state);
+    }
+    const message = { dir: process.env.BDD_RUN_REGISTRY_DIR, args: f.args('claim', 1) };
+    const results = await Promise.all(workers.map(worker => workerReply(worker, message)));
     assert.equal(results.filter(r => r.won).length, 1, JSON.stringify(results));
     assert.match(results.find(r => !r.won).error, /Registry changed|claimed/);
-    assert.equal(f.registry().sequence, 2);
+    const winner = results.find(r => r.won);
+    const registry = f.registry();
+    assert.equal(registry.sequence, 2);
+    assert.equal(winner.sequence, 1);
+    assert.equal(registry.claims.get(winner.claimId).assignmentHash, f.state.groups[1].assignmentSha256);
   }
 });
 
@@ -973,4 +994,331 @@ test('B10 restored checkouts isolate config, HEAD, index and tracked scenario co
     assert.equal(f.inspect().groups[0].status, 'ready');
     assert.equal(hash(path.join(f.folder(f.assignments[0]), 'assignment.json')), f.state.groups[0].assignmentSha256);
   }
+});
+
+
+test('C1 read-only output rechecks snapshots and registry changes during replay', t => {
+  const f = coordinated(t);
+  const read = fs.readFileSync;
+  const { dir } = f.registry();
+  let mutate = () => fs.appendFileSync(f.snapshot, ' ');
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    const data = read(file, ...args);
+    if (file === path.join(dir, '000000000000.json')) mutate();
+    return data;
+  });
+  assert.throws(f.inspect, /Run changed/);
+  mutate = () => write(path.join(dir, '000000000001.json'), {});
+  assert.throws(f.inspect, /Registry changed/);
+});
+
+
+test('C2 scoped replay drops foreign closed claims but retains operations, active locks and duplicate guards', t => {
+  const f = coordinated(t);
+  const { claimId } = f.call('claim', 1);
+  const flags = ['--claim-id', claimId], operation = '3'.repeat(64);
+  f.call('start', 1, ...flags);
+  f.call('begin-write', 1, ...flags, '--resource', 'order', '--operation', operation);
+  const dir = f.folder(f.writer), evidence = 'check.json';
+  write(path.join(dir, 'write-' + operation + '.json'), { claimId, operation, evidence, checked: true,
+    outcome: 'committed', evidenceSha256: write(path.join(dir, evidence), { matches: 1 }) });
+  f.call('resolve-write', 1, ...flags);
+  const reader = f.call('claim', 0);
+  f.complete();
+  f.call('finish', 1, ...flags);
+  const other = readRegistry(f.state.coordination.registryId, 'another');
+  assert.equal(other.claims.size, 1);
+  assert.ok(other.claims.get(reader.claimId).locks.length);
+  assert.ok(other.retired.has(claimId));
+  assert.equal(other.writes.get(operation), 'committed');
+  assert.equal(other.previous, f.registry().previous);
+  assert.equal(f.registry().claims.size, 2);
+});
+
+
+test('C3 write reconciliation rejects stale or circular receipts without losing the pending operation', t => {
+  const f = coordinated(t);
+  const flags = ['--claim-id', f.call('claim', 1).claimId];
+  const operation = '4'.repeat(64);
+  f.call('start', 1, ...flags);
+  f.call('begin-write', 1, ...flags, '--resource', 'order', '--operation', operation);
+  const folder = f.folder(f.writer), file = path.join(folder, 'assignment.json');
+  const proof = { claimId: flags[1], operation, checked: true, outcome: 'committed',
+    evidence: 'lookup.json', evidenceSha256: write(path.join(folder, 'lookup.json'), { matches: 1 }) };
+  const resolve = patch => {
+    write(path.join(folder, 'write-' + operation + '.json'), { ...proof, ...patch });
+    f.call('resolve-write', 1, ...flags);
+  };
+  for (const patch of [{ runId: 'other' }, { groupId: 'x' }, { attempt: 2 }, { evidenceSha256: 'bad' }]) {
+    assert.throws(() => resolve(patch), /not verified/);
+  }
+  assert.throws(() => resolve({ evidence: 'assignment.json', evidenceSha256: hash(file) }), /independent/);
+  fs.appendFileSync(file, ' ');
+  assert.throws(() => resolve({}), /assignment changed/);
+  assert.equal(f.registry().writes.get(operation), 'pending');
+  f.save();
+  resolve({});
+});
+
+
+test('C4 browser resources stay exclusive without a registry and malformed identities fail early', t => {
+  const f = fixture(t);
+  const [a, b] = f.assignments;
+  b.browser.isolationId = ' PRODUCT ';
+  f.save();
+  assert.equal(f.inspect().groups[0].reason, 'browser-conflict');
+  b.browser.isolationId = 'create';
+  for (const item of [a, b]) {
+    item.resources.push({ id: 'profile', type: 'browser', owner: 'main', access: 'shared-read' });
+  }
+  f.state.groups[0].readyResources.push('profile');
+  f.save();
+  assert.equal(f.inspect().groups[0].reason, 'resource-conflict');
+  a.resources.at(-1).owner = ' ';
+  f.save();
+  assert.throws(f.inspect, /resource owner/);
+  a.resources.at(-1).id = ' profile ';
+  f.save();
+  assert.throws(f.inspect, /resource ID/);
+});
+
+
+test('C5 unknown groups and stale assignment receipts skip result reads', t => {
+  const f = coordinated(t);
+  f.complete();
+  const result = path.join(f.folder(f.writer), 'result.json');
+  const read = fs.readFileSync;
+  let reads = 0;
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (file === result) reads++;
+    return read(file, ...args);
+  });
+  for (const action of ['next', 'status']) assert.throws(() => f.query(action, '--group', 'absent'), /Unknown group/);
+  assert.throws(() => f.query('summary', '--role', 'worker', '--group', 'absent'), /Unknown group/);
+  assert.throws(() => f.query('claim', '--group', 'product', '--assignment-sha256', '0'.repeat(64)), /Stale assignment/);
+  assert.equal(reads, 0);
+});
+
+
+test('C6 scoped timing includes only the selected group, also in brief mode', t => {
+  const f = coordinated(t);
+  f.state.approvedAt = f.state.observedAt;
+  f.state.groups[0].prerequisites = [{ id: 'catalog', at: f.state.observedAt }];
+  f.save();
+  const { claimId } = f.call('claim', 0);
+  f.call('start', 0, '--claim-id', claimId);
+  f.call('first-operation', 0, '--claim-id', claimId, '--at', new Date().toISOString());
+  const { attempts, ...metrics } = f.query('timing', '--group', 'product');
+  assert.equal(attempts.length, 1);
+  assert.equal(metrics.groupId, 'product');
+  assert.equal(metrics.measured, 1);
+  assert.equal(metrics.pending, 0);
+  assert.deepEqual(f.query('timing', '--group', 'product', '--brief'), metrics);
+  const waiting = f.query('timing', '--group', 'read');
+  assert.equal(waiting.pending, 1);
+  assert.equal(waiting.first, null);
+  assert.doesNotMatch(JSON.stringify(waiting), /catalog|OR-01/);
+  assert.equal(f.query('timing').attempts.length, 3);
+  assert.throws(() => f.query('timing', '--group', 'unknown'), /Unknown group/);
+  assert.throws(() => f.query('report', '--group', 'product'), /run report/);
+});
+
+
+test('C7 only an earlier or uncertain missing operation blocks a known first time', async () => {
+  const { timings } = await import('../scripts/lib/run-insights.mjs');
+  const base = { runId: 'r', root: 'x', planHash: 'p', attempt: 1, phase: 'start',
+    approvedAt: '2026-01-01T00:00:00Z', readyAt: '2026-01-01T00:00:01Z' };
+  const a = { ...base, groupId: 'a', firstAt: '2026-01-01T00:00:03Z' };
+  const b = { ...base, groupId: 'b', startedAt: '2026-01-01T00:00:04Z' };
+  const ctx = { ...base, report: { runId: 'r', approvedPlanSha256: 'p', groups: [b, a] },
+    registry: { claims: new Map([[1, a], [2, b]]) }, snapshot: {}, entries: new Map() };
+  assert.equal(timings(ctx).firstMs, 3000);
+  b.phase = 'finish';
+  assert.equal(timings(ctx).firstMs, 3000);
+  assert.equal(timings(ctx).missing, 1);
+  b.startedAt = a.firstAt;
+  assert.equal(timings(ctx).firstGap, 'operation-missing');
+  delete b.startedAt;
+  assert.equal(timings(ctx).firstMs, null);
+  b.phase = 'interrupt';
+  assert.equal(timings(ctx).firstMs, 3000);
+  a.startedAt = '2026-01-01T00:00:04Z';
+  assert.equal(timings(ctx).firstMs, null);
+});
+
+
+test('C8 active groups omitted from replacement plans suspend claims and flag manual reconciliation', async () => {
+  const { overlay, recovery } = await import('../scripts/lib/run-coordination.mjs');
+  const coordination = { version: 1, allParticipants: true };
+  const pending = { runId: 'r', groupId: 'old', root: '/original', phase: 'start', locks: [] };
+  const registry = { claims: new Map([[1, pending]]) };
+  const context = { root: '/original', report: { runId: 'r', groups: [{ groupId: 'new', status: 'ready' }] },
+    coordination, entries: new Map() };
+  overlay(context, registry);
+  assert.equal(context.report.coordinationEnabled, false);
+  assert.equal(recovery(context.report.groups[0], false).action, 'verify-participants');
+  context.report.groups.push({ groupId: ' NEW ' });
+  assert.throws(() => overlay(context, registry), /Ambiguous/);
+  context.report.groups = [{ groupId: 'old', status: 'ready' }];
+  context.root = '/other';
+  overlay(context, registry);
+  assert.equal(context.report.groups[0].reason, 'claim-drift');
+  assert.equal(context.report.coordinationEnabled, false);
+});
+
+
+test('C9 competing appends and replaced tails cannot change the losing snapshot', async t => {
+  const { appendEvent } = await import('../scripts/lib/run-registry.mjs');
+  const f = coordinated(t);
+  const { claimId } = f.call('claim', 1);
+  f.call('start', 1, '--claim-id', claimId);
+  const stale = f.registry();
+  const operation = '5'.repeat(64);
+  const event = { claimId, action: 'begin-write', operation };
+  f.call('claim', 0);
+  assert.throws(() => appendEvent(stale, event), /Registry changed/);
+  assert.equal(stale.claims.get(claimId).pending, null);
+  assert.equal(stale.writes.size, 0);
+  const fresh = f.registry();
+  for (const index of [0, fresh.sequence - 1]) {
+    const file = path.join(fresh.dir, String(index).padStart(12, '0') + '.json');
+    const original = fs.readFileSync(file);
+    fs.appendFileSync(file, ' ');
+    assert.throws(() => appendEvent(fresh, event), /Registry changed/);
+    fs.writeFileSync(file, original);
+  }
+  assert.equal(f.registry().sequence, fresh.sequence);
+});
+
+
+test('C10 worker exits, IPC failures and normal replies remove every listener', async () => {
+  const worker = new EventEmitter();
+  const clean = () => assert.deepEqual(worker.eventNames(), []);
+  const exited = workerReply(worker);
+  worker.emit('exit', 3);
+  await assert.rejects(exited, /exited before replying: 3/);
+  clean();
+  worker.send = (message, cb) => cb(Error('IPC closed'));
+  await assert.rejects(workerReply(worker, {}), /IPC closed/);
+  clean();
+  const ready = workerReply(worker);
+  worker.emit('message', 'ready');
+  assert.equal(await ready, 'ready');
+  clean();
+});
+
+
+test('D1 snapshot preserves binary data and empty folders without merging checkouts', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-copy-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
+  const dest = path.join(root, 'copy');
+  fs.mkdirSync(path.join(root, 'empty'));
+  fs.writeFileSync(path.join(root, 'data'), Buffer.from([0, 255]));
+  const restore = snapshotFixture(root);
+  fs.writeFileSync(path.join(root, 'data'), 'edited');
+  restore(dest);
+  assert.throws(() => restore(dest), { code: 'EEXIST' });
+  assert.deepEqual(fs.readdirSync(path.join(dest, 'empty')), []);
+  assert.deepEqual(fs.readFileSync(path.join(dest, 'data')), Buffer.from([0, 255]));
+  fs.symlinkSync(dest, path.join(root, 'link'), 'junction');
+  assert.throws(() => snapshotFixture(root), /Unexpected fixture entry/);
+});
+
+
+test('D6 unscoped data writers wait before claiming without delaying readers', t => {
+  const f = coordinated(t);
+  f.writer.dataScope = [];
+  f.save();
+  const row = f.query('next', '--group', 'create', '--brief');
+  assert.equal(row.reason, 'data-scope');
+  assert.equal(row.group.resource, 'order');
+  assert.equal(f.query('next').next.groupId, 'product');
+  assert.throws(() => f.call('claim', 1), /data-scope/);
+  assert.equal(f.registry().claims.size, 0);
+  f.writer.dataScope = ['ORDER'];
+  f.save();
+  assert.ok(f.call('claim', 1).claimId);
+});
+
+
+test('D7 invalid timing skips only the affected claimant and keeps earlier reservations stable', t => {
+  const f = coordinated(t);
+  const p = { id: 'api', at: f.state.observedAt };
+  f.state.groups[0].prerequisites = [p, { ...p, id: ' api ' }];
+  f.save();
+  assert.equal(f.query('next').next.groupId, 'create');
+  assert.equal(f.query('status').groups[0].reason, 'prerequisite-timing');
+  assert.throws(() => f.call('claim', 0), /prerequisite-timing/);
+  f.state.groups[0].prerequisites = [p];
+  f.state.approvedAt = f.state.validUntil;
+  f.save();
+  assert.equal(f.query('next').next, null);
+  f.state.approvedAt = p.at;
+  f.save();
+  const { claimId } = f.call('claim', 0);
+  f.state.groups[0].prerequisites = [];
+  f.save();
+  f.call('start', 0, '--claim-id', claimId);
+  assert.equal(f.registry().claims.get(claimId).readyAt, p.at);
+});
+
+
+test('D8 limited recovery preserves totals, urgent rows and default order', t => {
+  const f = coordinated(t);
+  const { claimId } = f.call('claim', 1);
+  f.call('start', 1, '--claim-id', claimId);
+  f.call('begin-write', 1, '--claim-id', claimId, '--resource', 'order', '--operation', 'e'.repeat(64));
+  const args = ['resume', '--preview', '--brief'];
+  const all = f.query(...args);
+  const short = f.query(...args, '--limit', '1');
+  assert.deepEqual(short.actions, all.actions);
+  assert.equal(short.preview[0].action, 'verify-write');
+  assert.equal(all.preview[0].groupId, 'product');
+  assert.equal(short.omitted, all.preview.length - 1);
+  assert.equal(all.omitted, undefined);
+  assert.equal(f.query(...args, '--limit', '9').omitted, 0);
+  assert.ok(JSON.stringify(short).length < JSON.stringify(all).length);
+  for (const invalid of ['0', '-1', '2.2', '1e3', '9007199254740992']) {
+    assert.throws(() => f.query(...args, '--limit=' + invalid), /limit/);
+  }
+  assert.throws(() => f.query('status', '--limit', '1'), /limit/);
+  assert.throws(() => f.query(...args, '--limit=1', '--limit=2'), /limit/);
+});
+
+
+test('D9 report stays on one line with control characters and identifies retry counts', async () => {
+  const { reportLine } = await import('../scripts/lib/run-insights.mjs');
+  const first = { groupId: 'a\u2028b\u202ec|<x>', attempt: 2, scenarioId: 'A&NewLine;B',
+    readyAt: '2026-01-01T00:00:00Z', firstAt: '2026-01-01T00:00:01Z', waitMs: 1000 };
+  const data = { runId: 'id\u0000\u0085\n', firstMs: 1000, first, longest: first, measured: 2, pending: 0, missing: 1 };
+  const line = reportLine(data);
+  assert.doesNotMatch(line, /[\x00-\x1f\u0085\u2028\u202e|<>]|undefined/);
+  assert.match(line, /A&amp;NewLine;B/);
+  assert.match(line, /未提供.*1\.000 秒/);
+  assert.match(line, /嘗試次數.*已量測 2，未量測 1/);
+  assert.doesNotMatch(reportLine({ ...data, issue: 'review\u2029x' }), /\u2029|attempt/);
+});
+
+
+test('D10 canonical UTC costs one parse and conflicting approvals stay unresolved', async t => {
+  const { timestamp, timings } = await import('../scripts/lib/run-insights.mjs');
+  const at = '2024-02-29T00:00:00.000Z';
+  const parse = t.mock.method(Date, 'parse');
+  assert.ok(Number.isFinite(timestamp(at)));
+  assert.equal(parse.mock.callCount(), 1);
+  parse.mock.restore();
+  assert.ok(Number.isNaN(timestamp('2025-02-29T00:00:00.000Z')));
+  assert.equal(timestamp(at), timestamp('2024-02-29T08:00:00+08:00'));
+  const row = { groupId: 'g', attempt: 3, assignmentSha256: 'a' };
+  const claims = new Map([at, '2024-02-29T00:00:01Z', at].map((approvedAt, index) => [index,
+    { ...row, attempt: index + 1, root: 'dir', runId: 'r', planHash: 'p', assignmentHash: 'a',
+      approvedAt, readyAt: '2024-02-29T00:00:02Z', firstAt: '2024-02-29T00:00:03Z' }]));
+  const ctx = { root: 'dir', snapshot: {}, entries: new Map(), registry: { claims },
+    report: { runId: 'r', approvedPlanSha256: 'p', groups: [row] } };
+  const { attempts, ...metrics } = timings(ctx);
+  assert.deepEqual(timings(ctx, true), metrics);
+  assert.equal(attempts.length, 3);
+  assert.equal(metrics.firstGap, 'approval-conflict');
+  assert.equal(metrics.approvedAt, null);
+  assert.equal(metrics.measured, 3);
 });

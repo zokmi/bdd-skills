@@ -1,5 +1,6 @@
 import { fileURLToPath } from 'node:url';
-import { after, test } from 'node:test';
+import { test } from 'node:test';
+import { copyEmptyGitDir } from './empty-git-fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -39,7 +40,6 @@ async function invokeCli(t, args, trace) {
   }
 }
 
-let moduleSeed;
 test('dot-prefixed Git path spelling keeps literal backslashes and falls back for Windows input', () => {
   const names = new Set(['src/item', 'src\\item', 'dir/a\\b']);
   assert.equal(sourcePath('././src\\item', names), 'src\\item');
@@ -88,21 +88,13 @@ test('literal mappings remain file-specific across cached directory hits and bri
   assert.equal(checks, 0, 'coverage with a known subtree does not need filename regexes');
 });
 
-after(() => {
-  if (moduleSeed) fs.rmSync(moduleSeed, { recursive: true, force: true, maxRetries: 3 });
-});
-
 function initModuleRepo(repo) {
-  if (!moduleSeed) {
-    moduleSeed = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-module-seed-'));
-    const git = (...args) => execFileSync('git', ['-C', moduleSeed, ...args]);
-    git('init', '-q', '--template=');
-    fs.appendFileSync(path.join(moduleSeed, '.git/config'), [
-      '[core]', '\tautocrlf = false', '[maintenance]', '\tauto = false',
-      '[user]', '\tname = Fixture', '\temail = fixture@example.invalid', '',
-    ].join('\n'));
-  }
-  fs.cpSync(path.join(moduleSeed, '.git'), path.join(repo, '.git'), { recursive: true, verbatimSymlinks: true });
+  copyEmptyGitDir(repo);
+  fs.appendFileSync(path.join(repo, '.git/config'), [
+    '[core]', '\tautocrlf = false', '[maintenance]', '\tauto = false',
+    '[user]', '\tname = Fixture', '\temail = fixture@example.invalid',
+    '[commit]', '\tgpgsign = false', '',
+  ].join('\n'));
 }
 
 test('Git path readers preserve checkout whitespace and NUL-delimited names', t => {
@@ -877,12 +869,11 @@ test('mixed Feature line endings preserve scenario locations and fenced content 
   assert.equal(incomplete.requiresFullFeature, true);
 });
 
-test('compact module lint round-trips ordered diagnostics and preserves exit status', t => {
+test('compact module lint round-trips ordered diagnostics and preserves exit status', async t => {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-compact-lint-'));
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
   initModuleRepo(repo);
-  const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
-  const run = (...args) => spawnSync(process.execPath, [cli, 'modules', '--repo', repo, ...args], { encoding: 'utf8' });
+  const run = (...args) => invokeCli(t, ['modules', '--repo', repo, ...args]);
   let empty;
   t.mock.method(console, 'log', value => { empty = JSON.parse(value); });
   assert.equal(modulesCommand(['--repo', repo, '--lint', '--compact']), 0);
@@ -897,7 +888,7 @@ test('compact module lint round-trips ordered diagnostics and preserves exit sta
     fs.writeFileSync(path.join(dir, '查詢.feature'), '@OR-01\nScenario: 查詢\n');
   }
   fs.writeFileSync(path.join(root, 'orphan.feature'), 'Feature: Orphan\n');
-  const grouped = run('--lint', '--compact');
+  const grouped = await run('--lint', '--compact');
   assert.equal(grouped.status, 1, grouped.stderr);
   const index = moduleIndex(repo);
   const problems = lint(index);
@@ -957,7 +948,7 @@ test('compact module lint round-trips ordered diagnostics and preserves exit sta
   assert.deepEqual(empty.outsideModules, [{ module: 'returns', problemCount: missingTags }]);
   assert.equal(empty.problemCount, 0);
   assert.deepEqual(empty.problemGroups, []);
-  const invalid = run('--path', 'src/file.js', '--compact');
+  const invalid = await run('--path', 'src/file.js', '--compact');
   assert.equal(invalid.status, 2);
   assert.match(invalid.stderr, /--lint/);
   assert.equal(invalid.stdout, '');
@@ -2213,4 +2204,17 @@ test('preview binds expected revision independently of a correct digest', t => {
     assert.equal(read(data.head.toUpperCase()),0);
   }
   assert.equal(log.mock.callCount(),2);
+});
+
+
+test('D5 module repos preserve prewritten files and disable implicit commit signing', t => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-module-copy-'));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true, maxRetries: 3 }));
+  fs.writeFileSync(path.join(repo, 'existing'), 'keep');
+  initModuleRepo(repo);
+  assert.equal(fs.readFileSync(path.join(repo, 'existing'), 'utf8'), 'keep');
+  const config = execFileSync('git', ['-C', repo, 'config', '--local', '--list'], { encoding: 'utf8' });
+  for (const line of ['commit.gpgsign=false', 'maintenance.auto=false', 'core.autocrlf=false', 'user.name=Fixture']) {
+    assert.ok(config.split(/\r?\n/).includes(line));
+  }
 });

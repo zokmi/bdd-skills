@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { after } from 'node:test';
+import { snapshotFixture } from './fixture-snapshot.mjs';
 import { fileURLToPath } from 'node:url';
 import { verificationCommand } from '../scripts/lib/verification.mjs';
 
@@ -40,7 +40,7 @@ function gitIn(repo, ...args) {
 }
 
 let seed;
-after(() => { if (seed) removeDirectory(seed.repo); });
+
 
 function repositorySeed() {
   if (seed) return seed;
@@ -56,22 +56,21 @@ function repositorySeed() {
     fs.writeFileSync(path.join(repo, 'readme'), 'base\n');
     gitIn(repo, 'add', '.');
     gitIn(repo, 'commit', '-qm', 'base');
-    seed = { repo, base: gitIn(repo, 'rev-parse', 'HEAD') };
+    seed = { restore: snapshotFixture(repo), base: gitIn(repo, 'rev-parse', 'HEAD') };
     return seed;
-  } catch (error) {
+  } finally {
     removeDirectory(repo);
-    throw error;
   }
 }
 
 export function fixture(t) {
-  const { repo: source, base } = repositorySeed();
+  const { restore, base } = repositorySeed();
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-verify-'));
   t.after(() => removeDirectory(temp));
   const repo = path.join(temp, 'repo');
   const output = path.join(temp, 'output');
   // Each case can change its own refs, index, config and object database.
-  fs.cpSync(source, repo, { recursive: true, verbatimSymlinks: true });
+  restore(repo);
   fs.mkdirSync(output);
   const git = (...args) => gitIn(repo, ...args);
   const args = (...extra) => [cli, 'verification', '--dir', output, ...extra];

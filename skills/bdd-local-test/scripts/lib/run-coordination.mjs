@@ -1,10 +1,10 @@
-import { claimTiming, timestamp } from './run-insights.mjs';
+import { timestamp } from './run-insights.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { requireUniqueReceiptOptions } from './receipt-options.mjs';
-import { parseContractJson, parseContract } from './parallel-contracts.mjs';
+import { exclusiveResource, parseContractJson, parseContract } from './parallel-contracts.mjs';
 import { artifact } from './summary-evidence.mjs';
 import { active, checkTransition, appendEvent, hash, initRegistry, readRegistry } from './run-registry.mjs';
 
@@ -30,7 +30,7 @@ function locksFor(a, config) {
     const target = config.targets && !Array.isArray(config.targets) && typeof config.targets === 'object' && Object.hasOwn(config.targets, r.id) && config.targets[r.id];
     if (typeof target !== 'string' || !target.trim()) throw Error('Missing shared target: ' + r.id);
     const version = r.type === 'service' ? (serviceVersion ??= identity(a.target.serviceVersion)) : null;
-    const exclusive = r.access === 'exclusive-write' || r.type === 'browser';
+    const exclusive = exclusiveResource(r);
     add(identity('target', lower(target)), exclusive, version);
     add(identity('local', a.runId, lower(r.id)), exclusive, version);
   }
@@ -82,12 +82,22 @@ function mark(row, reason, status = 'waiting') {
   Object.assign(row, { status, reason });
 }
 
-export function overlay(context, registry = readRegistry(context.coordination.registryId), candidate, candidateLocks) {
+export function overlay(context, registry = readRegistry(context.coordination.registryId, context.report.runId), candidate, candidateLocks) {
   const { report, entries, coordination } = context;
   const { runId, groups } = report;
   const { held, latest, reserve, conflict } = reservationIndex(registry, runId);
   const coordinated = coordination.version === 1 && coordination.allParticipants === true;
+  const groupKeys = new Set();
+  for (const row of groups) {
+    const id = lower(row.groupId);
+    if (!id || groupKeys.has(id)) throw Error('Ambiguous coordination group ID');
+    groupKeys.add(id);
+  }
+  // A replacement plan can omit a group that is still active on the original plan.
   let mixed = !coordinated;
+  for (const [id, claim] of held) {
+    if (!groupKeys.has(id) || (context.root && claim.root !== context.root)) mixed = true;
+  }
   for (const row of groups) {
     const key = lower(row.groupId);
     const current = held.get(key);
@@ -99,7 +109,8 @@ export function overlay(context, registry = readRegistry(context.coordination.re
       row.phase = current.phase;
       row.claimedAttempt = current.attempt;
       if (current.pending) row.pendingOperation = current.pending;
-      if (current.assignmentHash !== row.assignmentSha256 || current.planHash !== report.approvedPlanSha256 ||
+      if ((context.root && current.root !== context.root) || current.groupId !== row.groupId ||
+          current.assignmentHash !== row.assignmentSha256 || current.planHash !== report.approvedPlanSha256 ||
           current.attempt !== row.attempt || report.issue || !coordinated ||
           JSON.stringify(current.locks) !== JSON.stringify(locksFor(entries.get(row.groupId).assignment, coordination))) {
         mixed = true;
@@ -112,7 +123,8 @@ export function overlay(context, registry = readRegistry(context.coordination.re
         mark(row, current.phase === 'claim' ? 'claimed' : 'active', 'running');
       }
     } else if (previous && previous.attempt >= row.attempt) {
-      if (previous.phase !== 'finish' || previous.attempt !== row.attempt ||
+      if ((context.root && previous.root !== context.root) || previous.groupId !== row.groupId ||
+          previous.phase !== 'finish' || previous.attempt !== row.attempt ||
           previous.planHash !== report.approvedPlanSha256 || !row.released || !coordinated ||
           previous.assignmentHash !== row.assignmentSha256 ||
           previous.resultHash !== row.resultSha256 || row.status !== 'completed' ||
@@ -127,6 +139,7 @@ export function overlay(context, registry = readRegistry(context.coordination.re
       if (a) reserve({ locks: locksFor(a, coordination), groupId: row.groupId });
     }
   }
+  report.coordinationEnabled = !mixed && !report.issue;
   const completed = new Set(groups.filter(g => g.status === 'completed').map(g => g.groupId));
   for (const row of groups) {
     if (row.status !== 'ready') continue;
@@ -155,6 +168,7 @@ export function recovery(row, enabled) {
     : phase === 'interrupt' ? 'confirm-stop'
     : reason === 'confirm-result' ? 'check-result-and-release'
     : claimId ? (status === 'running' ? 'contact-owner' : 'verify-owner-and-version')
+    : reason === 'mixed-participants' ? 'verify-participants'
     : reason === 'new-attempt-required' ? 'review-before-retry'
     : ['review-required', 'plan-changed'].includes(reason) ? 'review-plan'
     : ({ completed: 'retain', ready: enabled ? 'check-and-claim' : 'manual-review', running: 'contact-owner',
@@ -168,12 +182,16 @@ function savedProof(claim, filename) {
   return { proof: parseContractJson(bytes, file), proofHash: hash(bytes) };
 }
 
-function confirmRelease(claim) {
-  const { proof, proofHash } = savedProof(claim, 'resource-release.json');
+function originalAssignment(claim) {
   const file = artifact(claim.root, path.join(claim.folder, 'assignment.json'), true);
   const assignmentBytes = fs.readFileSync(file);
   if (hash(assignmentBytes) !== claim.assignmentHash) throw Error('Original assignment changed');
-  const a = parseContract(assignmentBytes, file, 'assignment');
+  return parseContract(assignmentBytes, file, 'assignment');
+}
+
+function confirmRelease(claim) {
+  const { proof, proofHash } = savedProof(claim, 'resource-release.json');
+  const a = originalAssignment(claim);
   const resultFile = artifact(claim.root, path.join(claim.folder, 'result.json'), true);
   const resultBytes = fs.readFileSync(resultFile);
   const result = parseContract(resultBytes, resultFile, 'result');
@@ -205,11 +223,19 @@ function resolveWrite(claim) {
   const { proof, proofHash } = savedProof(claim, 'write-' + claim.pending + '.json');
   if (proof?.claimId !== claim.claimId || proof.operation !== claim.pending ||
       proof.checked !== true || !['committed', 'absent'].includes(proof.outcome) ||
-      typeof proof.evidence !== 'string' || !proof.evidence.trim()) throw Error('Write outcome not verified');
-  const evidence = artifact(path.join(claim.root, claim.folder), proof.evidence, true, true);
+      typeof proof.evidence !== 'string' || !proof.evidence.trim() ||
+      typeof proof.evidenceSha256 !== 'string' || !digest.test(proof.evidenceSha256) ||
+      ['runId', 'groupId', 'attempt'].some(k => Object.hasOwn(proof, k) && proof[k] !== claim[k])) throw Error('Write outcome not verified');
+  if (proof.outcome === 'absent' && claim.phase !== 'interrupt') throw Error('Confirm stop before accepting absence');
+  if (proof.outcome === 'committed') originalAssignment(claim);
+  const folder = path.join(claim.root, claim.folder);
+  const evidence = artifact(folder, proof.evidence, true, true);
+  if (path.dirname(evidence) === folder &&
+      /^(?:assignment|result|resource-release|write-[0-9a-f]{64})\.json$/i.test(path.basename(evidence))) {
+    throw Error('Expected independent lookup evidence');
+  }
   if (hash(fs.readFileSync(evidence)) !== proof.evidenceSha256) throw Error('Write evidence changed');
   if (proof.outcome === 'absent') {
-    if (claim.phase !== 'interrupt') throw Error('Confirm stop before accepting absence');
     return { operation: claim.pending, outcome: proof.outcome, proofHash, stop: confirmRelease(claim) };
   }
   return { operation: claim.pending, outcome: proof.outcome, proofHash };
@@ -219,6 +245,8 @@ function transition(action, values, loadRun) {
   const { dir, group, 'run-id': runId, 'claim-id': id } = values;
   if (action === 'claim' && !digest.test(values['assignment-sha256'])) throw Error('Invalid assignment SHA-256');
   if (action === 'begin-write' && !digest.test(values.operation)) throw Error('Invalid operation SHA-256');
+  const at = action === 'first-operation' ? timestamp(values.at) : undefined;
+  if (action === 'first-operation' && !Number.isFinite(at)) throw Error('Invalid operation timestamp');
   const root = fs.realpathSync.native(dir);
   const stateFile = path.join(root, 'run-state.json');
   const bytes = readStateBytes(stateFile);
@@ -229,7 +257,7 @@ function transition(action, values, loadRun) {
   }
   if (snapshot?.contractVersion !== 1 || snapshot.runId !== runId ||
       typeof snapshot.coordination?.registryId !== 'string' || !snapshot.coordination.registryId.trim()) throw Error('M2 registry binding required');
-  const registry = readRegistry(snapshot.coordination.registryId);
+  const registry = readRegistry(snapshot.coordination.registryId, runId);
   const claim = registry.claims.get(id);
   if (action !== 'claim' && (!claim || claim.root !== root || claim.runId !== runId || claim.groupId !== group)) {
     throw Error('Claim does not belong to this run and group');
@@ -238,15 +266,14 @@ function transition(action, values, loadRun) {
   if (claim) checkTransition(claim, action, registry.writes, values.operation);
   const event = { action, claimId: id ?? randomUUID() };
   if (action === 'first-operation') {
-    const at = timestamp(values.at);
-    if (!Number.isFinite(at)) throw Error('Invalid operation timestamp');
     event.firstAt = new Date(at).toISOString();
   } else if (action === 'release') {
     Object.assign(event, confirmRelease(claim));
   } else if (action === 'resolve-write') {
     Object.assign(event, resolveWrite(claim));
   } else if (action !== 'interrupt') {
-    const context = loadRun(root, runId, action === 'begin-write' ? group : undefined, { bytes, snapshot });
+    const context = loadRun(root, runId, action === 'begin-write' ? group : undefined,
+      { bytes, snapshot, expectedHash: values['assignment-sha256'] }, group);
     const { coordination, report, entries } = context;
     if (coordination?.registryId !== snapshot.coordination.registryId || report.issue ||
         coordination.version !== 1 || coordination.allParticipants !== true) throw Error('Recheck plan and M2 participation');
@@ -264,8 +291,7 @@ function transition(action, values, loadRun) {
       overlay(context, registry, claim, { groupId: group, locks });
       if (row.status !== 'ready') throw Error('Not ready: ' + row.reason);
       if (action === 'claim') {
-        if (values['assignment-sha256'] !== row.assignmentSha256) throw Error('Stale assignment receipt');
-        Object.assign(event, claimTiming(context.snapshot, assignment), { runId, groupId: group, attempt: row.attempt,
+        Object.assign(event, entries.get(group).timing, { runId, groupId: group, attempt: row.attempt,
           planHash: report.approvedPlanSha256, assignmentHash: row.assignmentSha256, locks,
           root, folder: path.relative(root, path.dirname(file)) });
       }
@@ -278,7 +304,7 @@ function transition(action, values, loadRun) {
         event.operation = values.operation;
       }
     }
-    if (Date.now() >= context.snapshot.expires) throw Error('Observation expired');
+    context.verify();
   }
   if (!fullCheck && !bytes.equals(readStateBytes(stateFile))) throw Error('Run changed during transition');
   if (!appendEvent(registry, event)) throw Error('Registry changed. Recheck run status before continuing.');
