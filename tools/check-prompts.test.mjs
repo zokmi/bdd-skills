@@ -252,3 +252,30 @@ test('UI and resource handoff routes charge conditional guides once and keep wor
   assert.equal(old.resourceHandoff, old.readiness);
   assert.throws(() => measure(docs, false, false, meter), /Missing prompt/);
 });
+
+test('dispatch routes charge the requested generator and keep checks independent', () => {
+  const docs = new Map(originals);
+  const ref = name => 'skills/bdd-local-test/references/' + name + '.md';
+  const { totals, sizes } = measure(docs, false, false, meter);
+  const common = totals.dispatchEntry + totals.dispatchCheck + totals.handoff;
+  const contract = docs.get(ref('parallel-bdd-contract'));
+  assert.match(contract, /--assignment.*[\s\S]*issueCount.*approvedPlan.sha256/);
+  assert.doesNotMatch(contract, /--templates?\b/);
+  assert.match(docs.get(ref('dispatch-batch')), /--templates .*--dispatch-order .*--output-dir/);
+  assert.match(docs.get(ref('dispatch-single')), /--template .*--output /);
+  assert.match(docs.get(ref('run-needs')), /--affected-limit/);
+  assert.equal(totals.dispatch, common + sizes.get(ref('dispatch-batch')).tokens);
+  assert.equal(totals.singleDispatch, common + sizes.get(ref('dispatch-single')).tokens);
+  assert.equal(totals.allDispatch, totals.dispatch + totals.singleDispatch - common);
+  for (const name of ['dispatch-batch', 'dispatch-single']) {
+    assert.ok(contract.includes('(' + name + '.md)'));
+    assert.match(docs.get(ref(name)), /parallel-bdd-contract.md#派工前核對/);
+    const leak = new Map([[ref('parallel-worker'), '[bad](' + name + '.md)']]);
+    assert.ok(checkPrompts(leak, {}, {}).some(error => error.includes('coordinator')));
+    docs.delete(ref(name));
+  }
+  const old = measure(docs, false, true, meter).totals;
+  assert.equal(old.dispatch, old.singleDispatch);
+  assert.equal(old.allDispatch, old.dispatch);
+  assert.throws(() => measure(docs, false, false, meter), /Missing prompt/);
+});

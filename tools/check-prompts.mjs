@@ -168,6 +168,11 @@ export function measure(files, legacy = false, baseline = false, meter = createM
   routes.uiEvidence = [...(legacy ? previous.ui : routes.ui), ...detail('worker-evidence'), ...detail('playwright-isolated')];
   // Old guides embedded fixture lookup, sequential access and endpoint verification.
   const optional = name => baseline && !files.has(pathOf(name)) ? [] : [name];
+  // Keep batch creation in dispatch and in the three-worker estimate.
+  const dispatchBase = legacy ? previous.dispatch : routes.dispatch;
+  routes.singleDispatch = [...dispatchBase, ...optional('dispatch-single')];
+  routes.dispatch = [...dispatchBase, ...optional('dispatch-batch')];
+  routes.allDispatch = [...routes.dispatch, ...optional('dispatch-single')];
   const ui = legacy ? previous.ui : routes.ui;
   routes.uiScreenshots = [...ui, ...optional('execution-screenshots')];
   routes.uiEvidence.push(...optional('execution-screenshots'));
@@ -250,7 +255,7 @@ export function checkPrompts(files, totals, limits) {
     'execution-ui', 'execution-screenshots', 'execution-exceptions', 'test-kit-api'].map(pathOf));
   const coordinator = new Set([
     'execution-mode', 'execution-workflow', 'parallel-followup', 'resume-run', 'bdd-local-test',
-    'parallel-bdd-contract', 'parallel-assignment', 'parallel-summary', 'parallel-bdd', 'run-query', 'run-coordination', 'run-insights',
+    'parallel-bdd-contract', 'parallel-assignment', 'dispatch-single', 'dispatch-batch', 'parallel-summary', 'parallel-bdd', 'run-query', 'run-coordination', 'run-insights',
     'run-clock', 'run-observation', 'run-registry', 'run-recovery', 'run-write', 'run-needs',
   ].map(pathOf));
   for (const [file, text] of files) {
@@ -294,12 +299,12 @@ export const limits = {
   observeRun: 1650, claimRun: 1350, setupRun: 2700, writeRun: 1800, recoverRun: 1850,
   timedRun: 2350, allRunGuides: 4413,
   readiness: 610, coordination: 555, insights: 590, workerIntake: 660, workerResult: 600,
-  dispatchEntry: 585, adoption: 450, handoff: 1000, targetCheck: 730, serviceLaunch: 1200,
+  dispatchEntry: 585, adoption: 450, handoff: 930, targetCheck: 730, serviceLaunch: 1200,
   fixtureSequence: 1770, recheckService: 1910, prepareAll: 1860,
   planning: 1450, sharedFix: 1250, continueDispatch: 900, issueStage: 800,
-  discovery: 765, entry: 1240, dispatchCheck: 1040, service: 600,
+  discovery: 765, entry: 1240, dispatchCheck: 540, singleDispatch: 2160, allDispatch: 2460, service: 600,
   commonExecution: 380, round: 1260, reportFields: 820, data: 485,
-  selection: 690, summaryCheck: 965, plan: 2570, dispatch: 2650,
+  selection: 690, summaryCheck: 965, plan: 2570, dispatch: 2310,
   summary: 1480, paging: 545, launch: 3070, reuse: 1720, fixtures: 1540,
   engineering: 1500, apiSetup: 1900, database: 1800, databaseSetup: 2200,
   isolatedBrowser: 850, uiEvidence: 3550,

@@ -1446,3 +1446,51 @@ test('focused resource needs validate filters before reading the run', () => {
     assert.throws(() => runQuery([...args, ...flags]), /resource/);
   }
 });
+
+test('batch handoff matches focused queries and bounds resources separately from recipients', t => {
+  const f = coordinated(t);
+  const args = ['summary', '--role', 'coordinator', '--brief', '--needs'];
+  for (const row of f.state.groups) row.readyResources = [];
+  f.save();
+  const cli = f.run(...args, '--limit=2', '--affected-limit=1');
+  assert.equal(cli.status, 0, cli.stderr);
+  const batch = JSON.parse(cli.stdout);
+  assert.deepEqual(batch.needs.map(n => n.id), ['api-5410', 'product-P']);
+  assert.equal(batch.needsOmitted, 1);
+  for (const item of batch.needs) {
+    const single = f.query(...args, '--resource', item.id, '--limit=1');
+    assert.deepEqual(item, single.needs[0]);
+    assert.equal(item.affectedOmitted, 1);
+  }
+  const all = f.query(...args, '--affected-limit=3');
+  assert.deepEqual(all.needs.map(n => n.affected.map(r => r.groupId)),
+    [['product', 'create'], ['product', 'create'], ['create']]);
+  assert.equal(all.needs[2].affected[0].access, 'exclusive-write');
+  assert.equal(f.query(...args, '--limit=1', '--resource=product-P', '--affected-limit=2').needs[0].affected.length, 2);
+  assert.equal(f.query(...args).needs[0].affected, undefined);
+  assert.equal(f.registry().claims.size, 0);
+  assert.doesNotMatch(cli.stdout, /claimId|credentialRef|orders:tenant|localhost|outputDir/);
+});
+
+test('batch handoff skips unauthorized groups and keeps ready slots independent', t => {
+  const f = coordinated(t);
+  const args = ['summary', '--role', 'coordinator', '--brief', '--needs', '--limit=1', '--affected-limit=2'];
+  f.state.groups[1].readyResources = [];
+  f.save();
+  const report = f.query(...args);
+  assert.equal(report.ready[0].groupId, 'product');
+  assert.equal(report.needsOmitted, 2);
+  assert.deepEqual(report.needs[0].affected.map(a => a.groupId), ['create']);
+  f.state.groups[1].authorized = false;
+  f.save();
+  assert.deepEqual(f.query(...args).needs, []);
+});
+
+test('batch handoff rejects invalid recipient limits before opening a run', () => {
+  const args = ['summary', '--role', 'coordinator', '--brief', '--dir', 'missing', '--run-id', 'r'];
+  for (const limit of ['0', '-1', '1.1', '1e3', '9007199254740992']) {
+    assert.throws(() => runQuery([...args, '--needs', '--affected-limit=' + limit]), /affected-limit/);
+  }
+  assert.throws(() => runQuery([...args, '--affected-limit=1']), /needs/);
+  assert.throws(() => runQuery([...args, '--needs', '--affected-limit=1', '--affected-limit=2']), /affected-limit/);
+});

@@ -335,10 +335,20 @@ export function runQuery([action, ...args]) {
   if (!['status', 'next', 'resume', 'timing', 'summary', 'report'].includes(action)) return coordinate(action, args, loadRun);
   const string = { type: 'string' };
   const { values, tokens } = parseArgs({ args, tokens: true, options: {
-    dir: string, 'run-id': string, group: string, role: string, limit: string, resource: string, needs: { type: 'boolean' }, preview: { type: 'boolean' }, brief: { type: 'boolean' },
+    dir: string, 'run-id': string, group: string, role: string, limit: string, resource: string,
+    'affected-limit': string, needs: { type: 'boolean' }, preview: { type: 'boolean' }, brief: { type: 'boolean' },
   } });
-  requireUniqueReceiptOptions(tokens, ['dir', 'run-id', 'group', 'brief', 'preview', 'role', 'limit', 'needs', 'resource']);
-  const limit = values.limit === undefined ? undefined : Number(values.limit);
+  requireUniqueReceiptOptions(tokens, ['dir', 'run-id', 'group', 'brief', 'preview', 'role', 'limit', 'needs', 'resource', 'affected-limit']);
+  function positiveLimit(name) {
+    const raw = values[name];
+    if (raw === undefined) return undefined;
+    const value = Number(raw);
+    if (!/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(value)) throw Error('Expected --' + name + ' <positive integer>');
+    return value;
+  }
+  const limit = positiveLimit('limit');
+  const affectedLimit = positiveLimit('affected-limit');
+  if (affectedLimit !== undefined && !values.needs) throw Error('--affected-limit requires --needs');
   if (values.needs && (action !== 'summary' || values.role !== 'coordinator' || !values.brief)) {
     throw Error('--needs requires run summary --role coordinator --brief');
   }
@@ -348,15 +358,14 @@ export function runQuery([action, ...args]) {
   }
   const limitAllowed = (action === 'resume' && values.preview) ||
     (action === 'summary' && values.role === 'coordinator' && values.group === undefined);
-  if (limit !== undefined && (!limitAllowed || !values.brief ||
-      !/^[1-9]\d*$/.test(values.limit) || !Number.isSafeInteger(limit))) {
+  if (limit !== undefined && (!limitAllowed || !values.brief)) {
     throw Error('Expected run resume --preview or run summary --role coordinator with --brief --limit <positive integer>');
   }
   if ((action === 'resume') !== Boolean(values.preview) || !values.dir?.trim() || !values['run-id']?.trim() ||
       (values.group !== undefined && !values.group.trim()) || (action === 'report' && values.brief) ||
       (action !== 'summary' && values.role !== undefined) ||
       (action === 'report' && values.group !== undefined)) {
-    throw Error('run timing [--brief] [--group ID] | run report | run summary --role coordinator [--brief [--limit N] [--needs [--resource ID]] | run summary --role worker --group ID [--brief] | run resume --preview [--brief [--limit N]] | run status --dir DIR --run-id ID [--brief] [--group ID] | run next --dir DIR --run-id ID [--group ID] [--brief]');
+    throw Error('run timing [--brief] [--group ID] | run report | run summary --role coordinator [--brief [--limit N] [--needs [--resource ID] [--affected-limit N]]] | run summary --role worker --group ID [--brief] | run resume --preview [--brief [--limit N]] | run status --dir DIR --run-id ID [--brief] [--group ID] | run next --dir DIR --run-id ID [--group ID] [--brief]');
   }
   if (action === 'summary' && !(values.role === 'coordinator' && values.group === undefined ||
       values.role === 'worker' && values.group !== undefined)) {
@@ -365,7 +374,10 @@ export function runQuery([action, ...args]) {
   const context = inspectContext(values.dir, values['run-id'], values.group);
   const { groups, ...header } = context.report;
   if (action === 'summary') {
-    console.log(JSON.stringify(summarize(context, values.role, values.group, recovery, values.brief, limit, values.needs, values.resource)));
+    console.log(JSON.stringify(summarize(context, recovery, {
+      role: values.role, group: values.group, brief: values.brief, limit,
+      needs: values.needs, resource: values.resource, affectedLimit,
+    })));
     return header.issue ? 1 : 0;
   }
   if (action === 'timing' || action === 'report') {
