@@ -16,23 +16,41 @@ function readStateBytes(file) {
   return fs.readFileSync(file);
 }
 
-function locksFor(a, config) {
+function lockIdentityCache() {
+  const caches = new Map();
+  return (type, value, local) => {
+    let cache = caches.get(type);
+    if (!cache) caches.set(type, cache = new Map());
+    if (!cache.has(value)) cache.set(value, type === 'version' ? identity(value) :
+      type === 'local' ? identity(type, local, value) : identity(type, value));
+    return cache.get(value);
+  };
+}
+
+function sameLocks(a, b) {
+  return Array.isArray(a) && a.length === b.length && a.every((lock, i) =>
+    lock.id === b[i].id && lock.exclusive === b[i].exclusive && lock.version === b[i].version &&
+    Object.keys(lock).length === 3);
+}
+
+function locksFor(a, config, cached = lockIdentityCache()) {
   const locks = new Map();
   let serviceVersion;
   function add(id, exclusive, version = null) {
     const prior = locks.get(id);
     if (prior && prior.version !== version) throw Error('Conflicting target versions');
+    if (prior && (prior.exclusive || !exclusive)) return;
     locks.set(id, { id, exclusive: exclusive || Boolean(prior?.exclusive), version });
   }
-  if (a.browser.isolationId) add(identity('browser', lower(a.browser.isolationId)), true);
+  if (a.browser.isolationId) add(cached('browser', lower(a.browser.isolationId)), true);
   for (const r of a.resources) {
     if (!r.id.trim()) throw Error('Blank resource ID');
     const target = config.targets && !Array.isArray(config.targets) && typeof config.targets === 'object' && Object.hasOwn(config.targets, r.id) && config.targets[r.id];
     if (typeof target !== 'string' || !target.trim()) throw Error('Missing shared target: ' + r.id);
-    const version = r.type === 'service' ? (serviceVersion ??= identity(a.target.serviceVersion)) : null;
+    const version = r.type === 'service' ? (serviceVersion ??= cached('version', a.target.serviceVersion)) : null;
     const exclusive = exclusiveResource(r);
-    add(identity('target', lower(target)), exclusive, version);
-    add(identity('local', a.runId, lower(r.id)), exclusive, version);
+    add(cached('target', lower(target)), exclusive, version);
+    add(cached('local', lower(r.id), a.runId), exclusive, version);
   }
   return [...locks.values()].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
@@ -69,6 +87,7 @@ function reservationIndex(registry, runId) {
       for (const [key, pair] of variants) {
         if (!lock.exclusive && key === lock.version) continue;
         const item = pair[0].claim === skip ? pair[1] : pair[0];
+        if (item?.order === 0) return item.claim;
         if (item && (!first || item.order < first.order)) first = item;
       }
     }
@@ -87,11 +106,14 @@ export function overlay(context, registry = readRegistry(context.coordination.re
   const { runId, groups } = report;
   const { held, latest, reserve, conflict } = reservationIndex(registry, runId);
   const coordinated = coordination.version === 1 && coordination.allParticipants === true;
+  const cached = lockIdentityCache();
   const groupKeys = new Set();
+  const keys = new Map();
   for (const row of groups) {
     const id = lower(row.groupId);
     if (!id || groupKeys.has(id)) throw Error('Ambiguous coordination group ID');
     groupKeys.add(id);
+    keys.set(row, id);
   }
   // A replacement plan can omit a group that is still active on the original plan.
   let mixed = !coordinated;
@@ -99,7 +121,7 @@ export function overlay(context, registry = readRegistry(context.coordination.re
     if (!groupKeys.has(id) || (context.root && claim.root !== context.root)) mixed = true;
   }
   for (const row of groups) {
-    const key = lower(row.groupId);
+    const key = keys.get(row);
     const current = held.get(key);
     const previous = latest.get(key);
     if (current && current === candidate) continue;
@@ -112,7 +134,7 @@ export function overlay(context, registry = readRegistry(context.coordination.re
       if ((context.root && current.root !== context.root) || current.groupId !== row.groupId ||
           current.assignmentHash !== row.assignmentSha256 || current.planHash !== report.approvedPlanSha256 ||
           current.attempt !== row.attempt || report.issue || !coordinated ||
-          JSON.stringify(current.locks) !== JSON.stringify(locksFor(entries.get(row.groupId).assignment, coordination))) {
+          !sameLocks(current.locks, locksFor(entries.get(row.groupId).assignment, coordination, cached))) {
         mixed = true;
         mark(row, 'claim-drift', 'unknown');
       } else if (current.pending || current.phase === 'interrupt') {
@@ -128,7 +150,7 @@ export function overlay(context, registry = readRegistry(context.coordination.re
           previous.planHash !== report.approvedPlanSha256 || !row.released || !coordinated ||
           previous.assignmentHash !== row.assignmentSha256 ||
           previous.resultHash !== row.resultSha256 || row.status !== 'completed' ||
-          JSON.stringify(previous.locks) !== JSON.stringify(locksFor(entries.get(row.groupId).assignment, coordination))) {
+          !sameLocks(previous.locks, locksFor(entries.get(row.groupId).assignment, coordination, cached))) {
         mark(row, 'new-attempt-required', 'unverified');
       }
     } else if (row.status === 'running' || row.status === 'completed' || row.resultSha256) {
@@ -136,11 +158,12 @@ export function overlay(context, registry = readRegistry(context.coordination.re
     } else if (row.status === 'unknown' && !report.issue && coordinated) {
       // M1 only reserves local IDs. An unobserved writer may hold a physical alias.
       const a = entries.get(row.groupId)?.assignment;
-      if (a) reserve({ locks: locksFor(a, coordination), groupId: row.groupId });
+      if (a) reserve({ locks: locksFor(a, coordination, cached), groupId: row.groupId });
     }
   }
   report.coordinationEnabled = !mixed && !report.issue;
-  const completed = new Set(groups.filter(g => g.status === 'completed').map(g => g.groupId));
+  const completed = new Set();
+  for (const g of groups) if (g.status === 'completed') completed.add(g.groupId);
   for (const row of groups) {
     if (row.status !== 'ready') continue;
     if (mixed) { mark(row, 'mixed-participants', 'unknown'); continue; }
@@ -151,7 +174,7 @@ export function overlay(context, registry = readRegistry(context.coordination.re
       mark(row, 'dependency');
       continue;
     }
-    const locks = candidateLocks?.groupId === row.groupId ? candidateLocks.locks : locksFor(a, coordination);
+    const locks = candidateLocks?.groupId === row.groupId ? candidateLocks.locks : locksFor(a, coordination, cached);
     const other = conflict(locks, candidate?.groupId === row.groupId ? candidate : undefined);
     if (other) {
       row.owner = other.groupId;

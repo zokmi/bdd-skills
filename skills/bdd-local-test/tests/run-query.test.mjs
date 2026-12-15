@@ -1701,3 +1701,20 @@ test('memory malformed clocks and starts before readiness never contribute to wa
   assert.equal(timing.readyAt, at(3));
   assert.equal(timing.lastPrerequisite, 'b');
 });
+
+test('memory overlay shares identities only inside the current observation', async () => {
+  const { overlay } = await import('../scripts/lib/run-coordination.mjs');
+  const f = memoryRun(2);
+  const targets = { api: 'api', p0: 'same', p1: 'same' };
+  f.context.coordination = { version: 1, allParticipants: true, targets };
+  for (const { assignment } of f.entries.values()) Object.assign(assignment,
+    { runId: 'r', browser: {}, target: { serviceVersion: 'v1' } });
+  const check = () => {
+    for (const g of f.groups) g.status = 'ready';
+    overlay(f.context, { claims: new Map() });
+    return f.groups[1].status;
+  };
+  assert.equal(check(), 'waiting');
+  targets.p1 = 'different';
+  assert.equal(check(), 'ready');
+});
