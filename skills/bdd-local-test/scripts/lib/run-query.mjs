@@ -338,7 +338,7 @@ export function runQuery([action, ...args]) {
   const string = { type: 'string' };
   const options = {
     dir: string, 'run-id': string, group: string, role: string, limit: string, resource: string,
-    'gap-limit': string, 'needs-limit': string, 'needs-offset': string, owner: string, 'resource-type': string, access: string, 'affected-limit': string, needs: { type: 'boolean' }, preview: { type: 'boolean' }, brief: { type: 'boolean' },
+    stats: { type: 'boolean' }, 'gap-limit': string, 'needs-limit': string, 'needs-offset': string, owner: string, 'resource-type': string, access: string, 'affected-limit': string, needs: { type: 'boolean' }, preview: { type: 'boolean' }, brief: { type: 'boolean' },
   };
   const { values, tokens } = parseArgs({ args, tokens: true, options });
   requireUniqueReceiptOptions(tokens, Object.keys(options));
@@ -376,6 +376,7 @@ export function runQuery([action, ...args]) {
   ]) {
     if (values[name] !== undefined && (!values.needs || !valid)) throw Error('Invalid --' + name + ' or missing --needs');
   }
+  if (values.stats && action !== 'timing') throw Error('--stats requires run timing');
   const gapLimit = positiveLimit('gap-limit');
   if (gapLimit !== undefined && !(action === 'summary' && values.role === 'coordinator' && values.brief)) {
     throw Error('--gap-limit requires run summary --role coordinator --brief');
@@ -405,7 +406,7 @@ export function runQuery([action, ...args]) {
     return header.issue ? 1 : 0;
   }
   if (action === 'timing' || action === 'report') {
-    const timing = timings(context, action === 'report' || values.brief, values.group);
+    const timing = timings(context, action === 'report' || values.brief, values.group, values.stats);
     console.log(action === 'report' ? reportLine(timing) : JSON.stringify(timing));
     return header.issue ? 1 : 0;
   }

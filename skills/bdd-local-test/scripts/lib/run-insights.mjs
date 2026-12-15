@@ -175,7 +175,8 @@ function measure({ groupId, attempt, scenarioId, approvedAt, readyAt, lastPrereq
   return { groupId, attempt, scenarioId, approvedAt, readyAt, lastPrerequisite, firstAt, waitMs, state };
 }
 
-export function timings({ report, registry, entries, root, snapshot }, brief = false, groupId) {
+export function timings({ report, registry, entries, root, snapshot }, brief = false, groupId, stats = false) {
+  const waits = stats ? [] : undefined;
   const { runId, approvedPlanSha256, groups, issue } = report;
   const attempts = brief ? undefined : [];
   const byGroup = new Map();
@@ -208,6 +209,7 @@ export function timings({ report, registry, entries, root, snapshot }, brief = f
     if (t.firstAt && (!first || t.firstAt < first.firstAt)) first = t;
     if (t.state === 'measured') {
       measured++;
+      waits?.push(t.waitMs);
       if (!longest || t.waitMs > longest.waitMs) longest = t;
     } else if (t.state === 'pending') pending++;
     else missing++;
@@ -238,7 +240,19 @@ export function timings({ report, registry, entries, root, snapshot }, brief = f
     : !approvedAt || !first.approvedAt ? 'approval-missing' : undefined;
   const firstMs = firstGap ? null : operation - Date.parse(approvedAt);
   return { runId, approvedPlanSha256, ...(groupId !== undefined && { groupId }), issue, approvedAt, firstMs, ...(firstGap && { firstGap }), first, longest,
-    measured, missing, pending, ...(attempts && { attempts }) };
+    measured, missing, pending, ...(waits && { waitStats: waitStats(waits) }), ...(attempts && { attempts }) };
+}
+
+// Nearest-rank percentiles always refer to an observed attempt.
+function waitStats(waits) {
+  if (!waits.length) return null;
+  waits.sort((a, b) => a - b);
+  const percentile = p => waits[Math.ceil(waits.length * p / 100) - 1];
+  return {
+    minMs: waits[0], p50Ms: percentile(50), p90Ms: percentile(90), p95Ms: percentile(95),
+    maxMs: waits.at(-1), meanMs: Math.round(waits.reduce((sum, ms) => sum + ms, 0) / waits.length),
+    zeroWait: waits.filter(ms => ms === 0).length,
+  };
 }
 
 export function reportLine({ runId, issue, approvedAt, firstMs, firstGap, first, longest, measured, missing, pending }) {

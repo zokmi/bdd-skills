@@ -1627,3 +1627,32 @@ test('gap summary CLI rejects invalid modes and keeps independent ready capacity
     assert.throws(() => runQuery([...args, '--gap-limit=1']), /gap-limit/);
   }
 });
+
+test('memory wait statistics use observed nearest ranks and exclude incomplete attempts', async () => {
+  const { timings } = await import('../scripts/lib/run-insights.mjs');
+  const f = memoryRun(22);
+  const claims = new Map();
+  f.context.registry = { claims };
+  for (const [i, row] of f.groups.entries()) {
+    f.entries.get(row.groupId).assignment.scenarios = [{ id: 'S' }];
+    claims.set(i, { ...row, phase: 'start', readyAt: new Date(0).toISOString(),
+      ...(i < 20 && { firstAt: new Date((19 - i) * 100).toISOString() }) });
+  }
+  const result = timings(f.context, true, undefined, true);
+  assert.deepEqual(result.waitStats, { minMs: 0, p50Ms: 900, p90Ms: 1700, p95Ms: 1800,
+    maxMs: 1900, meanMs: 950, zeroWait: 1 });
+  assert.equal(result.measured, 20);
+  assert.equal(result.pending, 2);
+  assert.equal(result.attempts, undefined);
+  assert.equal(timings(f.context, false).waitStats, undefined);
+  assert.equal(timings(f.context, true, 'g0', true).waitStats.p95Ms, 1900);
+  assert.equal(timings(f.context, true, 'g21', true).waitStats, null);
+});
+
+test('timing stats CLI keeps report and other actions unchanged', t => {
+  const f = coordinated(t);
+  assert.equal(f.query('timing', '--brief', '--stats').waitStats, null);
+  for (const args of [['report'], ['status'], ['timing', '--stats']]) {
+    assert.throws(() => runQuery([...args, '--stats']), /stats/);
+  }
+});
