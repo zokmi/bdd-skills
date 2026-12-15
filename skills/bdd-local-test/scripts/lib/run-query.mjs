@@ -407,12 +407,14 @@ export function runQuery([action, ...args]) {
   if (limit !== undefined && (!limitAllowed || !values.brief)) {
     throw Error('Expected run resume --preview or run summary --role coordinator with --brief --limit <positive integer>');
   }
-  if ((action === 'resume') !== Boolean(values.preview) || !values.dir?.trim() || !values['run-id']?.trim() ||
-      (values.group !== undefined && !values.group.trim()) || (action === 'report' && values.brief) ||
-      (action !== 'summary' && values.role !== undefined) ||
-      (action === 'report' && values.group !== undefined)) {
-    throw Error('run timing [--stats] [--phases] [--brief [--slow-limit N]] [--group ID] | run report | run summary --role coordinator [--brief [--limit N] [--gap-limit N] [--needs [--resource ID [--affected-offset N] | --needs-limit N --needs-offset N] [--owner NAME] [--resource-type TYPE] [--access MODE] [--affected-limit N]]] | run summary --role worker --group ID [--brief] | run resume --preview [--brief [--limit N] [--action NAME]] | run status --dir DIR --run-id ID [--brief] [--group ID] | run next --dir DIR --run-id ID [--group ID] [--brief]');
-  }
+  if (action === 'resume' && !values.preview) throw Error('run resume requires --preview');
+  if (action !== 'resume' && values.preview) throw Error('--preview requires run resume');
+  if (action !== 'summary' && values.role !== undefined) throw Error('--role requires run summary');
+  if (action === 'report' && values.brief) throw Error('run report does not accept --brief');
+  if (action === 'report' && values.group !== undefined) throw Error('run report does not accept --group');
+  if (values.group !== undefined && !values.group.trim()) throw Error('Expected --group ID');
+  if (!values.dir?.trim()) throw Error('Expected run ' + action + ' --dir DIR --run-id ID');
+  if (!values['run-id']?.trim()) throw Error('Expected --run-id ID');
   if (action === 'summary' && !(values.role === 'coordinator' && values.group === undefined ||
       values.role === 'worker' && values.group !== undefined)) {
     throw Error('Expected coordinator without --group or worker with one known --group');

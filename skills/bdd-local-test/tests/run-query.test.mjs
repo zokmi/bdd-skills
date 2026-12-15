@@ -1888,3 +1888,19 @@ test('registry staged writes never iterate prior keys and preserve retry guards'
   assert.ok(keys.has(old));
   assert.equal(f.registry().writes.get(operation), 'pending');
 });
+
+test('concise run errors identify only the invalid option before any file access', () => {
+  for (const [args, flag] of [
+    [['resume'], 'preview'], [['status', '--preview'], 'preview'], [['next', '--role=x'], 'role'],
+    [['report', '--brief'], 'brief'], [['report', '--group=g'], 'group'], [['status', '--group= '], 'group'],
+    [['timing', '--dir= '], 'dir'], [['next', '--dir=private-path'], 'run-id'],
+    [['summary', '--run-id=private-id'], 'dir'],
+  ]) {
+    assert.throws(() => runQuery(args), error => {
+      assert.match(error.message, new RegExp('--' + flag));
+      assert.doesNotMatch(error.message, /private-|\|/);
+      assert.ok(error.message.length <= 64);
+      return true;
+    });
+  }
+});
