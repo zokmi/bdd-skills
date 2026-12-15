@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { timestamp } from './run-insights.mjs';
 import path from 'node:path';
 import os from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
@@ -121,13 +122,15 @@ function replay(claims, writes, event) {
   checkTransition(claim, action, writes, operation);
   claim.lastEventAt = event.at;
   switch (action) {
-    case 'first-operation':
+    case 'first-operation': {
+      const first = timestamp(event.firstAt);
       if (claim.phase !== 'start' || claim.firstAt || !claim.scenarioId ||
-          !(Date.parse(claim.startedAt) <= Date.parse(event.firstAt) && Date.parse(event.firstAt) <= Date.parse(event.at))) {
+          !(timestamp(claim.startedAt) <= first && first <= timestamp(event.at))) {
         throw Error('Expected a unique first operation after start and before recording');
       }
       claim.firstAt = event.firstAt;
       break;
+    }
     case 'begin-write':
       claim.pending = operation;
       (claim.operations ??= new Set()).add(operation);
@@ -166,14 +169,26 @@ export function appendEvent(registry, change) {
   // race must not mark a write as pending in the caller's snapshot.
   const current = claims.get(change.claimId);
   const pending = new Map();
-  if (current) pending.set(change.claimId, { ...current, operations: change.action === 'begin-write' && current.operations ? new Set(current.operations) : current.operations });
-  const keys = new Map();
-  if (writes.has(change.operation)) keys.set(change.operation, writes.get(change.operation));
+  const begin = change.action === 'begin-write';
+  const writing = begin || change.action === 'resolve-write';
+  if (current) {
+    // Only begin-write adds a key. Check the original set without mutating
+    // it, then stage just that key until the atomic publication succeeds.
+    if (begin && current.operations?.has(change.operation)) throw Error('Operation already recorded or not started');
+    pending.set(change.claimId, begin ? { ...current, operations: null } : { ...current });
+  }
+  const keys = writing ? new Map() : undefined;
+  if (writing && writes.has(change.operation)) keys.set(change.operation, writes.get(change.operation));
   replay(pending, keys, event);
   checkRegistryCursor(registry);
   if (!publish(dir, sequence, event)) return false;
-  claims.set(change.claimId, pending.get(change.claimId));
-  if (change.operation) {
+  const next = pending.get(change.claimId);
+  if (begin && current.operations) {
+    current.operations.add(change.operation);
+    next.operations = current.operations;
+  }
+  claims.set(change.claimId, next);
+  if (writing) {
     if (keys.has(change.operation)) writes.set(change.operation, keys.get(change.operation));
     else writes.delete(change.operation);
   }

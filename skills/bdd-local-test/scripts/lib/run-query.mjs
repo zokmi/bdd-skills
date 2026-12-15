@@ -1,6 +1,6 @@
 import { readRegistry, checkRegistryCursor } from './run-registry.mjs';
-import { timestamp, claimTiming, TimingError, dispatchOverview, readyReceipt, summarize, timings, reportLine } from './run-insights.mjs';
-import { coordinate, overlay, recovery } from './run-coordination.mjs';
+import { timestamp, claimTiming, TimingError, priorityWindow, dispatchOverview, readyReceipt, summarize, timings, reportLine } from './run-insights.mjs';
+import { coordinate, overlay, recovery, recoveryAction } from './run-coordination.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -338,7 +338,7 @@ export function runQuery([action, ...args]) {
   const string = { type: 'string' };
   const options = {
     dir: string, 'run-id': string, group: string, role: string, limit: string, resource: string,
-    stats: { type: 'boolean' }, 'gap-limit': string, 'needs-limit': string, 'needs-offset': string, owner: string, 'resource-type': string, access: string, 'affected-limit': string, needs: { type: 'boolean' }, preview: { type: 'boolean' }, brief: { type: 'boolean' },
+    'affected-offset': string, 'slow-limit': string, phases: { type: 'boolean' }, action: string, stats: { type: 'boolean' }, 'gap-limit': string, 'needs-limit': string, 'needs-offset': string, owner: string, 'resource-type': string, access: string, 'affected-limit': string, needs: { type: 'boolean' }, preview: { type: 'boolean' }, brief: { type: 'boolean' },
   };
   const { values, tokens } = parseArgs({ args, tokens: true, options });
   requireUniqueReceiptOptions(tokens, Object.keys(options));
@@ -351,12 +351,21 @@ export function runQuery([action, ...args]) {
   }
   const limit = positiveLimit('limit');
   const needsLimit = positiveLimit('needs-limit');
-  const rawOffset = values['needs-offset'];
-  const needsOffset = Number(rawOffset ?? 0);
-  if (rawOffset !== undefined && (!/^(0|[1-9]\d*)$/.test(rawOffset) || !Number.isSafeInteger(needsOffset))) {
-    throw Error('Expected --needs-offset <nonnegative integer>');
+  function offset(name) {
+    const raw = values[name];
+    if (raw === undefined) return 0;
+    const parsed = Number(raw);
+    if (!/^(0|[1-9]\d*)$/.test(raw) || !Number.isSafeInteger(parsed)) {
+      throw Error('Expected --' + name + ' <nonnegative integer>');
+    }
+    return parsed;
   }
-  if ((rawOffset !== undefined || needsLimit !== undefined) && (!values.needs || values.resource !== undefined)) {
+  const needsOffset = offset('needs-offset');
+  const affectedOffset = offset('affected-offset');
+  if (values['affected-offset'] !== undefined && (!values.needs || values.resource === undefined)) {
+    throw Error('--affected-offset requires --needs --resource ID');
+  }
+  if ((values['needs-offset'] !== undefined || needsLimit !== undefined) && (!values.needs || values.resource !== undefined)) {
     throw Error('--needs-limit and --needs-offset require --needs without --resource');
   }
   const affectedLimit = positiveLimit('affected-limit');
@@ -376,22 +385,36 @@ export function runQuery([action, ...args]) {
   ]) {
     if (values[name] !== undefined && (!values.needs || !valid)) throw Error('Invalid --' + name + ' or missing --needs');
   }
+  const slowLimit = positiveLimit('slow-limit');
+  if (slowLimit !== undefined && (action !== 'timing' || !values.brief)) {
+    throw Error('--slow-limit requires run timing --brief');
+  }
+  if (values.phases && action !== 'timing') throw Error('--phases requires run timing');
   if (values.stats && action !== 'timing') throw Error('--stats requires run timing');
   const gapLimit = positiveLimit('gap-limit');
   if (gapLimit !== undefined && !(action === 'summary' && values.role === 'coordinator' && values.brief)) {
     throw Error('--gap-limit requires run summary --role coordinator --brief');
+  }
+  const focus = values.action;
+  if (focus !== undefined && (action !== 'resume' || !values.preview || !values.brief ||
+      !['verify-write', 'confirm-stop', 'check-result-and-release', 'contact-owner', 'verify-owner-and-version',
+        'verify-participants', 'review-before-retry', 'review-plan', 'check-and-claim', 'manual-review',
+        'restore-prerequisite', 'review-failure', 'check-evidence', 'verify-observation'].includes(focus))) {
+    throw Error('Expected run resume --preview --brief --action <pending action>');
   }
   const limitAllowed = (action === 'resume' && values.preview) ||
     (action === 'summary' && values.role === 'coordinator' && values.group === undefined);
   if (limit !== undefined && (!limitAllowed || !values.brief)) {
     throw Error('Expected run resume --preview or run summary --role coordinator with --brief --limit <positive integer>');
   }
-  if ((action === 'resume') !== Boolean(values.preview) || !values.dir?.trim() || !values['run-id']?.trim() ||
-      (values.group !== undefined && !values.group.trim()) || (action === 'report' && values.brief) ||
-      (action !== 'summary' && values.role !== undefined) ||
-      (action === 'report' && values.group !== undefined)) {
-    throw Error('run timing [--stats] [--brief] [--group ID] | run report | run summary --role coordinator [--brief [--limit N] [--gap-limit N] [--needs [--resource ID | --needs-limit N --needs-offset N] [--owner NAME] [--resource-type TYPE] [--access MODE] [--affected-limit N]]] | run summary --role worker --group ID [--brief] | run resume --preview [--brief [--limit N]] | run status --dir DIR --run-id ID [--brief] [--group ID] | run next --dir DIR --run-id ID [--group ID] [--brief]');
-  }
+  if (action === 'resume' && !values.preview) throw Error('run resume requires --preview');
+  if (action !== 'resume' && values.preview) throw Error('--preview requires run resume');
+  if (action !== 'summary' && values.role !== undefined) throw Error('--role requires run summary');
+  if (action === 'report' && values.brief) throw Error('run report does not accept --brief');
+  if (action === 'report' && values.group !== undefined) throw Error('run report does not accept --group');
+  if (values.group !== undefined && !values.group.trim()) throw Error('Expected --group ID');
+  if (!values.dir?.trim()) throw Error('Expected run ' + action + ' --dir DIR --run-id ID');
+  if (!values['run-id']?.trim()) throw Error('Expected --run-id ID');
   if (action === 'summary' && !(values.role === 'coordinator' && values.group === undefined ||
       values.role === 'worker' && values.group !== undefined)) {
     throw Error('Expected coordinator without --group or worker with one known --group');
@@ -401,12 +424,12 @@ export function runQuery([action, ...args]) {
   if (action === 'summary') {
     console.log(JSON.stringify(summarize(context, recovery, {
       role: values.role, group: values.group, brief: values.brief, limit,
-      gapLimit, needs: values.needs, needsLimit, needsOffset, resource: values.resource, affectedLimit, owner: values.owner, resourceType, access: values.access,
+      gapLimit, needs: values.needs, needsLimit, needsOffset, resource: values.resource, affectedLimit, affectedOffset, owner: values.owner, resourceType, access: values.access,
     })));
     return header.issue ? 1 : 0;
   }
   if (action === 'timing' || action === 'report') {
-    const timing = timings(context, action === 'report' || values.brief, values.group, values.stats);
+    const timing = timings(context, action === 'report' || values.brief, values.group, values.stats, values.phases, slowLimit);
     console.log(action === 'report' ? reportLine(timing) : JSON.stringify(timing));
     return header.issue ? 1 : 0;
   }
@@ -414,18 +437,19 @@ export function runQuery([action, ...args]) {
   if (!selected.length) throw Error('Unknown group: ' + values.group);
   if (action === 'resume' && values.brief) {
     const actions = {};
-    const buckets = [[], [], []];
+    const window = limit === undefined ? [] : priorityWindow(limit);
     let total = 0;
     for (const row of selected) {
-      const { groupId, attempt, action: next, reason } = recovery(row, header.coordinationEnabled);
+      const next = recoveryAction(row, header.coordinationEnabled);
       actions[next] = (actions[next] ?? 0) + 1;
-      if (next === 'retain') continue;
+      if (next === 'retain' || (focus && next !== focus)) continue;
       total++;
-      const bucket = buckets[limit === undefined || row.pendingOperation ? 0 : row.status === 'interrupted' ? 1 : 2];
-      if (limit === undefined || bucket.length < limit) bucket.push({ groupId, attempt, action: next, reason });
+      window.push(row);
     }
-    const preview = limit === undefined ? buckets[0] : buckets.flat().slice(0, limit);
-    console.log(JSON.stringify({ ...header, actions, preview, ...(limit !== undefined && { omitted: total - preview.length }) }));
+    const preview = (limit === undefined ? window : window.rows()).map(row => ({
+      groupId: row.groupId, attempt: row.attempt, action: recoveryAction(row, header.coordinationEnabled), reason: row.reason,
+    }));
+    console.log(JSON.stringify({ ...header, actions, preview, ...(focus && { action: focus, matched: total }), ...(limit !== undefined && { omitted: total - preview.length }) }));
     return header.issue ? 1 : 0;
   }
   if (action === 'resume') {

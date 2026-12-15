@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { fileURLToPath } from 'node:url';
+import { text } from 'node:stream/consumers';
 import { randomBytes } from 'node:crypto';
 import { transform } from '../scripts/lib/test-account-cipher.mjs';
 import fs from 'node:fs';
@@ -70,6 +73,22 @@ test('AES-256-GCM authenticates nonce, tag, ciphertext, key and account scope', 
     damaged[offset] ^= 1;
     assert.throws(() => transform('open', 'one', key, damaged));
   }
+});
+
+test('cipher helper waits for a split request and writes only its encrypted result', async t => {
+  const helper = fileURLToPath(new URL('../scripts/lib/test-account-cipher.mjs', import.meta.url));
+  const child = spawn(process.execPath, [helper], { windowsHide: true });
+  t.after(() => { if (child.exitCode === null) child.kill(); });
+  const done = Promise.all([once(child, 'close'), text(child.stdout), text(child.stderr)]);
+  const key = randomBytes(32);
+  const plain = Buffer.from('fixture only');
+  child.stdin.write('seal:scope:');
+  await new Promise(resolve => setTimeout(resolve, 150));
+  child.stdin.end(key.toString('base64') + ':' + plain.toString('base64') + '\r\n');
+  const [[code], output, errors] = await done;
+  assert.equal(code, 0);
+  assert.equal(errors, '');
+  assert.deepEqual(transform('open', 'scope', key, Buffer.from(output, 'base64')), plain);
 });
 
 test('Windows DPAPI envelope round-trips without accessing saved accounts', { skip: process.platform !== 'win32' }, () => {

@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { text } from 'node:stream/consumers';
 import { isCliEntry } from './cli-entry.mjs';
 
 // Binary format: 12-byte nonce, 16-byte authentication tag, ciphertext.
@@ -27,7 +27,8 @@ export function transform(operation, target, key, input) {
 if (isCliEntry(import.meta)) {
   let key, input, output;
   try {
-    const [operation, target, secret, payload] = readFileSync(0, 'ascii').trim().split(':');
+    // A redirected Windows pipe may not have its first chunk available at startup.
+    const [operation, target, secret, payload] = (await text(process.stdin)).trim().split(':');
     key = Buffer.from(secret, 'base64');
     input = Buffer.from(payload, 'base64');
     output = transform(operation, target, key, input);

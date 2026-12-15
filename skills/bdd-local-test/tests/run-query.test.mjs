@@ -1701,3 +1701,206 @@ test('memory malformed clocks and starts before readiness never contribute to wa
   assert.equal(timing.readyAt, at(3));
   assert.equal(timing.lastPrerequisite, 'b');
 });
+
+test('memory overlay shares identities only inside the current observation', async () => {
+  const { overlay } = await import('../scripts/lib/run-coordination.mjs');
+  const f = memoryRun(2);
+  const targets = { api: 'api', p0: 'same', p1: 'same' };
+  f.context.coordination = { version: 1, allParticipants: true, targets };
+  for (const { assignment } of f.entries.values()) Object.assign(assignment,
+    { runId: 'r', browser: {}, target: { serviceVersion: 'v1' } });
+  const check = () => {
+    for (const g of f.groups) g.status = 'ready';
+    overlay(f.context, { claims: new Map() });
+    return f.groups[1].status;
+  };
+  assert.equal(check(), 'waiting');
+  targets.p1 = 'different';
+  assert.equal(check(), 'ready');
+});
+
+test('memory priority window agrees with stable full sorting across mixed capacities', async () => {
+  const { priorityWindow } = await import('../scripts/lib/run-insights.mjs');
+  const rows = Array.from({ length: 1000 }, (_, i) => ({ groupId: i, pendingOperation: i % 19 === 0,
+    status: i % 3 ? 'waiting' : 'interrupted' }));
+  const score = row => row.pendingOperation ? 0 : row.status === 'interrupted' ? 1 : 2;
+  const sorted = [...rows].sort((a, b) => score(a) - score(b));
+  for (const limit of [1, 2, 20, 90, 400, 2000]) {
+    const window = priorityWindow(limit);
+    for (const row of rows) window.push(row);
+    assert.deepEqual(window.rows(), sorted.slice(0, limit));
+  }
+});
+
+test('recovery focus retains totals and filters before limiting, including an empty group match', t => {
+  const f = coordinated(t);
+  const args = ['resume', '--preview', '--brief', '--limit=1'];
+  const out = f.query(...args, '--action=restore-prerequisite');
+  assert.equal(out.actions['check-and-claim'], 2);
+  assert.equal(out.action, 'restore-prerequisite');
+  assert.equal(out.matched, 1);
+  assert.equal(out.preview[0].groupId, 'read');
+  assert.equal(out.omitted, 0);
+  const empty = f.query(...args, '--action=verify-write', '--group=product');
+  assert.deepEqual(empty.preview, []);
+  assert.equal(empty.matched, 0);
+  const ready = f.query(...args, '--action=check-and-claim');
+  assert.equal(ready.omitted, 1);
+  assert.doesNotMatch(JSON.stringify(ready), /claimId|pendingOperation|outputDir/);
+  assert.equal(f.registry().sequence, 1);
+});
+
+test('recovery focus rejects incompatible and repeated arguments before IO', () => {
+  for (const flags of [['next'], ['resume'], ['resume', '--preview'], ['resume', '--preview', '--brief', '--action=verify-write']]) {
+    assert.throws(() => runQuery([...flags, '--action=verify-write']), /action/);
+  }
+  for (const value of ['retain', '', 'fake', ' verify-write']) {
+    assert.throws(() => runQuery(['resume', '--preview', '--brief', '--action=' + value]), /action/);
+  }
+});
+
+test('memory recipient pagination counts authorized matches before skipping and preserves total groups', () => {
+  const f = memoryRun(10);
+  f.groups[0].claimId = 'busy';
+  f.groups[2].reason = 'authorization';
+  f.observations.get('g4').readyResources = ['api'];
+  f.entries.get('g6').assignment.dependsOn = ['g5'];
+  const page = affectedOffset => f.summary({ resource: 'API', affectedLimit: 2, affectedOffset }).needs[0];
+  assert.equal(page(0).groups, 6);
+  assert.equal(page(2).firstGroup, 'g1');
+  assert.deepEqual(page(2).affected.map(g => g.attempt), [6, 8]);
+  assert.equal(page(2).affectedOmitted, 2);
+  assert.equal(page(4).affectedOmitted, 0);
+  assert.deepEqual(page(20).affected, []);
+  assert.equal(page(20).affectedOmitted, 0);
+});
+
+test('recipient offset validates scope and supports the focused CLI default limit', t => {
+  const args = ['summary', '--role=coordinator', '--brief', '--needs'];
+  for (const extra of [[], ['--resource=x', '--affected-offset=1']]) {
+    assert.throws(() => runQuery([...args, ...extra, '--affected-offset=1']), /affected-offset/);
+  }
+  for (const value of ['-1', '01', '1e2', '9007199254740992', '']) {
+    assert.throws(() => runQuery([...args, '--resource=x', '--affected-offset=' + value]), /affected-offset/);
+  }
+  const f = coordinated(t);
+  for (const row of f.state.groups) row.readyResources = [];
+  f.save();
+  const out = f.query(...args, '--resource=PRODUCT-P', '--limit=1', '--affected-offset=1');
+  assert.equal(out.needs[0].affected[0].groupId, 'create');
+  assert.equal(out.needs[0].affectedOmitted, 0);
+});
+
+test('memory phase statistics distinguish preparation, dispatch and first action latency', async () => {
+  const { timings } = await import('../scripts/lib/run-insights.mjs');
+  const f = memoryRun(4);
+  const at = n => new Date(n).toISOString();
+  const claims = new Map();
+  f.context.registry = { claims };
+  for (const [i, row] of f.groups.entries()) claims.set(i, { ...row, approvedAt: at(0),
+    readyAt: at(1000), startedAt: at(3000), firstAt: at(3500) });
+  delete claims.get(1).startedAt;
+  delete claims.get(2).approvedAt;
+  delete claims.get(3).firstAt;
+  const read = group => timings(f.context, true, group, true, true);
+  const { preparation, dispatch, execution } = read().phaseStats;
+  assert.equal(preparation.count, 2);
+  assert.equal(preparation.stats.meanMs, 1000);
+  assert.equal(dispatch.count, 2);
+  assert.equal(dispatch.stats.p95Ms, 2000);
+  assert.equal(execution.stats.p50Ms, 500);
+  assert.equal(read().waitStats.meanMs, 2500);
+  assert.deepEqual(read('g1').phaseStats.dispatch, { count: 0, stats: null });
+  assert.equal(read('g2').phaseStats.preparation.stats, null);
+  assert.equal(read('g3').phaseStats.execution.count, 0);
+  assert.equal(timings(f.context).phaseStats, undefined);
+});
+
+test('phase CLI isolates optional statistics', t => {
+  assert.throws(() => runQuery(['report', '--phases']), /phases/);
+  const out = coordinated(t).query('timing', '--phases', '--brief');
+  assert.equal(out.waitStats, undefined);
+  assert.equal(out.phaseStats.preparation.count, 0);
+});
+
+test('memory clock parsing is independent of phase statistics and retries', async t => {
+  const { timings } = await import('../scripts/lib/run-insights.mjs');
+  const f = memoryRun(2);
+  const iso = i => new Date(i).toISOString();
+  const claim = { ...f.groups[0], approvedAt: iso(0), readyAt: iso(5), startedAt: iso(6), firstAt: iso(9) };
+  f.context.registry = { claims: new Map([[1, claim]]) };
+  const parse = t.mock.method(Date, 'parse');
+  const result = timings(f.context, true, undefined, true, true);
+  assert.equal(parse.mock.callCount(), 4);
+  parse.mock.restore();
+  assert.equal(result.firstMs, 9);
+  assert.equal(result.phaseStats.dispatch.stats.meanMs, 1);
+  assert.equal(result.pending, 1);
+  assert.equal(result.measured, 1);
+});
+
+test('memory bounded slow waits match stable sorting with ties, empty history and group filters', async () => {
+  const { timings } = await import('../scripts/lib/run-insights.mjs');
+  const f = memoryRun(500);
+  const claims = new Map();
+  f.context.registry = { claims };
+  const read = (limit, id) => timings(f.context, true, id, false, false, limit);
+  assert.deepEqual(read(5).slow, []);
+  const expected = [];
+  for (const [i, row] of f.groups.entries()) {
+    const waitMs = (i * 137) % 39;
+    claims.set(i, { ...row, firstAt: new Date(waitMs).toISOString(), readyAt: new Date(0).toISOString() });
+    expected.push({ groupId: row.groupId, attempt: row.attempt, waitMs, scenarioId: undefined });
+  }
+  expected.sort((a, b) => b.waitMs - a.waitMs);
+  for (const n of [1, 2, 5, 50, 499, 501]) {
+    const out = read(n);
+    assert.deepEqual(out.slow, expected.slice(0, n));
+    assert.equal(out.slowOmitted, Math.max(0, 500 - n));
+  }
+  assert.equal(read(5, 'g7').slow[0].groupId, 'g7');
+  assert.equal(read().slow, undefined);
+});
+
+test('slow limit is brief timing only', t => {
+  for (const flags of [['timing'], ['report'], ['status', '--brief']]) {
+    assert.throws(() => runQuery([...flags, '--slow-limit=1']), /slow-limit/);
+  }
+  assert.deepEqual(coordinated(t).query('timing', '--brief', '--slow-limit=3').slow, []);
+});
+
+test('registry staged writes never iterate prior keys and preserve retry guards', async t => {
+  const { appendEvent } = await import('../scripts/lib/run-registry.mjs');
+  const f = coordinated(t);
+  const { claimId } = f.call('claim', 1);
+  f.call('start', 1, '--claim-id', claimId);
+  const registry = f.registry();
+  const old = 'a'.repeat(64), operation = 'b'.repeat(64);
+  const keys = new Set([old]);
+  keys[Symbol.iterator] = () => { throw Error('Unexpected full key copy'); };
+  registry.claims.get(claimId).operations = keys;
+  const event = { claimId, action: 'begin-write', operation };
+  assert.throws(() => appendEvent(registry, { ...event, operation: old }), /already recorded/);
+  assert.equal(keys.size, 1);
+  assert.equal(registry.writes.size, 0);
+  assert.equal(appendEvent(registry, event), true);
+  assert.ok(keys.has(operation));
+  assert.ok(keys.has(old));
+  assert.equal(f.registry().writes.get(operation), 'pending');
+});
+
+test('concise run errors identify only the invalid option before any file access', () => {
+  for (const [args, flag] of [
+    [['resume'], 'preview'], [['status', '--preview'], 'preview'], [['next', '--role=x'], 'role'],
+    [['report', '--brief'], 'brief'], [['report', '--group=g'], 'group'], [['status', '--group= '], 'group'],
+    [['timing', '--dir= '], 'dir'], [['next', '--dir=private-path'], 'run-id'],
+    [['summary', '--run-id=private-id'], 'dir'],
+  ]) {
+    assert.throws(() => runQuery(args), error => {
+      assert.match(error.message, new RegExp('--' + flag));
+      assert.doesNotMatch(error.message, /private-|\|/);
+      assert.ok(error.message.length <= 64);
+      return true;
+    });
+  }
+});
