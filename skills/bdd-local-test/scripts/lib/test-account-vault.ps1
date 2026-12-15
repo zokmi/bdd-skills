@@ -1,11 +1,13 @@
 param(
     [Parameter(Mandatory = $true)][ValidateSet('save', 'read', 'forget')][string]$Operation,
-    [Parameter(Mandatory = $true)][ValidatePattern('^bdd-skills/test-account/v1/[a-f0-9]{64}$')][string]$Target
+    [Parameter(Mandatory = $true)][ValidatePattern('^bdd-skills/test-account/v1/[a-f0-9]{64}$')][string]$Target,
+    [Parameter(Mandatory = $true)][string]$NodePath
 )
 
 $ErrorActionPreference = 'Stop'
 
 try {
+    . "$PSScriptRoot/test-account-envelope.ps1"
     Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;
@@ -97,13 +99,17 @@ public static class BddCredentialManager
             $password = Read-Secret 'Test account password'
             if (!$username -or !$password) { throw 'Username and password are required.' }
             $json = @{ username = $username; password = $password } | ConvertTo-Json -Compress
-            [BddCredentialManager]::Save($Target, $json)
+            $envelope = Convert-AccountEnvelope $NodePath $Target $json -Seal
+            [BddCredentialManager]::Save($Target, $envelope)
         }
         'read' {
             if (![Console]::IsOutputRedirected) { throw 'Credential reads require an internal pipe.' }
             [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
-            $json = [BddCredentialManager]::Read($Target)
-            if ($null -eq $json) { $json = 'null' }
+            $envelope = [BddCredentialManager]::Read($Target)
+            $json = 'null'
+            if ($null -ne $envelope) {
+                $json = Convert-AccountEnvelope $NodePath $Target $envelope
+            }
             [Console]::Write($json)
         }
         'forget' { [BddCredentialManager]::Forget($Target) }

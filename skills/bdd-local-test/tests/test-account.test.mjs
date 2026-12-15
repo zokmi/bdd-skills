@@ -1,6 +1,48 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { transform } from '../scripts/lib/test-account-cipher.mjs';
 import { credentialTarget, loginCode, withCredential } from '../scripts/lib/test-account.mjs';
+
+test('AES-256-GCM authenticates nonce, tag, ciphertext, key and account scope', () => {
+  const key = randomBytes(32);
+  const plain = Buffer.from('測試帳號🔑');
+  const sealed = transform('seal', 'one', key, plain);
+  assert.deepEqual(transform('open', 'one', key, sealed), plain);
+  assert.notDeepEqual(transform('seal', 'one', key, plain), sealed);
+  assert.throws(() => transform('seal', 'one', randomBytes(16), plain));
+  assert.throws(() => transform('open', 'two', key, sealed));
+  assert.throws(() => transform('open', 'one', randomBytes(32), sealed));
+  assert.throws(() => transform('open', 'one', key, sealed.subarray(0, 28)));
+  for (const offset of [0, 12, 28]) {
+    const damaged = Buffer.from(sealed);
+    damaged[offset] ^= 1;
+    assert.throws(() => transform('open', 'one', key, damaged));
+  }
+});
+
+test('Windows DPAPI envelope round-trips without accessing saved accounts', { skip: process.platform !== 'win32' }, () => {
+  const script = `
+    $ErrorActionPreference = 'Stop'
+    . ./test-account-envelope.ps1
+    $node = $env:TEST_NODE_PATH
+    $plain = '{"username":"fake","password":"dummy"}'
+    $sealed = Convert-AccountEnvelope $node scope $plain -Seal
+    if ($sealed.Length -gt 1280 -or $sealed.Contains('dummy')) { throw 'Invalid storage' }
+    if ((Convert-AccountEnvelope $node scope $sealed) -cne $plain) { throw 'Round trip failed' }
+    foreach ($invalid in @($plain, 'gcm1:AAAA:AAAA', $sealed.Substring(0, $sealed.Length - 4))) {
+      try { Convert-AccountEnvelope $node scope $invalid } catch { continue }
+      throw 'Invalid credential accepted'
+    }
+    # The final rejected ciphertext leaves the native helper's exit code at 1.
+    exit 0
+  `;
+  execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    cwd: new URL('../scripts/lib/', import.meta.url),
+    env: { ...process.env, TEST_NODE_PATH: process.execPath },
+  });
+});
 
 test('credential target separates workspaces, environments, tenants, roles and accounts', () => {
   const scope = ['repo', 'https://localhost:3000', 'test-db', 'tenant', 'editor', 'primary'];

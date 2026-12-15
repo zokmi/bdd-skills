@@ -139,7 +139,7 @@ export async function testAccountCommand(args) {
   }).trim();
   const target = credentialTarget([realpathSync.native(common), url.origin, ...scopeOptions.map(key => values[key])]);
   const powershell = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const vaultArgs = operation => ['-NoProfile', '-File', vaultScript, operation, target];
+  const vaultArgs = operation => ['-NoProfile', '-File', vaultScript, operation, target, process.execPath];
 
   if (action !== 'login') {
     const result = spawnSync(powershell, vaultArgs(action), { stdio: 'inherit' });
