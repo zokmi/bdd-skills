@@ -106,11 +106,20 @@ function fixture(t) {
   save();
   const inspect = () => inspectRun(root, plan.runId);
   const run = (action, ...args) => spawnSync(process.execPath, [cli, 'run', action, '--dir', root, '--run-id', plan.runId, ...args], { encoding: 'utf8' });
-  return { root, repo, plan, state, assignments, save, snapshot, inspect, run, complete, folder };
+  function query(action, ...args) {
+    const output = [];
+    const log = t.mock.method(console, 'log', line => output.push(line));
+    try {
+      assert.equal(runQuery([action, '--dir', root, '--run-id', plan.runId, ...args]), 0);
+      assert.equal(output.length, 1);
+      return action === 'report' ? output[0] : JSON.parse(output[0]);
+    } finally { log.mock.restore(); }
+  }
+  return { root, repo, plan, state, assignments, save, snapshot, inspect, run, query, complete, folder };
 }
 
 test('run CLI reports independent product before order creation and never writes', t => {
-  const { root, run } = fixture(t);
+  const { root, run, query } = fixture(t);
   const tree = () => fs.readdirSync(root, { recursive: true }).sort().map(name => {
     const file = path.join(root, name), stat = fs.statSync(file);
     return [name, stat.mtimeMs, stat.isFile() && hash(file)];
@@ -121,15 +130,15 @@ test('run CLI reports independent product before order creation and never writes
   assert.deepEqual(JSON.parse(status.stdout).counts, { ready: 1, running: 1, waiting: 1 });
   const next = JSON.parse(run('next').stdout);
   assert.equal(next.next.item.id, 'OR-01');
-  const waiting = JSON.parse(run('next', '--group', 'read').stdout);
+  const waiting = query('next', '--group', 'read');
   assert.equal(waiting.next, null);
   assert.equal(waiting.group.owner, 'create');
   assert.equal(waiting.reason, 'dependency');
-  for (const flags of [['--group', 'missing'], ['--run-id', 'other'], ['--apply']]) {
-    const invalid = run('status', ...flags);
-    assert.equal(invalid.status, 2);
-    assert.equal(invalid.stdout, '');
-  }
+  assert.throws(() => query('status', '--group', 'missing'), /Unknown group/);
+  assert.throws(() => query('status', '--run-id', 'other'), /run-id/);
+  const invalid = run('status', '--apply');
+  assert.equal(invalid.status, 2);
+  assert.equal(invalid.stdout, '');
   assert.deepEqual(tree(), before);
 });
 
@@ -294,9 +303,7 @@ function coordinated(t) {
   function call(action, i, ...extra) {
     return capture(args(action, i, ...extra));
   }
-  function query(action, ...extra) {
-    return capture([action, '--dir', f.root, '--run-id', f.plan.runId, ...extra]);
-  }
+  const query = f.query;
   function capture(argv) {
     let output;
     const log = t.mock.method(console, 'log', v => { output = JSON.parse(v); });
@@ -341,9 +348,8 @@ test('M2 interrupted create requires business-key reconciliation and a full stop
   orders++;
   assert.throws(() => { begin(); orders++; }, /already recorded/);
   const before = f.registry().sequence;
-  const preview = f.run('resume', '--preview', '--group', 'create');
-  assert.equal(preview.status, 0, preview.stderr);
-  assert.equal(JSON.parse(preview.stdout).preview[0].action, 'verify-write');
+  const preview = f.query('resume', '--preview', '--group', 'create');
+  assert.equal(preview.preview[0].action, 'verify-write');
   assert.equal(f.registry().sequence, before);
   f.call('interrupt', 1, ...flags);
   const folder = f.folder(f.writer);
@@ -562,14 +568,15 @@ test('M3 measures actual operations, independent waits, frozen observations and 
 test('M3 limits summary scope, rejects ambiguous roles and never estimates missing time', t => {
   const f = coordinated(t);
   const worker = f.run('summary', '--role', 'worker', '--group', 'product');
-  assert.equal(JSON.parse(worker.stdout).action, 'check-and-claim');
-  assert.deepEqual(JSON.parse(worker.stdout).items, ['OR-01']);
+  const parsed = JSON.parse(worker.stdout);
+  assert.equal(parsed.action, 'check-and-claim');
+  assert.deepEqual(parsed.items, ['OR-01']);
   assert.doesNotMatch(worker.stdout, /OR-02|credentialRef|apiUrl|outputDir|claimId|registryId/);
   const main = f.query('summary', '--role', 'coordinator');
   assert.equal(main.firstReady, 'product');
   assert.equal(main.gaps[0].reason, 'dependency');
-  assert.equal(f.run('summary', '--role', 'worker').status, 2);
-  assert.equal(f.run('summary', '--role', 'coordinator', '--group', 'create').status, 2);
+  assert.throws(() => f.query('summary', '--role', 'worker'), /worker/);
+  assert.throws(() => f.query('summary', '--role', 'coordinator', '--group', 'create'), /coordinator/);
   f.state.groups[0].prerequisites = [{ id: 'future', at: f.state.validUntil }];
   f.save();
   assert.throws(() => f.call('claim', 0), /prerequisite/);
@@ -581,7 +588,7 @@ test('M3 limits summary scope, rejects ambiguous roles and never estimates missi
   assert.equal(timing.firstMs, null);
   assert.equal(timing.longest, null);
   assert.equal(timing.missing, 1);
-  assert.match(f.run('report').stdout, /未量測/);
+  assert.match(f.query('report'), /未量測/);
 });
 
 test('M3 isolates timing history by plan and revision and distinguishes engineering-only runs', async () => {
@@ -1372,12 +1379,10 @@ test('resource needs combine missing observations by owner without queueing depe
     [['api-5410', 'product', 2], ['product-P', 'product', 2]]);
   assert.equal(result.needsOmitted, 1);
   assert.deepEqual(result.ready, []);
-  const cli = f.run(...args, '--needs');
-  assert.equal(cli.status, 0, cli.stderr);
-  const full = JSON.parse(cli.stdout);
+  const full = f.query(...args, '--needs');
   assert.deepEqual(full.needs[2], { id: 'order', type: 'data', owner: 'create', firstGroup: 'create', groups: 1 });
   assert.equal(full.needsOmitted, 0);
-  assert.doesNotMatch(cli.stdout, /localhost|credentialRef|orders:tenant|claimId|outputDir/);
+  assert.doesNotMatch(JSON.stringify(full), /localhost|credentialRef|orders:tenant|claimId|outputDir/);
   assert.equal(f.registry().claims.size, 0);
 });
 
@@ -1422,12 +1427,10 @@ test('focused resource needs show affected attempts in plan order without granti
   assert.deepEqual(small.needs, [{ id: 'product-P', type: 'data', owner: 'main',
     firstGroup: 'product', groups: 2, affectedOmitted: 1,
     affected: [{ groupId: 'product', attempt: 1, access: 'shared-read' }] }]);
-  const cli = f.run(...focus);
-  assert.equal(cli.status, 0, cli.stderr);
-  const result = JSON.parse(cli.stdout);
+  const result = f.query(...focus);
   assert.deepEqual(result.needs[0].affected.map(g => g.groupId), ['product', 'create']);
   assert.equal(result.needs[0].affectedOmitted, 0);
-  assert.doesNotMatch(cli.stdout, /claimId|apiUrl|outputDir|credentialRef|localhost|orders:tenant/);
+  assert.doesNotMatch(JSON.stringify(result), /claimId|apiUrl|outputDir|credentialRef|localhost|orders:tenant/);
   assert.equal(f.registry().claims.size, 0);
   f.state.groups[0].readyResources = ['product-P'];
   f.save();
