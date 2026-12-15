@@ -1758,3 +1758,35 @@ test('recovery focus rejects incompatible and repeated arguments before IO', () 
     assert.throws(() => runQuery(['resume', '--preview', '--brief', '--action=' + value]), /action/);
   }
 });
+
+test('memory recipient pagination counts authorized matches before skipping and preserves total groups', () => {
+  const f = memoryRun(10);
+  f.groups[0].claimId = 'busy';
+  f.groups[2].reason = 'authorization';
+  f.observations.get('g4').readyResources = ['api'];
+  f.entries.get('g6').assignment.dependsOn = ['g5'];
+  const page = affectedOffset => f.summary({ resource: 'API', affectedLimit: 2, affectedOffset }).needs[0];
+  assert.equal(page(0).groups, 6);
+  assert.equal(page(2).firstGroup, 'g1');
+  assert.deepEqual(page(2).affected.map(g => g.attempt), [6, 8]);
+  assert.equal(page(2).affectedOmitted, 2);
+  assert.equal(page(4).affectedOmitted, 0);
+  assert.deepEqual(page(20).affected, []);
+  assert.equal(page(20).affectedOmitted, 0);
+});
+
+test('recipient offset validates scope and supports the focused CLI default limit', t => {
+  const args = ['summary', '--role=coordinator', '--brief', '--needs'];
+  for (const extra of [[], ['--resource=x', '--affected-offset=1']]) {
+    assert.throws(() => runQuery([...args, ...extra, '--affected-offset=1']), /affected-offset/);
+  }
+  for (const value of ['-1', '01', '1e2', '9007199254740992', '']) {
+    assert.throws(() => runQuery([...args, '--resource=x', '--affected-offset=' + value]), /affected-offset/);
+  }
+  const f = coordinated(t);
+  for (const row of f.state.groups) row.readyResources = [];
+  f.save();
+  const out = f.query(...args, '--resource=PRODUCT-P', '--limit=1', '--affected-offset=1');
+  assert.equal(out.needs[0].affected[0].groupId, 'create');
+  assert.equal(out.needs[0].affectedOmitted, 0);
+});

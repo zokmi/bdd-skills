@@ -338,7 +338,7 @@ export function runQuery([action, ...args]) {
   const string = { type: 'string' };
   const options = {
     dir: string, 'run-id': string, group: string, role: string, limit: string, resource: string,
-    action: string, stats: { type: 'boolean' }, 'gap-limit': string, 'needs-limit': string, 'needs-offset': string, owner: string, 'resource-type': string, access: string, 'affected-limit': string, needs: { type: 'boolean' }, preview: { type: 'boolean' }, brief: { type: 'boolean' },
+    'affected-offset': string, action: string, stats: { type: 'boolean' }, 'gap-limit': string, 'needs-limit': string, 'needs-offset': string, owner: string, 'resource-type': string, access: string, 'affected-limit': string, needs: { type: 'boolean' }, preview: { type: 'boolean' }, brief: { type: 'boolean' },
   };
   const { values, tokens } = parseArgs({ args, tokens: true, options });
   requireUniqueReceiptOptions(tokens, Object.keys(options));
@@ -351,12 +351,21 @@ export function runQuery([action, ...args]) {
   }
   const limit = positiveLimit('limit');
   const needsLimit = positiveLimit('needs-limit');
-  const rawOffset = values['needs-offset'];
-  const needsOffset = Number(rawOffset ?? 0);
-  if (rawOffset !== undefined && (!/^(0|[1-9]\d*)$/.test(rawOffset) || !Number.isSafeInteger(needsOffset))) {
-    throw Error('Expected --needs-offset <nonnegative integer>');
+  function offset(name) {
+    const raw = values[name];
+    if (raw === undefined) return 0;
+    const parsed = Number(raw);
+    if (!/^(0|[1-9]\d*)$/.test(raw) || !Number.isSafeInteger(parsed)) {
+      throw Error('Expected --' + name + ' <nonnegative integer>');
+    }
+    return parsed;
   }
-  if ((rawOffset !== undefined || needsLimit !== undefined) && (!values.needs || values.resource !== undefined)) {
+  const needsOffset = offset('needs-offset');
+  const affectedOffset = offset('affected-offset');
+  if (values['affected-offset'] !== undefined && (!values.needs || values.resource === undefined)) {
+    throw Error('--affected-offset requires --needs --resource ID');
+  }
+  if ((values['needs-offset'] !== undefined || needsLimit !== undefined) && (!values.needs || values.resource !== undefined)) {
     throw Error('--needs-limit and --needs-offset require --needs without --resource');
   }
   const affectedLimit = positiveLimit('affected-limit');
@@ -397,7 +406,7 @@ export function runQuery([action, ...args]) {
       (values.group !== undefined && !values.group.trim()) || (action === 'report' && values.brief) ||
       (action !== 'summary' && values.role !== undefined) ||
       (action === 'report' && values.group !== undefined)) {
-    throw Error('run timing [--stats] [--brief] [--group ID] | run report | run summary --role coordinator [--brief [--limit N] [--gap-limit N] [--needs [--resource ID | --needs-limit N --needs-offset N] [--owner NAME] [--resource-type TYPE] [--access MODE] [--affected-limit N]]] | run summary --role worker --group ID [--brief] | run resume --preview [--brief [--limit N] [--action NAME]] | run status --dir DIR --run-id ID [--brief] [--group ID] | run next --dir DIR --run-id ID [--group ID] [--brief]');
+    throw Error('run timing [--stats] [--brief] [--group ID] | run report | run summary --role coordinator [--brief [--limit N] [--gap-limit N] [--needs [--resource ID [--affected-offset N] | --needs-limit N --needs-offset N] [--owner NAME] [--resource-type TYPE] [--access MODE] [--affected-limit N]]] | run summary --role worker --group ID [--brief] | run resume --preview [--brief [--limit N] [--action NAME]] | run status --dir DIR --run-id ID [--brief] [--group ID] | run next --dir DIR --run-id ID [--group ID] [--brief]');
   }
   if (action === 'summary' && !(values.role === 'coordinator' && values.group === undefined ||
       values.role === 'worker' && values.group !== undefined)) {
@@ -408,7 +417,7 @@ export function runQuery([action, ...args]) {
   if (action === 'summary') {
     console.log(JSON.stringify(summarize(context, recovery, {
       role: values.role, group: values.group, brief: values.brief, limit,
-      gapLimit, needs: values.needs, needsLimit, needsOffset, resource: values.resource, affectedLimit, owner: values.owner, resourceType, access: values.access,
+      gapLimit, needs: values.needs, needsLimit, needsOffset, resource: values.resource, affectedLimit, affectedOffset, owner: values.owner, resourceType, access: values.access,
     })));
     return header.issue ? 1 : 0;
   }
