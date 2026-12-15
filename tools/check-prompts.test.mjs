@@ -187,6 +187,11 @@ test('run routes load setup, write, recovery and timing only on demand', () => {
   assert.equal(totals.recoverRun, totals.claimRun + size('recovery'));
   assert.equal(totals.timedRun, totals.claimRun + size('clock') + size('insights'));
   assert.equal(totals.allRunGuides, totals.claimRun + size('insights') + parts.reduce((n, p) => n + size(p), 0));
+  assert.match(docs.get(file('query')), /--gap-limit/);
+  assert.match(docs.get(file('insights')), /--stats.*waitStats/);
+  for (const flag of ['owner', 'resource-type', 'access', 'needs-limit', 'needs-offset', 'affected-limit']) {
+    assert.ok(docs.get(file('needs')).includes('--' + flag), flag);
+  }
   assert.match(docs.get(file('query')), /summary --role coordinator --brief --limit 3/);
   assert.doesNotMatch(docs.get(file('query')), /begin-write|first-operation|000000000000/);
   assert.match(docs.get(file('write')), /begin-write[\s\S]*resolve-write/);

@@ -1,19 +1,17 @@
-# 本輪進度與下一組
+# 唯讀派工查詢
 
-僅查可信本機派工。查詢唯讀，不授予執行權。
+限可信本機。查詢不授權。將 3 換成空缺名額。
 
 ```sh
 node "<skill 目錄>/scripts/bdd.mjs" run summary --role coordinator --brief --limit 3 --dir "<派工根目錄>" --run-id "<本輪 ID>"
 ```
 
-- 以空缺名額替換 3。ready 依核准順序列組、attempt、派工雜湊與首項，omitted 為其餘就緒組數。counts、gapCount 涵蓋全輪。firstGap 先列待查寫入、再中斷、其餘依核准順序。要分派準備工作才加 [--needs](run-needs.md)。
-- 只問下一組用 `next --brief`，next 為 null 查 reason、action 與等待對象。看全輪用 `status --brief`。兩者可加 `--group ID` 篩輸出，去掉 --brief 看明細。單組交接用 `summary --role worker --group ID --brief`，需清單去掉 --brief。
-- 結束碼 1 重審或查契約，2 查輸入、檔案、身分與一致性。0 仍查原件，不證明全過。初建、過期或狀態變動先[核實快照](run-observation.md)。
+- ready 按核准順序列組、attempt、雜湊、首項，omitted 為餘數。counts、gapCount 計全輪。firstGap 優先待查寫入、再中斷、再依核准順序。加 --gap-limit N 看前 N 筆處置及全輪原因計數。準備交接才加 [--needs](run-needs.md)。
+- 下一組用 next --brief，空則查 reason、action、owner。全輪用 status --brief。兩者可加 --group ID。單組交接用 summary --role worker --group ID --brief。明細省略 --brief。
+- 結束碼 1 查契約或重審，2 查輸入、檔案、身分及一致性。0 仍須查原件。初建、過期或變動先[核實快照](run-observation.md)。
 
-## 接手處理
+核對參與者、首項及整組依賴，資源不同先拆組送審。多組 coordinationEnabled 為 true 或單組 action 為 check-and-claim 才[領取](run-coordination.md)，否則人工核對。
 
-- ready 依 item 核對首案或首個工程項，勿越過整組 dependsOn。首案只需部分資源應在送審前拆組。先核實參與者，再確認多組 coordinationEnabled 為 true 或單組 action 為 check-and-claim，才進[逐組領取](run-coordination.md)，其餘人工核對。
-- running 找原組，勿重派。waiting 按 reason 補前置或等 owner 交付、釋放。unknown 不代表閒置，無快照查原件，候選改變保留舊清單並重審。
-- unverified、incomplete 依[採納規則](parallel-summary.md)查結果、紀錄與證據。部分通過不解除依賴。completed 仍須整輪彙總及獨立審核。
+running 勿重派，waiting 等前置或釋放，unknown 查原件，候選改變保留舊清單重審。unverified、incomplete 查[證據](parallel-summary.md)，部分通過不解鎖。completed 仍須彙總及獨立審核。
 
-中斷、待查寫入或跨客戶端查[復原](run-recovery.md)，耗時與報告查[統計](run-insights.md)。
+中斷、待查寫入或跨端查[復原](run-recovery.md)，報告查[耗時](run-insights.md)。

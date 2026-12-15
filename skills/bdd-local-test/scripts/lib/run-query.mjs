@@ -390,7 +390,7 @@ export function runQuery([action, ...args]) {
       (values.group !== undefined && !values.group.trim()) || (action === 'report' && values.brief) ||
       (action !== 'summary' && values.role !== undefined) ||
       (action === 'report' && values.group !== undefined)) {
-    throw Error('run timing [--brief] [--group ID] | run report | run summary --role coordinator [--brief [--limit N] [--needs [--resource ID] [--affected-limit N]]] | run summary --role worker --group ID [--brief] | run resume --preview [--brief [--limit N]] | run status --dir DIR --run-id ID [--brief] [--group ID] | run next --dir DIR --run-id ID [--group ID] [--brief]');
+    throw Error('run timing [--stats] [--brief] [--group ID] | run report | run summary --role coordinator [--brief [--limit N] [--gap-limit N] [--needs [--resource ID | --needs-limit N --needs-offset N] [--owner NAME] [--resource-type TYPE] [--access MODE] [--affected-limit N]]] | run summary --role worker --group ID [--brief] | run resume --preview [--brief [--limit N]] | run status --dir DIR --run-id ID [--brief] [--group ID] | run next --dir DIR --run-id ID [--group ID] [--brief]');
   }
   if (action === 'summary' && !(values.role === 'coordinator' && values.group === undefined ||
       values.role === 'worker' && values.group !== undefined)) {

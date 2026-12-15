@@ -1,12 +1,9 @@
-# 資源缺口交接
+# 資源交接
 
-[主代理摘要](run-query.md)加 `--needs`，先派就緒組。僅計前組完成、未領取的資源等待組。按 ID 列 owner、firstGroup、groups。
+[主代理摘要](run-query.md)加 --needs。先派就緒組。只計依賴已完成、未領取的資源等待組。
 
-- 多項加 `--affected-limit 2`，每項至多兩組。單項用 `--resource product-P`，ID 不分大小寫。
-- affected 按核准順序列 groupId、attempt、access。--limit 預設三筆，限制資源及單查預設組數。餘數看 needsOmitted、affectedOmitted。
+- --owner 名稱、--resource-type data、--access exclusive-write 可合併精確篩選。--resource ID 單查忽略大小寫。
+- --limit 預設三項。多項可用 --needs-limit N 另限、--needs-offset N 跳過前 N 種，needsOmitted 計後續。變動重查。
+- --affected-limit N 按核准順序列各項前 N 組、attempt、權限，餘數看 affectedOmitted。單查預設沿用 --limit。
 
-按原件驗租戶、角色、狀態。空表不證明就緒，缺口不等於不存在，勿據此啟動或寫入。
-
-可合併 --owner 名稱、--resource-type data、--access exclusive-write 精確篩選，先篩再計數。
-
-多項用 --needs-limit N 獨立限筆，--needs-offset N 跳過前 N 種，needsOmitted 只計後續。狀態有變從頭查。
+核對原件、租戶、角色及狀態。缺口不證明資源不存在，空表不證明就緒，勿據此啟動或寫入。
