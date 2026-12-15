@@ -1,12 +1,15 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://bdd-local-test.local/schemas/result.schema.json",
-  "title": "Parallel BDD result contract v1",
+  "title": "Parallel BDD result contract v1 and v2",
   "type": "object",
   "properties": {
     "contractVersion": {
       "type": "integer",
-      "const": 1
+      "enum": [
+        1,
+        2
+      ]
     },
     "runId": {
       "type": "string",
@@ -153,6 +156,9 @@
               "type": "string",
               "minLength": 1
             }
+          },
+          "failureDetails": {
+            "$ref": "#/$defs/failureDetails"
           }
         },
         "required": [
@@ -207,7 +213,10 @@
             "if": {
               "properties": {
                 "status": {
-                  "enum": ["passed", "failed"]
+                  "enum": [
+                    "passed",
+                    "failed"
+                  ]
                 }
               }
             },
@@ -223,6 +232,20 @@
                 }
               }
             }
+          },
+          {
+            "if": {
+              "required": [
+                "failureDetails"
+              ]
+            },
+            "then": {
+              "properties": {
+                "status": {
+                  "const": "failed"
+                }
+              }
+            }
           }
         ]
       }
@@ -232,27 +255,121 @@
       "items": {
         "type": "object",
         "properties": {
-          "id": { "type": "string", "pattern": "^\\S(?:[\\s\\S]*\\S)?$" },
-          "status": { "$ref": "#/properties/scenarios/items/properties/status" },
-          "expected": { "type": ["string", "null"], "pattern": "\\S" },
-          "actual": { "type": ["string", "null"], "pattern": "\\S" },
-          "reason": { "type": ["string", "null"], "pattern": "\\S" },
-          "evidence": { "$ref": "#/properties/scenarios/items/properties/evidence" }
+          "id": {
+            "type": "string",
+            "pattern": "^\\S(?:[\\s\\S]*\\S)?$"
+          },
+          "status": {
+            "$ref": "#/properties/scenarios/items/properties/status"
+          },
+          "expected": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "\\S"
+          },
+          "actual": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "\\S"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "\\S"
+          },
+          "evidence": {
+            "$ref": "#/properties/scenarios/items/properties/evidence"
+          },
+          "failureDetails": {
+            "$ref": "#/$defs/failureDetails"
+          }
         },
-        "required": ["id", "status", "expected", "actual", "reason", "evidence"],
+        "required": [
+          "id",
+          "status",
+          "expected",
+          "actual",
+          "reason",
+          "evidence"
+        ],
         "additionalProperties": false,
         "allOf": [
           {
-            "if": { "properties": { "status": { "enum": ["passed", "failed"] } } },
-            "then": { "properties": { "expected": { "type": "string" }, "actual": { "type": "string" } } }
+            "if": {
+              "properties": {
+                "status": {
+                  "enum": [
+                    "passed",
+                    "failed"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "expected": {
+                  "type": "string"
+                },
+                "actual": {
+                  "type": "string"
+                }
+              }
+            }
           },
           {
-            "if": { "properties": { "status": { "const": "passed" } } },
-            "then": { "properties": { "evidence": { "minItems": 1 } } }
+            "if": {
+              "properties": {
+                "status": {
+                  "const": "passed"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "evidence": {
+                  "minItems": 1
+                }
+              }
+            }
           },
           {
-            "if": { "properties": { "status": { "enum": ["blocked", "not-run"] } } },
-            "then": { "properties": { "reason": { "type": "string" } } }
+            "if": {
+              "properties": {
+                "status": {
+                  "enum": [
+                    "blocked",
+                    "not-run"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "reason": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "failureDetails"
+              ]
+            },
+            "then": {
+              "properties": {
+                "status": {
+                  "const": "failed"
+                }
+              }
+            }
           }
         ]
       }
@@ -399,6 +516,164 @@
           }
         }
       }
+    },
+    {
+      "if": {
+        "properties": {
+          "contractVersion": {
+            "const": 2
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "scenarios": {
+            "items": {
+              "if": {
+                "properties": {
+                  "status": {
+                    "const": "failed"
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "failureDetails"
+                ],
+                "properties": {
+                  "evidence": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "minItems": 1
+                  }
+                }
+              }
+            }
+          },
+          "engineeringChecks": {
+            "items": {
+              "if": {
+                "properties": {
+                  "status": {
+                    "const": "failed"
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "failureDetails"
+                ],
+                "properties": {
+                  "evidence": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "minItems": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
-  ]
+  ],
+  "$defs": {
+    "failureDetails": {
+      "type": "object",
+      "properties": {
+        "category": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "reason": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "reproduction": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "minItems": 1
+        },
+        "rootCauseStatus": {
+          "enum": [
+            "confirmed",
+            "unconfirmed"
+          ]
+        },
+        "codeEvidence": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "line": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "snippet": {
+                  "type": "string",
+                  "pattern": "\\S"
+                }
+              },
+              "required": [
+                "path",
+                "line",
+                "snippet"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "nextAction": {
+          "type": "string",
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "category",
+        "reason",
+        "reproduction",
+        "rootCauseStatus",
+        "codeEvidence",
+        "nextAction"
+      ],
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "rootCauseStatus": {
+            "const": "confirmed"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "codeEvidence": {
+            "type": "object"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "codeEvidence": {
+            "type": "null"
+          }
+        }
+      }
+    }
+  }
 }

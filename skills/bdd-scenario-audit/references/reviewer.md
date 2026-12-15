@@ -35,6 +35,8 @@ node "<插件目錄>/skills/bdd-local-test/scripts/bdd.mjs" modules --repo "<受
 
 ## 回報
 
+每節另交[審核結果](../../bdd-local-test/references/review-result.md)。
+
 記審核者、範圍、版本、規範及需求來源、未涵蓋文件；分列 lint 與語意結果，明寫「未執行產品實測」。
 
 - 每項承諾記原需求位置、類型與判定。已涵蓋附 Feature／ID 及斷言，缺漏說明預期，待確認寫缺件，不適用附理由。缺標與漏驗分列。

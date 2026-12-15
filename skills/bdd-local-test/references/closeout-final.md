@@ -6,7 +6,7 @@
 
 主代理負責步驟 1 的審核與交付協調，審核通過後由專責子代理執行步驟 2 至 3 的寫入、附件上傳與回讀，再由主代理核對回傳結果並送[回覆內容審核](issue-reply.md#issue-回覆內容審核)。合併模式另有[已授權的 BDD 驗收回寫](closeout.md#已授權的-bdd-驗收回寫)時同樣適用。最終註記標明交付範圍是本批或整單，呈現該候選版本的逐條結果。重用已上傳的附件須能追溯到本輪使用的同版證據。
 
-1. 取得[結果報告審核](result-report-review.md) `PASS` 後，主代理重讀目前 issue、repo／commit、工作區狀態、情境、環境與最後一輪結果及必要交付證據。版本或受測條件變更時依[收尾模式](closeout-mode.md)重測。依[回寫前的唯讀一致性審核](issue-consistency-review.md)選用 skill 並派子代理，只有 `PASS` 才可寫入。其他結果停止回寫並列出原因。
+1. 取得[結果報告審核](result-report-review.md) `PASS` 後，主代理重讀目前 issue、repo／commit、工作區狀態、情境、環境與最後一輪結果及必要交付證據。版本或受測條件變更時依[收尾模式](closeout-mode.md)重測。依[回寫前的唯讀一致性審核](issue-consistency-review.md)選用 skill 並派子代理，只有 `PASS` 才可進入擬稿。其他結果停止回寫並列出原因。
 2. **依 issue-writing skill 交付**：先讀專案規範、適用的 issue-writing skill 與其驗證完成模板。依[逐條回覆驗收標準](issue-reply-criteria.md)填入該模板，沿用其標題、區塊、欄位、順序、用語與寫入落點。將使用的 skill、模板來源及版本（可取得時）記入本機報告；找不到適用 skill 或無法讀取模板時，先查找，仍不可取得則保留草稿與證據並回報阻礙。沿用[驗收回寫](closeout.md#已授權的-bdd-驗收回寫)的遮罩與防重複流程。測試時間、環境、版本、統計與技術細節保存在本機報告，依模板要求帶入 issue。
-   上傳或寫入前，先完成[回寫前截圖核對](issue-reply.md#回寫前截圖核對)。
+   上傳或寫入前，完成[回寫前截圖核對](issue-reply.md#回寫前截圖核對)，並取得[草稿審核](issue-reply.md#送出前草稿審核) PASS。
 3. **回讀與回報**。寫入者依[寫入後回讀](issue-reply.md#寫入後回讀)核對已刊登的註記、附件與引用，回報結果及阻礙。feature 模式仍保留 worktree。

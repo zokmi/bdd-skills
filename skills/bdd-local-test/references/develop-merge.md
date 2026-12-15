@@ -1,6 +1,6 @@
 # develop 合併檢核
 
-未通過須逐項回傳[原因與程式碼證據](review-failure.md) JSON。
+交[審核結果](review-result.md)及[失敗明細](review-failure.md)。
 
 在包含本次功能與最新 `origin/develop` 的乾淨候選 commit，**全套單元測試通過或專案編譯成功，任一項成功即通過合併檢核**。同一候選 SHA 已有可核對的成功紀錄時可直接採用。否則從專案文件、建置腳本或 CI 找出對應命令，擇一執行，成功即結束檢核。
 

@@ -219,11 +219,13 @@ export function captureWorktreeSnapshot(repo, head, file, explicitIssue, checkou
 }
 
 const headRefOf = snapshot => snapshot.ref.replace(/\/tree$/, '/head');
+// The hash and lock suffix can push a loose ref past MAX_PATH even in a valid checkout.
+const refOptions = process.platform === 'win32' ? ['-c', 'core.longpaths=true'] : [];
 
 export function pinWorktreeSnapshot(repo, snapshot) {
   // Pin the tested checkout as well as the product tree in the same transaction.
   // The next round can still record its baseHead after a detached checkout and GC.
-  git(repo, ['update-ref', '--stdin'], [0], 'update ' + snapshot.ref + ' ' + snapshot.tree +
+  git(repo, [...refOptions, 'update-ref', '--stdin'], [0], 'update ' + snapshot.ref + ' ' + snapshot.tree +
     '\nupdate ' + headRefOf(snapshot) + ' ' + snapshot.head + '\n');
 }
 
@@ -241,7 +243,7 @@ export function previousWorktreeChanges(repo, head, file, issue, revision) {
   if ((snapshot.issue && snapshot.issue !== issue) || (location.issue && location.issue !== issue)) {
     throw new Error('上一輪驗證紀錄與本批單號不同');
   }
-  const pinnedRefs = ['show-ref', '--verify', '--hash', snapshot.ref, headRefOf(snapshot)];
+  const pinnedRefs = [...refOptions, 'show-ref', '--verify', '--hash', snapshot.ref, headRefOf(snapshot)];
   if (typeof round.repo?.url !== 'string' || !sameRemoteUrl(repoIdentity(repo).url, round.repo.url) ||
       git(repo, pinnedRefs, [0, 1, 128])?.trimEnd().replace(/\r\n/g, '\n') !== snapshot.tree + '\n' + snapshot.head) {
     throw new Error('所在 Git 儲存庫找不到上一輪登記的工作樹快照');

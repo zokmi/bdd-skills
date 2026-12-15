@@ -5,7 +5,7 @@ description: 依候選 diff、issue 回饋或指定驗收範圍規劃 BDD 選測
 
 # 規劃本輪 BDD 選測
 
-審核未過須回[失敗 JSON](../bdd-local-test/references/review-failure.md)。
+交[審核結果](../bdd-local-test/references/review-result.md)及[失敗明細](../bdd-local-test/references/review-failure.md)。
 
 固定 repo、基準與候選（含未提交差異），對照本批或整單驗收條件。依[品質閘門](../bdd-local-test/references/quality-gate.md)查靜態結果、模組映射、共用依賴與風險，選 FAST、TARGETED 或 FULL。缺映射、靜態結果或影響範圍時列阻塞與缺件。
 

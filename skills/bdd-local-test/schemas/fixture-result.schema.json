@@ -1,0 +1,162 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bdd-local-test.local/schemas/fixture-result.schema.json",
+  "type": "object",
+  "properties": {
+    "contractVersion": {
+      "const": 1
+    },
+    "runId": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "groupId": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "assignmentSha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "observedAt": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "validUntil": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "firstItemId": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "role": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "tenant": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "fixtures": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "resourceId": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "owner": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "status": {
+            "enum": [
+              "ready",
+              "blocked",
+              "pending"
+            ]
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "\\S"
+            }
+          },
+          "entityId": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "origin": {
+            "enum": [
+              "existing",
+              "created",
+              "borrowed"
+            ]
+          },
+          "requiredState": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "actualState": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "tenantVerified": {
+            "type": "boolean"
+          },
+          "roleVerified": {
+            "type": "boolean"
+          },
+          "reusable": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        },
+        "required": [
+          "resourceId",
+          "owner",
+          "status",
+          "evidence"
+        ],
+        "additionalProperties": false,
+        "if": {
+          "properties": {
+            "status": {
+              "const": "ready"
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "entityId",
+            "origin",
+            "requiredState",
+            "actualState",
+            "tenantVerified",
+            "roleVerified",
+            "reusable"
+          ],
+          "properties": {
+            "evidence": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "minItems": 1
+            }
+          }
+        },
+        "else": {
+          "required": [
+            "reason"
+          ]
+        }
+      }
+    }
+  },
+  "required": [
+    "contractVersion",
+    "runId",
+    "attempt",
+    "groupId",
+    "assignmentSha256",
+    "observedAt",
+    "validUntil",
+    "firstItemId",
+    "role",
+    "tenant",
+    "fixtures"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,150 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bdd-local-test.local/schemas/environment-result.schema.json",
+  "type": "object",
+  "properties": {
+    "contractVersion": {
+      "const": 1
+    },
+    "runId": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "groupId": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "assignmentSha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "observedAt": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "validUntil": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "services": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "resourceId": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "owner": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "status": {
+            "enum": [
+              "ready",
+              "blocked",
+              "pending"
+            ]
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "\\S"
+            }
+          },
+          "mode": {
+            "enum": [
+              "docker",
+              "native",
+              "external"
+            ]
+          },
+          "ownership": {
+            "enum": [
+              "owned",
+              "borrowed"
+            ]
+          },
+          "version": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "endpoint": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "healthCheck": {
+            "enum": [
+              "passed",
+              "failed",
+              "unknown"
+            ]
+          },
+          "configSha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "reason": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        },
+        "required": [
+          "resourceId",
+          "owner",
+          "status",
+          "evidence"
+        ],
+        "additionalProperties": false,
+        "if": {
+          "properties": {
+            "status": {
+              "const": "ready"
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "mode",
+            "ownership",
+            "version",
+            "endpoint",
+            "healthCheck",
+            "configSha256"
+          ],
+          "properties": {
+            "evidence": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "minItems": 1
+            }
+          }
+        },
+        "else": {
+          "required": [
+            "reason"
+          ]
+        }
+      }
+    }
+  },
+  "required": [
+    "contractVersion",
+    "runId",
+    "attempt",
+    "groupId",
+    "assignmentSha256",
+    "observedAt",
+    "validUntil",
+    "services"
+  ],
+  "additionalProperties": false
+}
