@@ -1509,3 +1509,37 @@ test('run discovery stats artifacts only at read and final verification and reje
   fs.mkdirSync(file);
   assert.throws(f.inspect, /regular file/);
 });
+
+import { summarize } from '../scripts/lib/run-insights.mjs';
+
+function memoryRun(size = 4) {
+  const groups = [], entries = new Map(), observations = new Map();
+  for (let i = 0; i < size; i++) {
+    const groupId = 'g' + i;
+    groups.push({ groupId, attempt: i + 1, status: 'waiting', reason: 'resource' });
+    const resources = [
+      { id: 'api', type: 'service', owner: 'env', access: 'shared-read' },
+      { id: 'p' + i, type: 'data', owner: 'fixtures', access: 'exclusive-write' },
+    ];
+    entries.set(groupId, { assignment: { resources, dependsOn: [] } });
+    observations.set(groupId, { readyResources: [] });
+  }
+  const context = { report: { groups, counts: { waiting: size } }, entries, snapshot: { groups: observations } };
+  const summary = options => summarize(context, () => ({ action: 'check' }),
+    { role: 'coordinator', needs: true, brief: true, ...options });
+  return { groups, entries, observations, summary, context };
+}
+
+test('memory needs keep exact distinct counts, plan order and dependency gates at scale', () => {
+  const f = memoryRun(2000);
+  const out = f.summary({ limit: 1, affectedLimit: 2 });
+  assert.equal(out.needsOmitted, 2000);
+  assert.equal(out.needs[0].groups, 2000);
+  assert.equal(out.needs[0].affectedOmitted, 1998);
+  assert.deepEqual(out.needs[0].affected.map(a => a.attempt), [1, 2]);
+  f.entries.get('g1').assignment.dependsOn.push('g0');
+  f.observations.get('g2').readyResources.push('api');
+  assert.equal(f.summary({ resource: 'API' }).needs[0].groups, 1998);
+  f.groups[0].status = 'completed';
+  assert.equal(f.summary({ resource: 'API' }).needs[0].firstGroup, 'g1');
+});
