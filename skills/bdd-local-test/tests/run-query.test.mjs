@@ -1790,3 +1790,35 @@ test('recipient offset validates scope and supports the focused CLI default limi
   assert.equal(out.needs[0].affected[0].groupId, 'create');
   assert.equal(out.needs[0].affectedOmitted, 0);
 });
+
+test('memory phase statistics distinguish preparation, dispatch and first action latency', async () => {
+  const { timings } = await import('../scripts/lib/run-insights.mjs');
+  const f = memoryRun(4);
+  const at = n => new Date(n).toISOString();
+  const claims = new Map();
+  f.context.registry = { claims };
+  for (const [i, row] of f.groups.entries()) claims.set(i, { ...row, approvedAt: at(0),
+    readyAt: at(1000), startedAt: at(3000), firstAt: at(3500) });
+  delete claims.get(1).startedAt;
+  delete claims.get(2).approvedAt;
+  delete claims.get(3).firstAt;
+  const read = group => timings(f.context, true, group, true, true);
+  const { preparation, dispatch, execution } = read().phaseStats;
+  assert.equal(preparation.count, 2);
+  assert.equal(preparation.stats.meanMs, 1000);
+  assert.equal(dispatch.count, 2);
+  assert.equal(dispatch.stats.p95Ms, 2000);
+  assert.equal(execution.stats.p50Ms, 500);
+  assert.equal(read().waitStats.meanMs, 2500);
+  assert.deepEqual(read('g1').phaseStats.dispatch, { count: 0, stats: null });
+  assert.equal(read('g2').phaseStats.preparation.stats, null);
+  assert.equal(read('g3').phaseStats.execution.count, 0);
+  assert.equal(timings(f.context).phaseStats, undefined);
+});
+
+test('phase CLI isolates optional statistics', t => {
+  assert.throws(() => runQuery(['report', '--phases']), /phases/);
+  const out = coordinated(t).query('timing', '--phases', '--brief');
+  assert.equal(out.waitStats, undefined);
+  assert.equal(out.phaseStats.preparation.count, 0);
+});

@@ -201,8 +201,9 @@ function measure({ groupId, attempt, scenarioId, approvedAt, readyAt, lastPrereq
   return { groupId, attempt, scenarioId, approvedAt, readyAt, lastPrerequisite, firstAt, waitMs, state };
 }
 
-export function timings({ report, registry, entries, root, snapshot }, brief = false, groupId, stats = false) {
+export function timings({ report, registry, entries, root, snapshot }, brief = false, groupId, stats = false, includePhases = false) {
   const waits = stats ? [] : undefined;
+  const phases = includePhases ? { preparation: [], dispatch: [], execution: [] } : undefined;
   const { runId, approvedPlanSha256, groups, issue } = report;
   const attempts = brief ? undefined : [];
   const byGroup = new Map();
@@ -237,6 +238,15 @@ export function timings({ report, registry, entries, root, snapshot }, brief = f
     if (t.state === 'measured') {
       measured++;
       waits?.push(t.waitMs);
+      if (phases) {
+        const ready = Date.parse(t.readyAt);
+        if (t.approvedAt) phases.preparation.push(ready - Date.parse(t.approvedAt));
+        if (claim?.startedAt) {
+          const start = timestamp(claim.startedAt);
+          phases.dispatch.push(start - ready);
+          phases.execution.push(Date.parse(t.firstAt) - start);
+        }
+      }
       if (!longest || t.waitMs > longest.waitMs) longest = t;
     } else if (t.state === 'pending') pending++;
     else missing++;
@@ -267,7 +277,9 @@ export function timings({ report, registry, entries, root, snapshot }, brief = f
     : !approvedAt || !first.approvedAt ? 'approval-missing' : undefined;
   const firstMs = firstGap ? null : operation - Date.parse(approvedAt);
   return { runId, approvedPlanSha256, ...(groupId !== undefined && { groupId }), issue, approvedAt, firstMs, ...(firstGap && { firstGap }), first, longest,
-    measured, missing, pending, ...(waits && { waitStats: waitStats(waits) }), ...(attempts && { attempts }) };
+    measured, missing, pending, ...(waits && { waitStats: waitStats(waits) }), ...(phases && {
+      phaseStats: Object.fromEntries(Object.entries(phases).map(([name, samples]) =>
+        [name, { count: samples.length, stats: waitStats(samples) }])) }), ...(attempts && { attempts }) };
 }
 
 // Nearest-rank percentiles always refer to an observed attempt.
