@@ -43,22 +43,34 @@ export function initRegistry() {
 export function readRegistry(registryId, runId) {
   const dir = directory();
   if (!fs.lstatSync(dir).isDirectory()) throw Error('Invalid registry directory');
-  const names = fs.readdirSync(dir, { withFileTypes: true })
-    .filter(entry => !/^\.[a-f0-9-]+\.tmp$/.test(entry.name))
-    .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
-  if (!names.length) throw Error('Empty registry');
+  // Validate a dense sequence before reading any events. Bound indexes by
+  // directory size so even a forged twelve-digit name cannot grow the array.
+  const entries = fs.readdirSync(dir, { withFileTypes: true });
+  const names = new Array(entries.length);
+  let count = 0, highest = -1;
+  for (const entry of entries) {
+    const { name } = entry;
+    if (!entry.isFile()) throw Error('Invalid registry sequence');
+    if (/^\.[a-f0-9-]+\.tmp$/.test(name)) continue;
+    if (!/^\d{12}\.json$/.test(name)) throw Error('Invalid registry sequence');
+    const index = Number(name.slice(0, 12));
+    if (index >= entries.length || names[index]) throw Error('Invalid registry sequence');
+    names[index] = name;
+    highest = Math.max(highest, index);
+    count++;
+  }
+  if (highest >= count) throw Error('Invalid registry sequence');
+  names.length = count;
+  if (!count) throw Error('Empty registry');
   const claims = new Map(), writes = new Map();
   const retired = new Set();
   let previous, headerHash;
-  for (const [sequence, entry] of names.entries()) {
-    const { name } = entry;
-    const file = path.join(dir, name);
-    if (name !== filename(sequence) || !entry.isFile()) throw Error('Invalid registry sequence');
-    const bytes = fs.readFileSync(file);
-    const { event, checksum } = JSON.parse(bytes);
-    if (!event || checksum !== hash(JSON.stringify(event))) throw Error('Registry checksum mismatch');
+  for (let sequence = 0; sequence < count; sequence++) {
+    const bytes = fs.readFileSync(path.join(dir, names[sequence]));
+    const { event, checksum } = JSON.parse(bytes) ?? {};
+    if (!event || typeof event !== 'object' || Array.isArray(event) || checksum !== hash(JSON.stringify(event))) throw Error('Registry checksum mismatch');
     if (!sequence) {
-      if (event.version !== 1 || !registryId || registryId !== event.registryId) throw Error('Registry identity mismatch');
+      if (event.version !== 1 || typeof registryId !== 'string' || !registryId.trim() || registryId !== event.registryId) throw Error('Registry identity mismatch');
     } else {
       if (event.previous !== previous || event.sequence !== sequence || !event.claimId) throw Error('Registry history changed');
       if (retired.has(event.claimId)) throw Error('Duplicate or closed claim');
@@ -96,6 +108,10 @@ export function checkTransition(claim, action, writes, operation) {
 
 function replay(claims, writes, event) {
   const { claimId, action, operation, outcome } = event;
+  if (typeof claimId !== 'string' || !claimId.trim()) throw Error('Invalid claim identity');
+  if (action === 'begin-write' && (typeof operation !== 'string' || !/^[0-9a-f]{64}$/.test(operation))) {
+    throw Error('Invalid operation SHA-256');
+  }
   if (action === 'claim') {
     if (claims.has(claimId)) throw Error('Duplicate claim');
     claims.set(claimId, { ...event, lastEventAt: event.at, phase: action, pending: null, operations: null });
@@ -150,7 +166,7 @@ export function appendEvent(registry, change) {
   // race must not mark a write as pending in the caller's snapshot.
   const current = claims.get(change.claimId);
   const pending = new Map();
-  if (current) pending.set(change.claimId, { ...current, operations: current.operations && new Set(current.operations) });
+  if (current) pending.set(change.claimId, { ...current, operations: change.action === 'begin-write' && current.operations ? new Set(current.operations) : current.operations });
   const keys = new Map();
   if (writes.has(change.operation)) keys.set(change.operation, writes.get(change.operation));
   replay(pending, keys, event);

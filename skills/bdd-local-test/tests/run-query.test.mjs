@@ -1656,3 +1656,23 @@ test('timing stats CLI keeps report and other actions unchanged', t => {
     assert.throws(() => runQuery([...args, '--stats']), /stats/);
   }
 });
+
+test('registry indexes unordered events, rejects sparse or disguised entries and invalid keys', async t => {
+  const { appendEvent } = await import('../scripts/lib/run-registry.mjs');
+  const f = coordinated(t);
+  const registry = f.registry();
+  assert.throws(() => appendEvent(registry, { action: 'claim', claimId: {} }), /identity/);
+  assert.throws(() => appendEvent(registry, { action: 'begin-write', claimId: 'c', operation: ' ' }), /SHA/);
+  const { claimId } = f.call('claim', 0);
+  const read = fs.readdirSync;
+  fs.readdirSync = (...args) => read(...args).reverse();
+  try { assert.ok(f.registry().claims.has(claimId)); } finally { fs.readdirSync = read; }
+  for (const name of ['999999999999.json', '2.json', '000000000002.JSON']) {
+    const file = path.join(registry.dir, name);
+    write(file, {});
+    assert.throws(f.registry, /sequence/);
+    fs.unlinkSync(file);
+  }
+  fs.mkdirSync(path.join(registry.dir, '.abc.tmp'));
+  assert.throws(f.registry, /sequence/);
+});
