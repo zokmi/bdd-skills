@@ -1543,3 +1543,31 @@ test('memory needs keep exact distinct counts, plan order and dependency gates a
   f.groups[0].status = 'completed';
   assert.equal(f.summary({ resource: 'API' }).needs[0].firstGroup, 'g1');
 });
+
+test('memory filters count matching recipients only, before bounding resources', () => {
+  const f = memoryRun();
+  f.entries.get('g1').assignment.resources[0].access = 'exclusive-write';
+  assert.equal(f.summary({ owner: 'fixtures', limit: 1 }).needs[0].id, 'p0');
+  assert.equal(f.summary({ resourceType: 'data', limit: 1 }).needsOmitted, 3);
+  assert.deepEqual(f.summary({ owner: 'ENV' }).needs, []);
+  const out = f.summary({ resource: 'API', owner: 'env', resourceType: 'service', access: 'exclusive-write' });
+  assert.equal(out.needs[0].firstGroup, 'g1');
+  assert.equal(out.needs[0].groups, 1);
+  assert.equal(out.needs[0].affected[0].attempt, 2);
+  assert.equal(f.summary({ access: 'shared-read' }).needs[0].groups, 3);
+});
+
+test('handoff filters reject missing needs, duplicates and invalid values before IO', t => {
+  const args = ['summary', '--role=coordinator', '--brief'];
+  for (const [flag, valid, bad] of [['owner', 'main', ' main'], ['resource-type', 'data', 'invalid'], ['access', 'shared-read', 'read']]) {
+    const opt = '--' + flag + '=' + valid;
+    for (const flags of [[opt], ['--needs', opt, opt], ['--needs', '--' + flag + '=' + bad]]) {
+      assert.throws(() => runQuery([...args, '--dir=x', '--run-id=y', ...flags]), new RegExp(flag));
+    }
+  }
+  const f = coordinated(t);
+  f.state.groups[1].readyResources = [];
+  f.save();
+  const result = f.query(...args, '--needs', '--owner=create', '--resource-type=data', '--access=exclusive-write');
+  assert.deepEqual(result.needs.map(r => r.id), ['order']);
+});

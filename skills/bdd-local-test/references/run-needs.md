@@ -6,3 +6,5 @@
 - affected 按核准順序列 groupId、attempt、access。--limit 預設三筆，限制資源及單查預設組數。餘數看 needsOmitted、affectedOmitted。
 
 按原件驗租戶、角色、狀態。空表不證明就緒，缺口不等於不存在，勿據此啟動或寫入。
+
+可合併 --owner 名稱、--resource-type data、--access exclusive-write 精確篩選，先篩再計數。

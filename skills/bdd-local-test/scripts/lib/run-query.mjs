@@ -336,11 +336,12 @@ export function inspectRun(dir, runId) {
 export function runQuery([action, ...args]) {
   if (!['status', 'next', 'resume', 'timing', 'summary', 'report'].includes(action)) return coordinate(action, args, loadRun);
   const string = { type: 'string' };
-  const { values, tokens } = parseArgs({ args, tokens: true, options: {
+  const options = {
     dir: string, 'run-id': string, group: string, role: string, limit: string, resource: string,
-    'affected-limit': string, needs: { type: 'boolean' }, preview: { type: 'boolean' }, brief: { type: 'boolean' },
-  } });
-  requireUniqueReceiptOptions(tokens, ['dir', 'run-id', 'group', 'brief', 'preview', 'role', 'limit', 'needs', 'resource', 'affected-limit']);
+    owner: string, 'resource-type': string, access: string, 'affected-limit': string, needs: { type: 'boolean' }, preview: { type: 'boolean' }, brief: { type: 'boolean' },
+  };
+  const { values, tokens } = parseArgs({ args, tokens: true, options });
+  requireUniqueReceiptOptions(tokens, Object.keys(options));
   function positiveLimit(name) {
     const raw = values[name];
     if (raw === undefined) return undefined;
@@ -357,6 +358,14 @@ export function runQuery([action, ...args]) {
   if (values.resource !== undefined && (!values.needs || !values.resource.trim() ||
       values.resource !== values.resource.trim())) {
     throw Error('--resource requires --needs and a resource ID without surrounding whitespace');
+  }
+  const resourceType = values['resource-type'];
+  for (const [name, valid] of [
+    ['owner', values.owner?.trim() && values.owner === values.owner.trim()],
+    ['resource-type', ['service', 'database', 'data', 'browser', 'account', 'file'].includes(resourceType)],
+    ['access', ['shared-read', 'exclusive-write'].includes(values.access)],
+  ]) {
+    if (values[name] !== undefined && (!values.needs || !valid)) throw Error('Invalid --' + name + ' or missing --needs');
   }
   const limitAllowed = (action === 'resume' && values.preview) ||
     (action === 'summary' && values.role === 'coordinator' && values.group === undefined);
@@ -378,7 +387,7 @@ export function runQuery([action, ...args]) {
   if (action === 'summary') {
     console.log(JSON.stringify(summarize(context, recovery, {
       role: values.role, group: values.group, brief: values.brief, limit,
-      needs: values.needs, resource: values.resource, affectedLimit,
+      needs: values.needs, resource: values.resource, affectedLimit, owner: values.owner, resourceType, access: values.access,
     })));
     return header.issue ? 1 : 0;
   }

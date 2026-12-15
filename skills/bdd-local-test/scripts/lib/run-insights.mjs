@@ -74,7 +74,7 @@ export function dispatchOverview(groups, limit) {
 }
 
 // Only summarize missing observations. Absence here never authorizes provisioning.
-function resourceNeeds({ report, entries, snapshot, coordination }, limit = 3, resource, affectedLimit) {
+function resourceNeeds({ report, entries, snapshot, coordination }, { limit = 3, resource, affectedLimit, owner: assigned, resourceType, access: mode }) {
   const needs = [];
   const seen = new Map();
   if (report.issue || (coordination && !report.coordinationEnabled)) return { needs, needsOmitted: 0 };
@@ -96,7 +96,8 @@ function resourceNeeds({ report, entries, snapshot, coordination }, limit = 3, r
     // A focused lookup checks just one observation per group.
     const ready = target || !observed.length ? undefined : new Set(observed);
     for (const { id, type, owner, access } of assignment.resources) {
-      if (ready?.has(id)) continue;
+      if ((assigned && assigned !== owner) || (resourceType && type !== resourceType) ||
+          (mode && access !== mode) || ready?.has(id)) continue;
       const key = id.toLowerCase();
       if (target && key !== target) continue;
       if (target && observed.includes(id)) break;
@@ -122,7 +123,7 @@ function resourceNeeds({ report, entries, snapshot, coordination }, limit = 3, r
 }
 
 export function summarize(context, recovery, options) {
-  const { role, group, brief, limit, needs, resource, affectedLimit } = options;
+  const { role, group, brief, limit, needs } = options;
   const { report, entries } = context;
   const { runId, approvedPlanSha256, issue, counts, groups } = report;
   const header = { runId, approvedPlanSha256, issue, role };
@@ -132,7 +133,7 @@ export function summarize(context, recovery, options) {
     const result = { ...header, counts, firstReady: firstReady?.groupId ?? null };
     if (brief) {
       return { ...result, gapCount,
-        ...(needs && resourceNeeds(context, limit, resource, affectedLimit)),
+        ...(needs && resourceNeeds(context, options)),
         ...(ready && { ready, omitted: (counts.ready ?? 0) - ready.length,
           coordinationEnabled: report.coordinationEnabled === true }),
         firstGap: firstGap ? { ...compact(firstGap),
