@@ -338,7 +338,7 @@ export function runQuery([action, ...args]) {
   const string = { type: 'string' };
   const options = {
     dir: string, 'run-id': string, group: string, role: string, limit: string, resource: string,
-    stats: { type: 'boolean' }, 'gap-limit': string, 'needs-limit': string, 'needs-offset': string, owner: string, 'resource-type': string, access: string, 'affected-limit': string, needs: { type: 'boolean' }, preview: { type: 'boolean' }, brief: { type: 'boolean' },
+    action: string, stats: { type: 'boolean' }, 'gap-limit': string, 'needs-limit': string, 'needs-offset': string, owner: string, 'resource-type': string, access: string, 'affected-limit': string, needs: { type: 'boolean' }, preview: { type: 'boolean' }, brief: { type: 'boolean' },
   };
   const { values, tokens } = parseArgs({ args, tokens: true, options });
   requireUniqueReceiptOptions(tokens, Object.keys(options));
@@ -381,6 +381,13 @@ export function runQuery([action, ...args]) {
   if (gapLimit !== undefined && !(action === 'summary' && values.role === 'coordinator' && values.brief)) {
     throw Error('--gap-limit requires run summary --role coordinator --brief');
   }
+  const focus = values.action;
+  if (focus !== undefined && (action !== 'resume' || !values.preview || !values.brief ||
+      !['verify-write', 'confirm-stop', 'check-result-and-release', 'contact-owner', 'verify-owner-and-version',
+        'verify-participants', 'review-before-retry', 'review-plan', 'check-and-claim', 'manual-review',
+        'restore-prerequisite', 'review-failure', 'check-evidence', 'verify-observation'].includes(focus))) {
+    throw Error('Expected run resume --preview --brief --action <pending action>');
+  }
   const limitAllowed = (action === 'resume' && values.preview) ||
     (action === 'summary' && values.role === 'coordinator' && values.group === undefined);
   if (limit !== undefined && (!limitAllowed || !values.brief)) {
@@ -390,7 +397,7 @@ export function runQuery([action, ...args]) {
       (values.group !== undefined && !values.group.trim()) || (action === 'report' && values.brief) ||
       (action !== 'summary' && values.role !== undefined) ||
       (action === 'report' && values.group !== undefined)) {
-    throw Error('run timing [--stats] [--brief] [--group ID] | run report | run summary --role coordinator [--brief [--limit N] [--gap-limit N] [--needs [--resource ID | --needs-limit N --needs-offset N] [--owner NAME] [--resource-type TYPE] [--access MODE] [--affected-limit N]]] | run summary --role worker --group ID [--brief] | run resume --preview [--brief [--limit N]] | run status --dir DIR --run-id ID [--brief] [--group ID] | run next --dir DIR --run-id ID [--group ID] [--brief]');
+    throw Error('run timing [--stats] [--brief] [--group ID] | run report | run summary --role coordinator [--brief [--limit N] [--gap-limit N] [--needs [--resource ID | --needs-limit N --needs-offset N] [--owner NAME] [--resource-type TYPE] [--access MODE] [--affected-limit N]]] | run summary --role worker --group ID [--brief] | run resume --preview [--brief [--limit N] [--action NAME]] | run status --dir DIR --run-id ID [--brief] [--group ID] | run next --dir DIR --run-id ID [--group ID] [--brief]');
   }
   if (action === 'summary' && !(values.role === 'coordinator' && values.group === undefined ||
       values.role === 'worker' && values.group !== undefined)) {
@@ -419,14 +426,14 @@ export function runQuery([action, ...args]) {
     for (const row of selected) {
       const next = recoveryAction(row, header.coordinationEnabled);
       actions[next] = (actions[next] ?? 0) + 1;
-      if (next === 'retain') continue;
+      if (next === 'retain' || (focus && next !== focus)) continue;
       total++;
       window.push(row);
     }
     const preview = (limit === undefined ? window : window.rows()).map(row => ({
       groupId: row.groupId, attempt: row.attempt, action: recoveryAction(row, header.coordinationEnabled), reason: row.reason,
     }));
-    console.log(JSON.stringify({ ...header, actions, preview, ...(limit !== undefined && { omitted: total - preview.length }) }));
+    console.log(JSON.stringify({ ...header, actions, preview, ...(focus && { action: focus, matched: total }), ...(limit !== undefined && { omitted: total - preview.length }) }));
     return header.issue ? 1 : 0;
   }
   if (action === 'resume') {

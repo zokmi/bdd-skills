@@ -1731,3 +1731,30 @@ test('memory priority window agrees with stable full sorting across mixed capaci
     assert.deepEqual(window.rows(), sorted.slice(0, limit));
   }
 });
+
+test('recovery focus retains totals and filters before limiting, including an empty group match', t => {
+  const f = coordinated(t);
+  const args = ['resume', '--preview', '--brief', '--limit=1'];
+  const out = f.query(...args, '--action=restore-prerequisite');
+  assert.equal(out.actions['check-and-claim'], 2);
+  assert.equal(out.action, 'restore-prerequisite');
+  assert.equal(out.matched, 1);
+  assert.equal(out.preview[0].groupId, 'read');
+  assert.equal(out.omitted, 0);
+  const empty = f.query(...args, '--action=verify-write', '--group=product');
+  assert.deepEqual(empty.preview, []);
+  assert.equal(empty.matched, 0);
+  const ready = f.query(...args, '--action=check-and-claim');
+  assert.equal(ready.omitted, 1);
+  assert.doesNotMatch(JSON.stringify(ready), /claimId|pendingOperation|outputDir/);
+  assert.equal(f.registry().sequence, 1);
+});
+
+test('recovery focus rejects incompatible and repeated arguments before IO', () => {
+  for (const flags of [['next'], ['resume'], ['resume', '--preview'], ['resume', '--preview', '--brief', '--action=verify-write']]) {
+    assert.throws(() => runQuery([...flags, '--action=verify-write']), /action/);
+  }
+  for (const value of ['retain', '', 'fake', ' verify-write']) {
+    assert.throws(() => runQuery(['resume', '--preview', '--brief', '--action=' + value]), /action/);
+  }
+});
