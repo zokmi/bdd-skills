@@ -1822,3 +1822,19 @@ test('phase CLI isolates optional statistics', t => {
   assert.equal(out.waitStats, undefined);
   assert.equal(out.phaseStats.preparation.count, 0);
 });
+
+test('memory clock parsing is independent of phase statistics and retries', async t => {
+  const { timings } = await import('../scripts/lib/run-insights.mjs');
+  const f = memoryRun(2);
+  const iso = i => new Date(i).toISOString();
+  const claim = { ...f.groups[0], approvedAt: iso(0), readyAt: iso(5), startedAt: iso(6), firstAt: iso(9) };
+  f.context.registry = { claims: new Map([[1, claim]]) };
+  const parse = t.mock.method(Date, 'parse');
+  const result = timings(f.context, true, undefined, true, true);
+  assert.equal(parse.mock.callCount(), 4);
+  parse.mock.restore();
+  assert.equal(result.firstMs, 9);
+  assert.equal(result.phaseStats.dispatch.stats.meanMs, 1);
+  assert.equal(result.pending, 1);
+  assert.equal(result.measured, 1);
+});

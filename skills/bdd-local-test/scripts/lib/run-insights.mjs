@@ -182,11 +182,15 @@ export function summarize(context, recovery, options) {
     resources: brief || issue ? undefined : a?.resources.map(({ id, access }) => ({ id, access })) };
 }
 
-function measure({ groupId, attempt, scenarioId, approvedAt, readyAt, lastPrerequisite, firstAt, phase, startedAt }) {
+function measure({ groupId, attempt, scenarioId, approvedAt, readyAt, lastPrerequisite, firstAt, phase, startedAt }, clock) {
   const operation = timestamp(firstAt);
   const ready = timestamp(readyAt);
   const approved = timestamp(approvedAt);
   const start = timestamp(startedAt);
+  clock.operation = operation;
+  clock.start = start;
+  clock.ready = ready;
+  clock.approved = approved;
   const malformed = (approvedAt !== undefined && !Number.isFinite(approved)) ||
     (startedAt !== undefined && !Number.isFinite(start)) ||
     (readyAt !== undefined && !Number.isFinite(ready));
@@ -213,16 +217,19 @@ export function timings({ report, registry, entries, root, snapshot }, brief = f
     if (list) list.push(c);
     else byGroup.set(c.groupId, [c]);
   }
+  const clock = {};
+  let firstTime = Infinity, approvalTime = NaN;
   let first = null, longest = null, measured = 0, missing = 0, pending = 0, earliestUnknown = Infinity;
   const reviewed = timestamp(snapshot.approvedAt);
   let approvedAt = reviewed <= snapshot.observed ? iso(reviewed) : null;
   let conflict = false;
-  function add(t, claim) {
+  function add(record, claim) {
+    const t = measure(record, clock);
     // A later start cannot outrank an earlier observed operation.
     if (!t.firstAt && (claim?.phase === 'start' || t.state === 'unmeasured')) {
       const neverStarted = ['interrupt', 'release'].includes(claim?.phase) && claim.startedAt === undefined;
       if (!neverStarted) {
-        const start = timestamp(claim?.startedAt);
+        const start = clock.start;
         earliestUnknown = Math.min(earliestUnknown, Number.isFinite(start) ? start : -Infinity);
       }
     }
@@ -234,17 +241,20 @@ export function timings({ report, registry, entries, root, snapshot }, brief = f
         approvedAt = null;
       }
     }
-    if (t.firstAt && (!first || t.firstAt < first.firstAt)) first = t;
+    if (t.firstAt && clock.operation < firstTime) {
+      firstTime = clock.operation;
+      approvalTime = clock.approved;
+      first = t;
+    }
     if (t.state === 'measured') {
       measured++;
       waits?.push(t.waitMs);
       if (phases) {
-        const ready = Date.parse(t.readyAt);
-        if (t.approvedAt) phases.preparation.push(ready - Date.parse(t.approvedAt));
+        const { ready, approved, start, operation } = clock;
+        if (t.approvedAt) phases.preparation.push(ready - approved);
         if (claim?.startedAt) {
-          const start = timestamp(claim.startedAt);
           phases.dispatch.push(start - ready);
-          phases.execution.push(Date.parse(t.firstAt) - start);
+          phases.execution.push(operation - start);
         }
       }
       if (!longest || t.waitMs > longest.waitMs) longest = t;
@@ -256,26 +266,26 @@ export function timings({ report, registry, entries, root, snapshot }, brief = f
     const a = entries.get(row.groupId)?.assignment;
     if (a && !a.scenarios.length) continue;
     let current = false;
-    for (const c of byGroup.get(row.groupId) ?? []) {
+    const history = byGroup.get(row.groupId);
+    if (history) for (const c of history) {
       if (row.attempt == null || c.attempt > row.attempt) continue;
       if (c.attempt === row.attempt) {
         if (c.assignmentHash !== row.assignmentSha256) continue;
         current = true;
       }
-      add(measure(c), c);
+      add(c, c);
     }
     if (!current) {
-      add(measure({ groupId: row.groupId, attempt: row.attempt, scenarioId: a?.scenarios[0]?.id,
-        phase: registry && ['ready', 'waiting'].includes(row.status) ? 'claim' : undefined }));
+      add({ groupId: row.groupId, attempt: row.attempt, scenarioId: a?.scenarios[0]?.id,
+        phase: registry && ['ready', 'waiting'].includes(row.status) ? 'claim' : undefined });
     }
   }
-  const operation = first ? Date.parse(first.firstAt) : NaN;
-  const unknownFirst = first ? earliestUnknown <= operation : earliestUnknown < Infinity;
+  const unknownFirst = first ? earliestUnknown <= firstTime : earliestUnknown < Infinity;
   const firstGap = issue ? 'review-required' : conflict ? 'approval-conflict'
     : !measured && !missing && !pending ? 'engineering-only'
     : unknownFirst ? 'operation-missing' : !first ? 'not-started'
     : !approvedAt || !first.approvedAt ? 'approval-missing' : undefined;
-  const firstMs = firstGap ? null : operation - Date.parse(approvedAt);
+  const firstMs = firstGap ? null : firstTime - approvalTime;
   return { runId, approvedPlanSha256, ...(groupId !== undefined && { groupId }), issue, approvedAt, firstMs, ...(firstGap && { firstGap }), first, longest,
     measured, missing, pending, ...(waits && { waitStats: waitStats(waits) }), ...(phases && {
       phaseStats: Object.fromEntries(Object.entries(phases).map(([name, samples]) =>
