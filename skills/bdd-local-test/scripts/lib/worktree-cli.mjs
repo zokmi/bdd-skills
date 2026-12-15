@@ -113,7 +113,12 @@ export async function openWorktreeCli(manifest, { cliPath = manifest?.cliPath } 
       await run('open', probe.ready.url, '--config=' + configPath);
       const matched = await probe.matched;
       if (!matched) throw new Error('Playwright CLI did not reach the allocated localhost IP');
-      if (storageState) await run('state-load', storageState);
+      if (storageState && /\.bddstate$/i.test(storageState)) {
+        const { loadState } = await import('./auth-state.mjs');
+        await loadState(path.resolve(preflight.root, storageState), run);
+      } else if (storageState) {
+        await run('state-load', storageState);
+      }
       return { run: sessionRun, close: async () => { await close(); }, closed: () => closed, probe: { ready: probe.ready, matched } };
     } catch (error) {
       try { await close(); }

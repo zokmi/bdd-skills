@@ -28,7 +28,7 @@ export async function withCredential(read, use) {
     }
     redeemed = true;
     try {
-      const credential = await read();
+      const credential = await read(req);
       if (!credential) {
         res.writeHead(404).end();
         return;

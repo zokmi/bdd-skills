@@ -2,6 +2,10 @@ import { isCliEntry } from './lib/cli-entry.mjs';
 
 async function dispatch(command, args) {
   switch (command) {
+    case 'auth-state': {
+      const { authStateCommand } = await import('./lib/auth-state.mjs');
+      return authStateCommand(args);
+    }
     case 'run': {
       const { runQuery } = await import('./lib/run-query.mjs');
       return runQuery(args);
@@ -109,7 +113,7 @@ async function dispatch(command, args) {
       return 0;
     }
     default:
-      throw new Error('Expected an internal BDD command: run, fixture-summary, modules, quality-plan, verification, verification-round, parallel-plan, parallel-summary, gitignore, loopback-slot, prepare-worktree-cli, stop-slot-services, cli-session, cli-probe, cli-screenshot, test-account, archive, archive-index, recompress, prune, extract, or mask-evidence.');
+      throw new Error('Expected an internal BDD command: run, fixture-summary, modules, quality-plan, verification, verification-round, parallel-plan, parallel-summary, gitignore, loopback-slot, prepare-worktree-cli, stop-slot-services, cli-session, cli-probe, cli-screenshot, test-account, auth-state, archive, archive-index, recompress, prune, extract, or mask-evidence.');
   }
 }
 

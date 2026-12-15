@@ -22,7 +22,7 @@ node $bddTool test-account save @testAccountScope
 
 每次儲存使用新的 256 位元隨機金鑰和 96 位元隨機 nonce，以 AES-256-GCM 加密帳密並驗證 128 位元標籤。Windows DPAPI CurrentUser 保護金鑰，受保護金鑰與密文一起保存。兩層均綁定認證名稱。金鑰無法解封、範圍不符或驗證失敗時停止登入，確認環境及帳密來源後再重新儲存。
 
-此保護限於儲存的帳密。同一 Windows 使用者權限下的程式仍可能解密。Playwright 登入狀態檔另依[私有登入狀態指引](authentication-state.md)保管，不受這層 AES 加密保護。
+同一 Windows 使用者權限下的程式仍可能解密。Playwright 登入狀態另依[私有登入狀態指引](authentication-state.md)加密保存及清理。
 
 ## 登入
 

@@ -3,6 +3,56 @@ import test from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { transform } from '../scripts/lib/test-account-cipher.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { saveState, readState, loadState, transfer, pruneStates } from '../scripts/lib/auth-state.mjs';
+
+const fakeState = {
+  cookies: [{ name: 'sid', value: 'fake-cookie' }],
+  origins: [{ origin: 'https://example.test', localStorage: [{ name: 'token', value: 'fake-token' }] }],
+};
+
+test('session exchange keeps state out of arguments and results', async () => {
+  let loaded;
+  const context = { storageState: () => fakeState, setStorageState: state => { loaded = state; } };
+  const run = async (command, code) => {
+    assert.equal(command, 'run-code');
+    assert.doesNotMatch(code, /fake-cookie|fake-token/);
+    const result = await eval(code)({ context: () => context });
+    assert.deepEqual(result, { status: 'ok' });
+    return { result: JSON.stringify(result) };
+  };
+  await transfer(run, await transfer(run));
+  assert.deepEqual(loaded, fakeState);
+});
+
+test('Windows state cache binds scope and prunes only authenticated expired files', { skip: process.platform !== 'win32' }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-state-'));
+  const original = process.env.LOCALAPPDATA;
+  t.after(() => {
+    if (original === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = original;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  process.env.LOCALAPPDATA = root;
+  const dir = path.join(root, 'bdd-skills', 'auth');
+  const file = char => path.join(dir, char.repeat(64) + '.bddstate');
+  const now = Date.now();
+  saveState(file('a'), fakeState, now);
+  const encrypted = fs.readFileSync(file('a'), 'utf8');
+  assert.doesNotMatch(encrypted, /fake-cookie|fake-token/);
+  assert.deepEqual(readState(file('a'), now + 86400000 - 1), fakeState);
+  fs.copyFileSync(file('a'), file('b'));
+  assert.throws(() => readState(file('b')));
+  fs.writeFileSync(path.join(dir, 'legacy.json'), '{}');
+  saveState(file('c'), fakeState, 1);
+  assert.deepEqual(pruneStates(), { removed: 1, skipped: 1 });
+  assert.deepEqual(fs.readdirSync(dir).sort(), [path.basename(file('a')), path.basename(file('b')), 'legacy.json']);
+  saveState(file('a'), fakeState, 1);
+  await assert.rejects(loadState(file('a'), () => assert.fail()), /expired/);
+  assert.equal(fs.existsSync(file('a')), false);
+});
 import { credentialTarget, loginCode, withCredential } from '../scripts/lib/test-account.mjs';
 
 test('AES-256-GCM authenticates nonce, tag, ciphertext, key and account scope', () => {
