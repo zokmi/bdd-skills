@@ -338,7 +338,7 @@ export function runQuery([action, ...args]) {
   const string = { type: 'string' };
   const options = {
     dir: string, 'run-id': string, group: string, role: string, limit: string, resource: string,
-    owner: string, 'resource-type': string, access: string, 'affected-limit': string, needs: { type: 'boolean' }, preview: { type: 'boolean' }, brief: { type: 'boolean' },
+    'needs-limit': string, 'needs-offset': string, owner: string, 'resource-type': string, access: string, 'affected-limit': string, needs: { type: 'boolean' }, preview: { type: 'boolean' }, brief: { type: 'boolean' },
   };
   const { values, tokens } = parseArgs({ args, tokens: true, options });
   requireUniqueReceiptOptions(tokens, Object.keys(options));
@@ -350,6 +350,15 @@ export function runQuery([action, ...args]) {
     return value;
   }
   const limit = positiveLimit('limit');
+  const needsLimit = positiveLimit('needs-limit');
+  const rawOffset = values['needs-offset'];
+  const needsOffset = Number(rawOffset ?? 0);
+  if (rawOffset !== undefined && (!/^(0|[1-9]\d*)$/.test(rawOffset) || !Number.isSafeInteger(needsOffset))) {
+    throw Error('Expected --needs-offset <nonnegative integer>');
+  }
+  if ((rawOffset !== undefined || needsLimit !== undefined) && (!values.needs || values.resource !== undefined)) {
+    throw Error('--needs-limit and --needs-offset require --needs without --resource');
+  }
   const affectedLimit = positiveLimit('affected-limit');
   if (affectedLimit !== undefined && !values.needs) throw Error('--affected-limit requires --needs');
   if (values.needs && (action !== 'summary' || values.role !== 'coordinator' || !values.brief)) {
@@ -387,7 +396,7 @@ export function runQuery([action, ...args]) {
   if (action === 'summary') {
     console.log(JSON.stringify(summarize(context, recovery, {
       role: values.role, group: values.group, brief: values.brief, limit,
-      needs: values.needs, resource: values.resource, affectedLimit, owner: values.owner, resourceType, access: values.access,
+      needs: values.needs, needsLimit, needsOffset, resource: values.resource, affectedLimit, owner: values.owner, resourceType, access: values.access,
     })));
     return header.issue ? 1 : 0;
   }

@@ -1571,3 +1571,31 @@ test('handoff filters reject missing needs, duplicates and invalid values before
   const result = f.query(...args, '--needs', '--owner=create', '--resource-type=data', '--access=exclusive-write');
   assert.deepEqual(result.needs.map(r => r.id), ['order']);
 });
+
+test('memory resource pages skip unique matches and avoid repeating shared entries', () => {
+  const f = memoryRun();
+  const page = opts => f.summary({ limit: 1, needsLimit: 2, ...opts });
+  assert.deepEqual(page().needs.map(r => r.id), ['api', 'p0']);
+  assert.equal(page().needsOmitted, 3);
+  assert.deepEqual(page({ needsOffset: 2 }).needs.map(r => r.id), ['p1', 'p2']);
+  assert.equal(page({ needsOffset: 2 }).needsOmitted, 1);
+  assert.equal(page({ owner: 'fixtures', needsOffset: 3 }).needs[0].id, 'p3');
+  assert.equal(page({ needsOffset: 99 }).needsOmitted, 0);
+  assert.deepEqual(page({ needsOffset: 5 }).needs, []);
+});
+
+test('resource paging preserves independent ready and affected limits', t => {
+  const args = ['summary', '--role=coordinator', '--brief'];
+  const f = coordinated(t);
+  f.state.groups[1].readyResources = [];
+  f.save();
+  const out = f.query(...args, '--needs', '--limit=1', '--needs-limit=2', '--needs-offset=1', '--affected-limit=1');
+  assert.equal(out.ready.length, 1);
+  assert.deepEqual(out.needs.map(r => r.id), ['product-P', 'order']);
+  assert.equal(out.needsOmitted, 0);
+  for (const flags of [['--needs-limit=1'], ['--needs-offset=0'], ['--needs', '--needs-limit=0'],
+    ['--needs', '--needs-offset=01'], ['--needs', '--needs-offset=9007199254740992'],
+    ['--needs', '--needs-offset=-1'], ['--needs', '--resource=api', '--needs-limit=2']]) {
+    assert.throws(() => runQuery([...args, '--dir=x', '--run-id=y', ...flags]), /needs/);
+  }
+});

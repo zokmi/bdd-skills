@@ -8,3 +8,5 @@
 按原件驗租戶、角色、狀態。空表不證明就緒，缺口不等於不存在，勿據此啟動或寫入。
 
 可合併 --owner 名稱、--resource-type data、--access exclusive-write 精確篩選，先篩再計數。
+
+多項用 --needs-limit N 獨立限筆，--needs-offset N 跳過前 N 種，needsOmitted 只計後續。狀態有變從頭查。

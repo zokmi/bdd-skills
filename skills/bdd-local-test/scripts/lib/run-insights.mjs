@@ -74,7 +74,7 @@ export function dispatchOverview(groups, limit) {
 }
 
 // Only summarize missing observations. Absence here never authorizes provisioning.
-function resourceNeeds({ report, entries, snapshot, coordination }, { limit = 3, resource, affectedLimit, owner: assigned, resourceType, access: mode }) {
+function resourceNeeds({ report, entries, snapshot, coordination }, { limit = 3, needsLimit = limit, needsOffset = 0, resource, affectedLimit, owner: assigned, resourceType, access: mode }) {
   const needs = [];
   const seen = new Map();
   if (report.issue || (coordination && !report.coordinationEnabled)) return { needs, needsOmitted: 0 };
@@ -103,7 +103,7 @@ function resourceNeeds({ report, entries, snapshot, coordination }, { limit = 3,
       if (target && observed.includes(id)) break;
       let item = seen.get(key);
       if (item === undefined) {
-        item = needs.length < limit ? { id, type, owner, firstGroup: row.groupId, groups: 0 } : null;
+        item = seen.size >= needsOffset && needs.length < needsLimit ? { id, type, owner, firstGroup: row.groupId, groups: 0 } : null;
         seen.set(key, item);
         if (item) {
           if (perResource) Object.assign(item, { affected: [], affectedOmitted: 0 });
@@ -119,7 +119,7 @@ function resourceNeeds({ report, entries, snapshot, coordination }, { limit = 3,
       if (target) break;
     }
   }
-  return { needs, needsOmitted: seen.size - needs.length };
+  return { needs, needsOmitted: Math.max(0, seen.size - needsOffset - needs.length) };
 }
 
 export function summarize(context, recovery, options) {
