@@ -1868,3 +1868,23 @@ test('slow limit is brief timing only', t => {
   }
   assert.deepEqual(coordinated(t).query('timing', '--brief', '--slow-limit=3').slow, []);
 });
+
+test('registry staged writes never iterate prior keys and preserve retry guards', async t => {
+  const { appendEvent } = await import('../scripts/lib/run-registry.mjs');
+  const f = coordinated(t);
+  const { claimId } = f.call('claim', 1);
+  f.call('start', 1, '--claim-id', claimId);
+  const registry = f.registry();
+  const old = 'a'.repeat(64), operation = 'b'.repeat(64);
+  const keys = new Set([old]);
+  keys[Symbol.iterator] = () => { throw Error('Unexpected full key copy'); };
+  registry.claims.get(claimId).operations = keys;
+  const event = { claimId, action: 'begin-write', operation };
+  assert.throws(() => appendEvent(registry, { ...event, operation: old }), /already recorded/);
+  assert.equal(keys.size, 1);
+  assert.equal(registry.writes.size, 0);
+  assert.equal(appendEvent(registry, event), true);
+  assert.ok(keys.has(operation));
+  assert.ok(keys.has(old));
+  assert.equal(f.registry().writes.get(operation), 'pending');
+});
