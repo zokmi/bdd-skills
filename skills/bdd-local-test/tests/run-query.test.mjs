@@ -1718,3 +1718,16 @@ test('memory overlay shares identities only inside the current observation', asy
   targets.p1 = 'different';
   assert.equal(check(), 'ready');
 });
+
+test('memory priority window agrees with stable full sorting across mixed capacities', async () => {
+  const { priorityWindow } = await import('../scripts/lib/run-insights.mjs');
+  const rows = Array.from({ length: 1000 }, (_, i) => ({ groupId: i, pendingOperation: i % 19 === 0,
+    status: i % 3 ? 'waiting' : 'interrupted' }));
+  const score = row => row.pendingOperation ? 0 : row.status === 'interrupted' ? 1 : 2;
+  const sorted = [...rows].sort((a, b) => score(a) - score(b));
+  for (const limit of [1, 2, 20, 90, 400, 2000]) {
+    const window = priorityWindow(limit);
+    for (const row of rows) window.push(row);
+    assert.deepEqual(window.rows(), sorted.slice(0, limit));
+  }
+});

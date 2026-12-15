@@ -55,8 +55,26 @@ export function readyReceipt({ groupId, attempt, assignmentSha256, item }) {
   return { groupId, attempt, assignmentSha256, item: { type: item.type, id: item.id } };
 }
 
+export function priorityWindow(limit) {
+  const buckets = [[], [], []];
+  let size = 0;
+  return {
+    push(row) {
+      const rank = row.pendingOperation ? 0 : row.status === 'interrupted' ? 1 : 2;
+      if (size === limit) {
+        let last = 2;
+        while (last > rank && !buckets[last].length) last--;
+        if (last <= rank) return;
+        buckets[last].pop();
+      } else size++;
+      buckets[rank].push(row);
+    },
+    rows() { return buckets[0].concat(buckets[1], buckets[2]); },
+  };
+}
+
 export function dispatchOverview(groups, limit, gapLimit) {
-  const gaps = gapLimit ? [[], [], []] : undefined;
+  const gaps = gapLimit ? priorityWindow(gapLimit) : undefined;
   const reasons = gapLimit ? Object.create(null) : undefined;
   const ready = limit === undefined ? undefined : [];
   let firstReady, firstGap, running, gapCount = 0, priority = 0;
@@ -71,8 +89,7 @@ export function dispatchOverview(groups, limit, gapLimit) {
     gapCount++;
     const rank = row.pendingOperation ? 3 : row.status === 'interrupted' ? 2 : 1;
     if (gaps) {
-      const bucket = gaps[3 - rank];
-      if (bucket.length < gapLimit) bucket.push(row);
+      gaps.push(row);
       reasons[row.reason] = (reasons[row.reason] ?? 0) + 1;
     }
     if (rank > priority) {
@@ -81,7 +98,7 @@ export function dispatchOverview(groups, limit, gapLimit) {
     }
   }
   return { firstReady, firstGap, running, gapCount, ...(ready && { ready }),
-    ...(gaps && { gaps: gaps.flat().slice(0, gapLimit), reasons }) };
+    ...(gaps && { gaps: gaps.rows(), reasons }) };
 }
 
 // Only summarize missing observations. Absence here never authorizes provisioning.
@@ -145,12 +162,13 @@ export function summarize(context, recovery, options) {
     const result = { ...header, counts, firstReady: firstReady?.groupId ?? null };
     if (brief) {
       const gap = row => ({ ...compact(row), action: recovery(row, report.coordinationEnabled).action });
+      const projected = gaps?.map(gap);
       return { ...result, gapCount,
-        ...(gaps && { gaps: gaps.map(gap), gapsOmitted: gapCount - gaps.length, reasons }),
+        ...(gaps && { gaps: projected, gapsOmitted: gapCount - gaps.length, reasons }),
         ...(needs && resourceNeeds(context, options)),
         ...(ready && { ready, omitted: (counts.ready ?? 0) - ready.length,
           coordinationEnabled: report.coordinationEnabled === true }),
-        firstGap: firstGap ? gap(firstGap) : null };
+        firstGap: projected?.[0] ?? (firstGap ? gap(firstGap) : null) };
     }
     return { ...result,
       gaps: groups.filter(g => !['completed', 'ready', 'running'].includes(g.status)).map(compact) };

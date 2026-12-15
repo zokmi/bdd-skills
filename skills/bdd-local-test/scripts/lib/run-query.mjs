@@ -1,6 +1,6 @@
 import { readRegistry, checkRegistryCursor } from './run-registry.mjs';
-import { timestamp, claimTiming, TimingError, dispatchOverview, readyReceipt, summarize, timings, reportLine } from './run-insights.mjs';
-import { coordinate, overlay, recovery } from './run-coordination.mjs';
+import { timestamp, claimTiming, TimingError, priorityWindow, dispatchOverview, readyReceipt, summarize, timings, reportLine } from './run-insights.mjs';
+import { coordinate, overlay, recovery, recoveryAction } from './run-coordination.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -414,17 +414,18 @@ export function runQuery([action, ...args]) {
   if (!selected.length) throw Error('Unknown group: ' + values.group);
   if (action === 'resume' && values.brief) {
     const actions = {};
-    const buckets = [[], [], []];
+    const window = limit === undefined ? [] : priorityWindow(limit);
     let total = 0;
     for (const row of selected) {
-      const { groupId, attempt, action: next, reason } = recovery(row, header.coordinationEnabled);
+      const next = recoveryAction(row, header.coordinationEnabled);
       actions[next] = (actions[next] ?? 0) + 1;
       if (next === 'retain') continue;
       total++;
-      const bucket = buckets[limit === undefined || row.pendingOperation ? 0 : row.status === 'interrupted' ? 1 : 2];
-      if (limit === undefined || bucket.length < limit) bucket.push({ groupId, attempt, action: next, reason });
+      window.push(row);
     }
-    const preview = limit === undefined ? buckets[0] : buckets.flat().slice(0, limit);
+    const preview = (limit === undefined ? window : window.rows()).map(row => ({
+      groupId: row.groupId, attempt: row.attempt, action: recoveryAction(row, header.coordinationEnabled), reason: row.reason,
+    }));
     console.log(JSON.stringify({ ...header, actions, preview, ...(limit !== undefined && { omitted: total - preview.length }) }));
     return header.issue ? 1 : 0;
   }

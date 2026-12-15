@@ -185,9 +185,8 @@ export function overlay(context, registry = readRegistry(context.coordination.re
   }
 }
 
-export function recovery(row, enabled) {
-  const { groupId, attempt, status, reason, phase, claimId, pendingOperation, claimedAttempt } = row;
-  const action = pendingOperation ? 'verify-write'
+export function recoveryAction({ status, reason, phase, claimId, pendingOperation }, enabled) {
+  return pendingOperation ? 'verify-write'
     : phase === 'interrupt' ? 'confirm-stop'
     : reason === 'confirm-result' ? 'check-result-and-release'
     : claimId ? (status === 'running' ? 'contact-owner' : 'verify-owner-and-version')
@@ -196,6 +195,11 @@ export function recovery(row, enabled) {
     : ['review-required', 'plan-changed'].includes(reason) ? 'review-plan'
     : ({ completed: 'retain', ready: enabled ? 'check-and-claim' : 'manual-review', running: 'contact-owner',
       waiting: 'restore-prerequisite', incomplete: 'review-failure', unverified: 'check-evidence' })[status] ?? 'verify-observation';
+}
+
+export function recovery(row, enabled) {
+  const { groupId, attempt, status, reason, phase, claimId, pendingOperation, claimedAttempt } = row;
+  const action = recoveryAction(row, enabled);
   return { groupId, attempt, status, reason, action, claimId, phase, claimedAttempt, pendingOperation, lastEventAt: row.lastEventAt };
 }
 
