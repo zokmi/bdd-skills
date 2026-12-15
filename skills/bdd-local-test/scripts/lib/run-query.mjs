@@ -338,7 +338,7 @@ export function runQuery([action, ...args]) {
   const string = { type: 'string' };
   const options = {
     dir: string, 'run-id': string, group: string, role: string, limit: string, resource: string,
-    'needs-limit': string, 'needs-offset': string, owner: string, 'resource-type': string, access: string, 'affected-limit': string, needs: { type: 'boolean' }, preview: { type: 'boolean' }, brief: { type: 'boolean' },
+    'gap-limit': string, 'needs-limit': string, 'needs-offset': string, owner: string, 'resource-type': string, access: string, 'affected-limit': string, needs: { type: 'boolean' }, preview: { type: 'boolean' }, brief: { type: 'boolean' },
   };
   const { values, tokens } = parseArgs({ args, tokens: true, options });
   requireUniqueReceiptOptions(tokens, Object.keys(options));
@@ -376,6 +376,10 @@ export function runQuery([action, ...args]) {
   ]) {
     if (values[name] !== undefined && (!values.needs || !valid)) throw Error('Invalid --' + name + ' or missing --needs');
   }
+  const gapLimit = positiveLimit('gap-limit');
+  if (gapLimit !== undefined && !(action === 'summary' && values.role === 'coordinator' && values.brief)) {
+    throw Error('--gap-limit requires run summary --role coordinator --brief');
+  }
   const limitAllowed = (action === 'resume' && values.preview) ||
     (action === 'summary' && values.role === 'coordinator' && values.group === undefined);
   if (limit !== undefined && (!limitAllowed || !values.brief)) {
@@ -396,7 +400,7 @@ export function runQuery([action, ...args]) {
   if (action === 'summary') {
     console.log(JSON.stringify(summarize(context, recovery, {
       role: values.role, group: values.group, brief: values.brief, limit,
-      needs: values.needs, needsLimit, needsOffset, resource: values.resource, affectedLimit, owner: values.owner, resourceType, access: values.access,
+      gapLimit, needs: values.needs, needsLimit, needsOffset, resource: values.resource, affectedLimit, owner: values.owner, resourceType, access: values.access,
     })));
     return header.issue ? 1 : 0;
   }

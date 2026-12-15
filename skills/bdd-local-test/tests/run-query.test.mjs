@@ -1599,3 +1599,31 @@ test('resource paging preserves independent ready and affected limits', t => {
     assert.throws(() => runQuery([...args, '--dir=x', '--run-id=y', ...flags]), /needs/);
   }
 });
+
+test('memory gap limits prioritize pending writes then interrupted groups, without exposing receipts', () => {
+  const f = memoryRun(8);
+  Object.assign(f.groups[5], { status: 'interrupted', reason: 'stopped' });
+  Object.assign(f.groups[7], { pendingOperation: 'private', claimId: 'private', reason: 'pending' });
+  f.groups[3].status = 'running';
+  f.groups[4].status = 'completed';
+  const out = f.summary({ gapLimit: 3, needs: false });
+  assert.deepEqual(out.gaps.map(g => g.groupId), ['g7', 'g5', 'g0']);
+  assert.deepEqual(out.gaps[0], out.firstGap);
+  assert.equal(out.gapsOmitted, 3);
+  assert.equal(out.reasons.resource, 4);
+  assert.equal(out.reasons.stopped, 1);
+  assert.doesNotMatch(JSON.stringify(out), /private/);
+  assert.equal(f.summary().gaps, undefined);
+});
+
+test('gap summary CLI rejects invalid modes and keeps independent ready capacity', t => {
+  const f = coordinated(t);
+  const out = f.query('summary', '--role=coordinator', '--brief', '--gap-limit=2', '--limit=1');
+  assert.equal(out.ready.length, 1);
+  assert.equal(out.reasons.dependency, 1);
+  assert.equal(out.gapsOmitted, 0);
+  assert.equal(out.gaps[0].action, 'restore-prerequisite');
+  for (const args of [['next'], ['summary', '--role=worker', '--brief'], ['summary', '--role=coordinator']]) {
+    assert.throws(() => runQuery([...args, '--gap-limit=1']), /gap-limit/);
+  }
+});
