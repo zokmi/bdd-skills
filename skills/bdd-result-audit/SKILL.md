@@ -5,6 +5,8 @@ description: 獨立唯讀審核本機 BDD 實測報告，對照核准範圍、�
 
 # 審核本機實測報告
 
+未通過須逐項回傳[原因與程式碼證據](../bdd-local-test/references/review-failure.md) JSON。
+
 由未參與本輪實測或報告撰寫的審核者執行。已受派的審核者直接讀原件。交接用核准清單、`REPORT.md`、`verification.json` 原件、零起算的 `roundIndex`、完整受測 HEAD 與證據位置。缺獨立審核者時記錄阻礙。
 
 1. 用同插件的[共用 CLI](../bdd-local-test/scripts/bdd.mjs) 依[輪次讀取](../bdd-local-test/references/verification-round.md)的 `--file`、`--index`、`--head` 取完整單輪，省略 `--part`。指引中的 `<skill 目錄>` 指 `skills/bdd-local-test`。原件版本、索引及 HEAD 相同只取一次；無法定位就回原件查明。

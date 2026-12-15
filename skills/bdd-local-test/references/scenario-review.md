@@ -18,7 +18,7 @@
 ## 子代理指示範本
 
 ```text
-依 <scenario-reviewer.md 路徑> 唯讀審核，以 JSON 回報。
+依 <scenario-reviewer.md 路徑> 唯讀審核，以 JSON 回報，未通過依 review-failure.md 附 reviewFailures。
 需求 <單號與取得方式或設計文件>，範圍 <本批回饋與來源或指定整單>。
 版本 <repo、基準、HEAD 或 commit 清單、未提交差異>。
 情境 <Feature 路徑、ID、MODULE.md 路徑>。清單 <REPORT.md 章節、選取範圍與略過理由>。
@@ -27,6 +27,8 @@
 提供原始材料路徑，讀不到才附原文，省略撰寫者結論。單做情境審核使用[情境審核者指引](scenario-reviewer.md)。併審時同份派工附[合規清單](../../bdd-scenario-audit/references/reviewer.md)與[合併回覆格式](../../bdd-scenario-audit/references/combined-output.md)；審核者對同一候選、需求及 Feature 只讀一組原件、執行一次 lint，分記情境與合規結論。
 
 ## 收到結果之後
+
+未通過先核對[失敗回執](review-failure.md)，不得用空 issues 消除阻塞。
 
 - 逐條採納或引用依據駁回。採納後修情境，新情境接續編號。預期照抄偏離需求的實作時，按已確認需求改正並標 `@已知缺陷`。
 - 修必修後，交更新情境、清單與原始材料給新的獨立代理複審受影響範圍，最多三輪。範圍、斷言或證據計畫改變須更新清單再審。未解必修列爭議與阻塞。

@@ -5,7 +5,9 @@ description: 依候選 diff、issue 回饋或指定驗收範圍規劃 BDD 選測
 
 # 規劃本輪 BDD 選測
 
-固定受測 repo、基準與候選（含未提交差異），對照本批回饋或整單驗收條件。依[品質閘門](../bdd-local-test/references/quality-gate.md)查靜態檢查結果、模組映射、共用依賴與風險後選 FAST、TARGETED 或 FULL。缺映射、靜態結果或影響範圍時，保留實際阻塞與待補資料。
+審核未過須回[失敗 JSON](../bdd-local-test/references/review-failure.md)。
+
+固定 repo、基準與候選（含未提交差異），對照本批或整單驗收條件。依[品質閘門](../bdd-local-test/references/quality-gate.md)查靜態結果、模組映射、共用依賴與風險，選 FAST、TARGETED 或 FULL。缺映射、靜態結果或影響範圍時列阻塞與缺件。
 
 - 同單新回饋依[本批選測](../bdd-local-test/references/quality-gate-batch.md)比對上批驗證快照或調整前基準，列本批與必要回歸。整單或無單號依[對應規則](../bdd-local-test/references/quality-gate-issue.md)。純工程變更依[工程檢查](../bdd-local-test/references/quality-gate-engineering.md)列可驗證的檢查 ID。
 - 以插件內的 [bdd.mjs](../bdd-local-test/scripts/bdd.mjs) 在受測 repo 跑 `quality-plan --preview-output <新檔> --brief`，存於 repo 外或 Git 已忽略處。先查 `bddStatus`、靜態結果與計數，exit 0 仍可能是 `BLOCKED`。需明細再按[預覽回執](../bdd-local-test/references/quality-plan-preview.md)帶雜湊選讀，已知版本加 `--expect-head`。

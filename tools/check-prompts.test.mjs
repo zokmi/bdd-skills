@@ -5,6 +5,21 @@ import { promptEntries, decodePrompts, createMeter, checkPrompts, limits, measur
 const originals = workspace();
 const meter = createMeter();
 
+test('review gates link the same failure contract without replacing the scenario issue format', () => {
+  const refs = 'skills/bdd-local-test/references/';
+  const files = ['scenario-review', 'scenario-reviewer', 'execution-scope-review', 'approved-plan-review',
+    'quality-gate', 'screenshot-review', 'result-report-review', 'issue-consistency-review', 'issue-reply',
+    'archive-predelivery', 'develop-merge'].map(name => refs + name + '.md');
+  for (const name of ['local-test', 'test-plan', 'scenario-audit', 'result-audit', 'issue-reply-audit',
+    'ui-design-spec', 'verification-check']) files.push('skills/bdd-' + name + '/SKILL.md');
+  for (const file of files) assert.ok(originals.get(file)?.includes('review-failure.md)'), file);
+  const contract = originals.get(refs + 'review-failure.md');
+  for (const field of ['reviewFailures', 'reason', 'codeEvidence', 'snippet', 'evidenceGap', 'review-check']) {
+    assert.ok(contract.includes(field), field);
+  }
+  assert.match(originals.get(refs + 'scenario-reviewer.md'), /issues[\s\S]+reviewFailures/);
+});
+
 test('prompt budgets include discovery, role-specific paths and repeated API workers', () => {
   const docs = new Map(originals);
   const { totals } = measure(docs, false, false, meter);

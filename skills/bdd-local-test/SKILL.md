@@ -5,7 +5,7 @@ description: 以 Playwright CLI、API 或 DB 執行及複測本機 BDD 驗收，
 
 # BDD 本機實測與複測
 
-先讀受測專案的 `AGENTS.md`／`CLAUDE.md` 與 README。交接附輪次 ID 與原件、證據位置，不可讀才附必要內容。
+先讀受測專案的 `AGENTS.md`／`CLAUDE.md` 與 README。交接附輪次 ID 與原件、證據位置，不可讀才附必要內容。各審核未通過須交[失敗 JSON](references/review-failure.md)，缺證退補。
 
 單獨準備[環境](../bdd-environment-prepare/SKILL.md)或[測資](../bdd-fixture-prepare/SKILL.md)直接進入該技能。其他非實測任務按[交付類型](references/task-routing.md)分流。實測先固定基準、候選版本和本 worktree 的 `.bdd/config.json`。需補情境先完成[撰寫及審核](../bdd-scenario-authoring/SKILL.md)。
 
