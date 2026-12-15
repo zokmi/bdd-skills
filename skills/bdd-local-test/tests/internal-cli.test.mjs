@@ -18,9 +18,80 @@ import { copyEmptyGitDir } from './empty-git-fixture.mjs';
 import { runCli } from '../scripts/bdd.mjs';
 import { checkRelease } from '../../../tools/check-release.mjs';
 import { checkSkillFiles } from '../../../tools/check-skill-files.mjs';
+import { checkReviewFailures } from '../scripts/lib/review-check.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
 const compatibilityCli = fileURLToPath(new URL('../scripts/bdd.cjs', import.meta.url));
+
+function reviewExample(t) {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-review-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
+  const doc = fs.readFileSync(new URL('../references/review-failure.md', import.meta.url), 'utf8');
+  const receipt = JSON.parse(doc.split('```json')[1].split('```')[0]);
+  const [row] = receipt.reviewFailures;
+  fs.mkdirSync(path.join(root, 'src'));
+  fs.writeFileSync(path.join(root, 'src/refund.ts'), '\r\n'.repeat(41) + '  if (order.shipped) return rejectRefund();\r\n');
+  const check = change => checkReviewFailures({ reviewFailures: [{ ...row, ...change }] }, root, row.version);
+  return { root, receipt, row, check };
+}
+
+test('review-check verifies the documented receipt and rejects incomplete or stale evidence', t => {
+  const { root, check, row } = reviewExample(t);
+  assert.ok(check({}).valid);
+  for (const field of Object.keys(row)) assert.equal(check({ [field]: undefined }).valid, false, field);
+  for (const change of [{ line: 0 }, { line: 41 }, { line: '42' }, { snippet: 'return' },
+    { path: '../src/refund.ts' }, { path: 'src/../src/refund.ts' }, { path: 'missing' }]) {
+    assert.equal(check({ codeEvidence: { ...row.codeEvidence, ...change } }).valid, false);
+  }
+  for (const change of [{ status: 'PASS' }, { version: 'old' }, { reason: '  ' }, { codeEvidence: null }]) {
+    assert.equal(check(change).valid, false);
+  }
+  fs.writeFileSync(path.join(root, 'src/refund.ts'), '\n'.repeat(41) + 'return true;');
+  assert.equal(check({}).valid, false);
+});
+
+test('review-check preserves known failures and never treats a missing citation as a code finding', t => {
+  const { root, row, check } = reviewExample(t);
+  const gap = { codeEvidence: null, evidenceGap: 'source unavailable' };
+  assert.equal(check(gap).valid, false);
+  for (const status of ['BLOCKED', 'UNVERIFIED', 'UNAVAILABLE']) assert.ok(check({ ...gap, status }).valid);
+  assert.equal(check({ ...gap, kind: 'artifact' }).valid, false);
+  assert.ok(check({ ...gap, kind: 'artifact', artifactEvidence: 'REPORT.md#R1 missing attachment' }).valid);
+  const doc = fs.readFileSync(new URL('../../bdd-scenario-audit/references/combined-output.md', import.meta.url), 'utf8');
+  const combined = JSON.parse(doc.split('```json')[1].split('```')[0]);
+  const verify = () => checkReviewFailures(combined, root, row.version);
+  assert.ok(verify().valid);
+  combined.issues.push(['必修', row.item, row.reason, row.basis, row.fix]);
+  assert.deepEqual(verify().errors, ['issues[0].item']);
+  combined.reviewFailures.push(row);
+  assert.deepEqual(verify(), { valid: true, count: 2, errors: [] });
+  combined.issues.push([...combined.issues[0]]);
+  assert.deepEqual(verify().errors, ['issues[1].item']);
+  combined.audit.version = 'previous';
+  assert.ok(verify().errors.includes('audit.version'));
+});
+
+test('review-check refuses source paths through directory links', t => {
+  const { root, row, check } = reviewExample(t);
+  fs.symlinkSync(path.join(root, 'src'), path.join(root, 'alias'), process.platform === 'win32' ? 'junction' : 'dir');
+  assert.equal(check({ codeEvidence: { ...row.codeEvidence, path: 'alias/refund.ts' } }).valid, false);
+});
+
+test('review-check CLI returns diagnostics without echoing evidence or malformed input', t => {
+  const { root, receipt, row } = reviewExample(t);
+  const run = input => spawnSync(process.execPath, [cli, 'review-check', '--repo', root, '--version', row.version],
+    { input, encoding: 'utf8' });
+  const result = run(JSON.stringify(receipt));
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), { valid: true, count: 1, errors: [] });
+  row.codeEvidence.snippet = 'private-fixture';
+  for (const [input, exit] of [[JSON.stringify(receipt), 1], ['{"reviewFailures":[]}', 1], ['private-fixture', 2]]) {
+    const invalid = run(input);
+    assert.equal(invalid.status, exit);
+    assert.equal(JSON.parse(invalid.stdout).valid, false);
+    assert.doesNotMatch(invalid.stderr + invalid.stdout, /private-fixture/);
+  }
+});
 
 test('release checks catch missing skills, case-mismatched links and broken eval inputs on any OS', t => {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-skill-check-'));

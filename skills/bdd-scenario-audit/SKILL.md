@@ -5,6 +5,8 @@ description: 唯讀檢核 BDD／Gherkin／Feature 文件的業務邏輯與 UI �
 
 # BDD 情境合規檢查
 
+未通過須逐項回傳[原因與程式碼證據](../bdd-local-test/references/review-failure.md) JSON。
+
 已受派的獨立審核者直接依[審核清單](references/reviewer.md)執行 lint，逐項核對業務與 UI 承諾的斷言。主代理負責以下交接與修正。
 
 1. 既有文件稽核，或一組 Feature 新增、修改、刪除、改名、整併及影響歸屬／規則的 `MODULE.md` 變更完成時，派未參與撰寫的唯讀子代理。外部編輯在代理下次接續異動時補審。

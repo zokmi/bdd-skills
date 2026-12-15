@@ -1,5 +1,7 @@
 # 獨立審核者清單
 
+未通過須逐項回傳[原因與程式碼證據](../../bdd-local-test/references/review-failure.md) JSON。保留原欄位，併審任一項未過時在最外層共用 reviewFailures，依 gate 分列情境與合規問題。
+
 唯讀審核派工範圍；由主代理處理修正、產品實測及 issue 回寫。
 
 ## 確認審查對象

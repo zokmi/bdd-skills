@@ -128,6 +128,8 @@
 
 ## 情境審核
 
+<各審核節未通過時，在對應節逐輪保留[失敗回執](../references/review-failure.md)的 reviewFailures JSON，含原因與程式碼證據。複審另記，不覆寫。>
+
 <每輪記審核者、情境與清單範圍、PASS／FAIL／BLOCKED、必修／建議數及逐條處理理由。>
 
 ## 結果報告審核
