@@ -33,17 +33,20 @@ export function claimTiming(snapshot, assignment) {
     if (!Array.isArray(prerequisites) || !prerequisites.length) throw new TimingError('Expected necessary prerequisites');
     const seen = new Set();
     let latest = -Infinity;
+    let last;
     for (const p of prerequisites) {
+      const id = typeof p?.id === 'string' && p.id.trim();
       const time = timestamp(p?.at);
-      if (typeof p?.id !== 'string' || !p.id.trim() || seen.has(p.id.trim()) ||
+      if (!id || seen.has(id) ||
           !(time <= observed) || time < approved) throw new TimingError('Invalid prerequisite');
-      seen.add(p.id.trim());
+      seen.add(id);
       if (time > latest) {
         latest = time;
-        timing.readyAt = iso(time);
-        timing.lastPrerequisite = p.id.trim();
+        last = id;
       }
     }
+    timing.readyAt = iso(latest);
+    timing.lastPrerequisite = last;
   }
   return timing;
 }
@@ -165,7 +168,12 @@ function measure({ groupId, attempt, scenarioId, approvedAt, readyAt, lastPrereq
   const operation = timestamp(firstAt);
   const ready = timestamp(readyAt);
   const approved = timestamp(approvedAt);
-  const invalid = operation < approved || operation < ready || ready < approved || (Number.isFinite(operation) && operation < timestamp(startedAt));
+  const start = timestamp(startedAt);
+  const malformed = (approvedAt !== undefined && !Number.isFinite(approved)) ||
+    (startedAt !== undefined && !Number.isFinite(start)) ||
+    (readyAt !== undefined && !Number.isFinite(ready));
+  const invalid = malformed || operation < approved || operation < ready || ready < approved ||
+    operation < start || start < approved || start < ready;
   const badOperation = firstAt !== undefined && !Number.isFinite(operation);
   firstAt = !invalid && Number.isFinite(operation) ? iso(operation) : undefined;
   readyAt = Number.isFinite(ready) ? iso(ready) : undefined;
@@ -182,8 +190,9 @@ export function timings({ report, registry, entries, root, snapshot }, brief = f
   const byGroup = new Map();
   for (const c of registry?.claims.values() ?? []) {
     if ((groupId !== undefined && c.groupId !== groupId) || c.root !== root || c.runId !== runId || c.planHash !== approvedPlanSha256) continue;
-    if (!byGroup.has(c.groupId)) byGroup.set(c.groupId, []);
-    byGroup.get(c.groupId).push(c);
+    const list = byGroup.get(c.groupId);
+    if (list) list.push(c);
+    else byGroup.set(c.groupId, [c]);
   }
   let first = null, longest = null, measured = 0, missing = 0, pending = 0, earliestUnknown = Infinity;
   const reviewed = timestamp(snapshot.approvedAt);
@@ -220,7 +229,7 @@ export function timings({ report, registry, entries, root, snapshot }, brief = f
     if (a && !a.scenarios.length) continue;
     let current = false;
     for (const c of byGroup.get(row.groupId) ?? []) {
-      if (c.attempt > row.attempt) continue;
+      if (row.attempt == null || c.attempt > row.attempt) continue;
       if (c.attempt === row.attempt) {
         if (c.assignmentHash !== row.assignmentSha256) continue;
         current = true;
@@ -248,10 +257,14 @@ function waitStats(waits) {
   if (!waits.length) return null;
   waits.sort((a, b) => a - b);
   const percentile = p => waits[Math.ceil(waits.length * p / 100) - 1];
+  let sum = 0, zeroWait = 0;
+  for (const ms of waits) {
+    sum += ms;
+    if (ms === 0) zeroWait++;
+  }
   return {
     minMs: waits[0], p50Ms: percentile(50), p90Ms: percentile(90), p95Ms: percentile(95),
-    maxMs: waits.at(-1), meanMs: Math.round(waits.reduce((sum, ms) => sum + ms, 0) / waits.length),
-    zeroWait: waits.filter(ms => ms === 0).length,
+    maxMs: waits.at(-1), meanMs: Math.round(sum / waits.length), zeroWait,
   };
 }
 

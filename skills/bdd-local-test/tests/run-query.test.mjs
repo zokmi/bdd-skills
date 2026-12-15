@@ -1524,7 +1524,7 @@ function memoryRun(size = 4) {
       { id: 'api', type: 'service', owner: 'env', access: 'shared-read' },
       { id: 'p' + i, type: 'data', owner: 'fixtures', access: 'exclusive-write' },
     ];
-    entries.set(groupId, { assignment: { resources, dependsOn: [] } });
+    entries.set(groupId, { assignment: { resources, dependsOn: [], scenarios: [{ id: 'S' }] } });
     observations.set(groupId, { readyResources: [] });
   }
   const context = { report: { groups, counts: { waiting: size } }, entries, snapshot: { groups: observations } };
@@ -1637,7 +1637,6 @@ test('memory wait statistics use observed nearest ranks and exclude incomplete a
   const claims = new Map();
   f.context.registry = { claims };
   for (const [i, row] of f.groups.entries()) {
-    f.entries.get(row.groupId).assignment.scenarios = [{ id: 'S' }];
     claims.set(i, { ...row, phase: 'start', readyAt: new Date(0).toISOString(),
       ...(i < 20 && { firstAt: new Date((19 - i) * 100).toISOString() }) });
   }
@@ -1678,4 +1677,27 @@ test('registry indexes unordered events, rejects sparse or disguised entries and
   }
   fs.mkdirSync(path.join(registry.dir, '.abc.tmp'));
   assert.throws(f.registry, /sequence/);
+});
+
+test('memory malformed clocks and starts before readiness never contribute to wait percentiles', async () => {
+  const { timings, claimTiming } = await import('../scripts/lib/run-insights.mjs');
+  const f = memoryRun(1);
+  const at = s => new Date(s * 1000).toISOString();
+  const claim = { groupId: 'g0', attempt: 1, approvedAt: at(1), readyAt: at(2), startedAt: at(3), firstAt: at(4) };
+  f.context.registry = { claims: new Map([[1, claim]]) };
+  const stats = () => timings(f.context, true, undefined, true);
+  assert.equal(stats().waitStats.meanMs, 2000);
+  for (const [field, value] of [['startedAt', at(0)], ['startedAt', at(1)], ['startedAt', 'invalid'],
+    ['approvedAt', 'bad'], ['readyAt', 'bad'], ['firstAt', at(2)]]) {
+    const prev = claim[field];
+    claim[field] = value;
+    assert.equal(stats().waitStats, null);
+    assert.equal(stats().missing, 1);
+    claim[field] = prev;
+  }
+  f.context.snapshot.observed = Date.parse(at(4));
+  f.observations.get('g0').prerequisites = [{ id: 'a', at: at(1) }, { id: ' b ', at: at(3) }, { id: 'c', at: at(3) }];
+  const timing = claimTiming(f.context.snapshot, { groupId: 'g0', scenarios: [{ id: 'S' }] });
+  assert.equal(timing.readyAt, at(3));
+  assert.equal(timing.lastPrerequisite, 'b');
 });
