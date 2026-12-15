@@ -1,0 +1,218 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bdd-local-test.local/schemas/review-result.schema.json",
+  "type": "object",
+  "properties": {
+    "contractVersion": {
+      "const": 1
+    },
+    "runId": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "gate": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "reviewer": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "revision": {
+      "type": "object",
+      "properties": {
+        "head": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{40}([a-f0-9]{24})?$"
+        },
+        "dirtySha256": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "head",
+        "dirtySha256"
+      ],
+      "additionalProperties": false
+    },
+    "subjectSha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "verdict": {
+      "enum": [
+        "PASS",
+        "FAIL",
+        "BLOCKED",
+        "UNVERIFIED",
+        "UNAVAILABLE"
+      ]
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "item": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "status": {
+            "enum": [
+              "PASS",
+              "FAIL",
+              "BLOCKED",
+              "UNVERIFIED",
+              "UNAVAILABLE"
+            ]
+          },
+          "findingIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "\\S"
+            }
+          }
+        },
+        "required": [
+          "item",
+          "status",
+          "findingIds"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 1
+    },
+    "reviewFailures": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "findingId": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "gate": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "item": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "status": {
+            "enum": [
+              "FAIL",
+              "BLOCKED",
+              "UNVERIFIED",
+              "UNAVAILABLE"
+            ]
+          },
+          "kind": {
+            "enum": [
+              "code",
+              "artifact"
+            ]
+          },
+          "basis": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "expected": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "actual": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "reason": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "fix": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "codeEvidence": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "pattern": "\\S"
+                  },
+                  "line": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "snippet": {
+                    "type": "string",
+                    "pattern": "\\S"
+                  }
+                },
+                "required": [
+                  "path",
+                  "line",
+                  "snippet"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "artifactEvidence": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "evidenceGap": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        },
+        "required": [
+          "findingId",
+          "gate",
+          "item",
+          "status",
+          "kind",
+          "basis",
+          "expected",
+          "actual",
+          "reason",
+          "fix",
+          "codeEvidence"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "contractVersion",
+    "runId",
+    "attempt",
+    "gate",
+    "reviewer",
+    "revision",
+    "subjectSha256",
+    "verdict",
+    "checks",
+    "reviewFailures"
+  ],
+  "additionalProperties": false
+}

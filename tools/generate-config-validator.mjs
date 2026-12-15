@@ -47,3 +47,9 @@ emit('parallel-validators.mjs', standalone(contracts, {
 emit('engineering-validator.mjs', standalone(contracts, {
   engineeringChecks: assignment.$id + '#/properties/engineeringChecks',
 }));
+
+const receipts = ['review-result', 'environment-result', 'fixture-result'].map(readSchema);
+const handoffs = new Ajv({ schemas: receipts, strictTypes: false, code });
+emit('receipt-validators.mjs', standalone(handoffs, {
+  review: receipts[0].$id, environment: receipts[1].$id, fixture: receipts[2].$id,
+}));

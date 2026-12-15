@@ -1,6 +1,6 @@
 # 品質閘門
 
-未通過須逐項回傳[原因與程式碼證據](review-failure.md) JSON。
+交[審核結果](review-result.md)及[失敗明細](review-failure.md)。
 
 已指定 BDD 驗收才選測。純 develop 合併在整合候選跑[全單元測試或編譯](develop-merge.md)。PR 或版本差異本身也不觸發 BDD。
 

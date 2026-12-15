@@ -714,3 +714,116 @@ test('D3 Git seeds leave existing files alone and never import the first case', 
   }
   assert.equal(fs.readFileSync(path.join(root, 'keep'), 'utf8'), 'first');
 });
+
+test('review result CLI separates validity from permission and binds the actual Git revision and subject', async t => {
+  const { captureApprovedRevision } = await import('../scripts/lib/approved-revision.mjs');
+  const { createHash } = await import('node:crypto');
+  const { root } = reviewExample(t);
+  copyEmptyGitDir(root);
+  const git = (...args) => execFileSync('git', ['-C', root, '-c', 'user.name=BDD', '-c', 'user.email=bdd@example.invalid',
+    '-c', 'commit.gpgsign=false', ...args]);
+  git('add', '-f', 'src/refund.ts');
+  git('commit', '-qm', 'seed');
+  const subject = path.join(root, '.git', 'subject.json');
+  fs.writeFileSync(subject, 'plan');
+  const receipt = { contractVersion: 1, gate: 'result-report', runId: 'R1', attempt: 1, reviewer: 'independent',
+    subjectSha256: createHash('sha256').update('plan').digest('hex'), revision: captureApprovedRevision(root),
+    checks: [{ item: 'R2', status: 'PASS', findingIds: [] }], verdict: 'PASS', reviewFailures: [] };
+  function check(status) {
+    const out = spawnSync(process.execPath, [cli, 'review-check', '--repo', root, '--run-id', 'R1', '--gate',
+      receipt.gate, '--attempt', '1', '--subject', subject], { encoding: 'utf8', input: JSON.stringify(receipt) });
+    assert.equal(out.status, status, out.stderr + out.stdout);
+    return JSON.parse(out.stdout);
+  }
+  assert.equal(check(0).eligibleToProceed, true);
+  fs.appendFileSync(subject, 'changed');
+  assert.deepEqual(check(1).errors, ['subjectSha256']);
+  fs.writeFileSync(subject, 'plan');
+  fs.appendFileSync(path.join(root, 'src/refund.ts'), 'changed');
+  assert.deepEqual(check(1).errors, ['revision']);
+  receipt.revision = captureApprovedRevision(root);
+  assert.equal(check(0).eligibleToProceed, true);
+  git('add', 'src/refund.ts');
+  git('commit', '-qm', 'change');
+  assert.deepEqual(check(1).errors, ['revision']);
+});
+
+test('issue-reply-draft requires evidence, counts and version reviews before delivery', async t => {
+  const { captureApprovedRevision } = await import('../scripts/lib/approved-revision.mjs');
+  const { createHash } = await import('node:crypto');
+  const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+  const { root } = reviewExample(t);
+  copyEmptyGitDir(root);
+  execFileSync('git', ['-C', root, '-c', 'user.name=BDD', '-c', 'user.email=bdd@example.invalid',
+    '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'seed']);
+  const subject = path.join(root, '.git', 'draft.json');
+  const image = path.join(root, '.git', 'proof.png');
+  fs.writeFileSync(image, 'masked');
+  const draft = { issue: 'new/7384', scope: 'feedback', phase: 'stage', items: ['7.1'],
+    body: 'Filtered tests 703. A 183 + B 49 = 232 rows. Prior regression not rerun.',
+    attachments: [{ name: 'proof.png', path: 'proof.png', sha256: hash('masked') }] };
+  fs.writeFileSync(subject, JSON.stringify(draft));
+  const gate = 'issue-reply-draft';
+  const receipt = { contractVersion: 1, gate, runId: 'R1', attempt: 1, reviewer: 'qa',
+    subjectSha256: hash(JSON.stringify(draft)), revision: captureApprovedRevision(root),
+    checks: ['claims', 'counts', 'versions', 'coverage', 'layout', 'item:7.1', 'attachment:proof.png']
+      .map(item => ({ item, status: 'PASS', findingIds: [] })), verdict: 'PASS', reviewFailures: [] };
+  function check(input, status) {
+    const out = spawnSync(process.execPath, [cli, 'review-check', '--repo', root, '--run-id', 'R1',
+      '--gate', gate, '--attempt', '1', '--subject', subject], { encoding: 'utf8', input: JSON.stringify(input) });
+    assert.equal(out.status, status, out.stderr + out.stdout);
+    return JSON.parse(out.stdout);
+  }
+  assert.equal(check(receipt, 0).eligibleToProceed, true);
+  for (const omitted of receipt.checks) {
+    assert.deepEqual(check({ ...receipt, checks: receipt.checks.filter(c => c !== omitted) }, 1).errors, ['checks.missing']);
+  }
+  for (const [item, actual] of [['claims', 'Unrecorded full-suite failure'], ['counts', 'Unverified setup rows'],
+    ['versions', 'Prior run counted as current']]) {
+    const failed = structuredClone(receipt);
+    failed.verdict = 'FAIL';
+    Object.assign(failed.checks.find(c => c.item === item), { status: 'FAIL', findingIds: ['F'] });
+    failed.reviewFailures.push({ gate, item, actual, status: 'FAIL', findingId: 'F', kind: 'artifact',
+      basis: 'report', expected: 'recorded result', reason: 'unsupported', fix: 'correct draft',
+      codeEvidence: null, artifactEvidence: 'draft.json', evidenceGap: 'no source output' });
+    assert.equal(check(failed, 0).eligibleToProceed, false);
+  }
+  fs.writeFileSync(subject, JSON.stringify({ ...draft, body: 'All passed' }));
+  assert.deepEqual(check(receipt, 1).errors, ['subjectSha256']);
+  fs.writeFileSync(subject, JSON.stringify(draft));
+  fs.writeFileSync(image, 'replacement');
+  assert.equal(check(receipt, 2).valid, false);
+});
+
+test('review result binds every finding to its gate, item and disposition', async t => {
+  const { checkReviewResult } = await import('../scripts/lib/review-check.mjs');
+  const { root, row } = reviewExample(t);
+  const { version, ...failure } = row;
+  const expected = { gate: row.gate, attempt: 2, runId: 'R', revision: { head: 'a'.repeat(40), dirtySha256: null },
+    subjectSha256: 'b'.repeat(64) };
+  const original = { ...expected, contractVersion: 1, reviewer: 'qa', verdict: 'FAIL',
+    checks: [{ item: row.item, findingIds: ['F1'], status: 'FAIL' }], reviewFailures: [{ ...failure, findingId: 'F1' }] };
+  const check = input => checkReviewResult(input, root, expected);
+  assert.equal(check(original).valid, true);
+  assert.equal(check(original).eligibleToProceed, false);
+  assert.equal(check(original).counts.failed, 1);
+  for (const mutate of [r => r.verdict = 'PASS', r => r.attempt++, r => r.runId = 'different',
+    r => r.checks[0].findingIds.push('F1'), r => r.checks[0].findingIds = [],
+    r => r.reviewFailures.push(r.reviewFailures[0]), r => r.reviewFailures[0].gate = 'another',
+    r => r.reviewFailures[0].item = 'R3', r => r.reviewFailures[0].codeEvidence.line++,
+    r => r.checks[0].status = 'PASS', r => r.reviewFailures = []]) {
+    const copy = structuredClone(original);
+    mutate(copy);
+    assert.equal(check(copy).valid, false, mutate.toString());
+  }
+  const blocked = structuredClone(original);
+  blocked.checks[0].status = blocked.verdict = blocked.reviewFailures[0].status = 'BLOCKED';
+  Object.assign(blocked.reviewFailures[0], { codeEvidence: null, evidenceGap: 'need source' });
+  assert.equal(check(blocked).valid, true);
+  assert.equal(check(blocked).eligibleToProceed, false);
+  const artifact = { ...row, gate: 'reply', kind: 'artifact', codeEvidence: null, evidenceGap: 'attachment only', artifactEvidence: 'note 1' };
+  for (const extra of [{ verdict: 'PASS' }, { issues: [['必修', row.item, 'a', 'b', 'c']] },
+    { audit: { verdict: 'FAIL', version, findings: ['R2'] } }]) {
+    assert.equal(checkReviewFailures({ ...extra, reviewFailures: [artifact] }, root, version).valid, false);
+  }
+});

@@ -69,3 +69,36 @@ test('parse errors identify the file without echoing malformed document contents
   assert.deepEqual(readContract(file, 'result'), examples[1]);
   assert.throws(() => readContract(file, 'constructor'), TypeError);
 });
+
+test('v2 failures require evidence and reproduction without guessing root causes', t => {
+  const file = fixture(t);
+  for (const field of ['scenarios', 'engineeringChecks']) {
+    const result = structuredClone(examples[1]);
+    result.contractVersion = 2;
+    const row = { ...result.scenarios[0], status: 'failed' };
+    if (field === 'engineeringChecks') { delete row.feature; delete row.kind; }
+    result[field] = [row];
+    const check = () => { writeFileSync(file, JSON.stringify(result)); return readContract(file, 'result'); };
+    assert.throws(check, /failureDetails/);
+    row.failureDetails = { category: 'business-rule', reason: 'order accepted', reproduction: ['submit order'],
+      rootCauseStatus: 'unconfirmed', codeEvidence: null, nextAction: 'investigate' };
+    assert.doesNotThrow(check);
+    row.failureDetails.rootCauseStatus = 'confirmed';
+    assert.throws(check, /codeEvidence/);
+    row.failureDetails.codeEvidence = { path: 'order.ts', line: 12, snippet: 'return true;' };
+    assert.doesNotThrow(check);
+    row.evidence = [];
+    assert.throws(check, /evidence/);
+  }
+});
+
+test('v2 published receipt examples match the embedded snapshot and standalone validators', async () => {
+  const validators = await import('../scripts/lib/receipt-validators.mjs');
+  const example = name => JSON.parse(readFileSync(new URL('../assets/examples/' + name + '.json', import.meta.url)));
+  const state = example('run-state');
+  for (const [kind, value] of [['review', state.reviewResults.scope], ['environment', state.groups[0].environmentResult],
+    ['fixture', state.groups[0].fixtureResult]]) {
+    assert.deepEqual(value, example(kind + '-result'));
+    assert.ok(validators[kind](value), JSON.stringify(validators[kind].errors));
+  }
+});

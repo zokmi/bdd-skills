@@ -282,7 +282,7 @@ function transition(action, values, loadRun) {
   if (fullCheck && (snapshot?.coordination?.version !== 1 || snapshot.coordination.allParticipants !== true)) {
     throw Error('Recheck plan and M2 participation');
   }
-  if (snapshot?.contractVersion !== 1 || snapshot.runId !== runId ||
+  if (![1, 2].includes(snapshot?.contractVersion) || snapshot.runId !== runId ||
       typeof snapshot.coordination?.registryId !== 'string' || !snapshot.coordination.registryId.trim()) throw Error('M2 registry binding required');
   const registry = readRegistry(snapshot.coordination.registryId, runId);
   const claim = registry.claims.get(id);
@@ -290,6 +290,9 @@ function transition(action, values, loadRun) {
     throw Error('Claim does not belong to this run and group');
   }
 
+  if (fullCheck && claim?.stateVersion === 2 && snapshot.contractVersion !== 2) {
+    throw Error('Structured claim requires run-state v2');
+  }
   if (claim) checkTransition(claim, action, registry.writes, values.operation);
   const event = { action, claimId: id ?? randomUUID() };
   if (action === 'first-operation') {
@@ -318,7 +321,7 @@ function transition(action, values, loadRun) {
       overlay(context, registry, claim, { groupId: group, locks });
       if (row.status !== 'ready') throw Error('Not ready: ' + row.reason);
       if (action === 'claim') {
-        Object.assign(event, entries.get(group).timing, { runId, groupId: group, attempt: row.attempt,
+        Object.assign(event, entries.get(group).timing, { stateVersion: snapshot.contractVersion, runId, groupId: group, attempt: row.attempt,
           planHash: report.approvedPlanSha256, assignmentHash: row.assignmentSha256, locks,
           root, folder: path.relative(root, path.dirname(file)) });
       }

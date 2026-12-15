@@ -1,6 +1,6 @@
 # 實測範圍審核
 
-未通過須逐項回傳[原因與程式碼證據](review-failure.md) JSON。
+交[審核結果](review-result.md)及[失敗明細](review-failure.md)。
 
 主代理依[送審前準備](scenario-planning.md)產出逐項斷言清單。小型 TARGETED 由一名唯讀規劃者同次選取及編清單，其他輪次依序派兩次。派實測子代理或開始 UI／API／DB 實測前，交未參與本輪規劃或執行的子代理唯讀審核。情境新增或修改可同次辦理[情境審核](scenario-review.md)，分記結論。
 

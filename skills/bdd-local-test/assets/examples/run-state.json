@@ -1,0 +1,107 @@
+{
+  "contractVersion": 2,
+  "runId": "5410-schedule-R1",
+  "approvedPlanSha256": "2222222222222222222222222222222222222222222222222222222222222222",
+  "review": "PASS",
+  "observedAt": "2026-12-15T10:00:00+08:00",
+  "validUntil": "2026-12-15T10:05:00+08:00",
+  "reviewResults": {
+    "scope": {
+      "contractVersion": 1,
+      "runId": "5410-schedule-R1",
+      "attempt": 1,
+      "gate": "execution-scope",
+      "reviewer": "independent-qa",
+      "revision": {
+        "head": "1111111111111111111111111111111111111111",
+        "dirtySha256": null
+      },
+      "subjectSha256": "2222222222222222222222222222222222222222222222222222222222222222",
+      "verdict": "PASS",
+      "checks": [
+        {
+          "item": ".bdd/modules/organizer/schedule-settings/list.feature#SS-13",
+          "status": "PASS",
+          "findingIds": []
+        }
+      ],
+      "reviewFailures": []
+    }
+  },
+  "groups": [
+    {
+      "groupId": "schedule-ui",
+      "attempt": 1,
+      "assignmentSha256": "3333333333333333333333333333333333333333333333333333333333333333",
+      "activity": "idle",
+      "reviewId": "scope",
+      "reviewAttempt": 1,
+      "stageReady": true,
+      "authorized": true,
+      "role": "organizer",
+      "tenant": "tenant-A",
+      "serviceVersion": "build-5410-1",
+      "serviceConfigs": {
+        "api-5410": "4444444444444444444444444444444444444444444444444444444444444444"
+      },
+      "requiredStates": {
+        "race-group-ui": "published"
+      },
+      "preconditionsVerified": true,
+      "environmentResult": {
+        "contractVersion": 1,
+        "runId": "5410-schedule-R1",
+        "attempt": 1,
+        "groupId": "schedule-ui",
+        "assignmentSha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "observedAt": "2026-12-15T10:00:00+08:00",
+        "validUntil": "2026-12-15T10:05:00+08:00",
+        "services": [
+          {
+            "resourceId": "api-5410",
+            "owner": "main",
+            "status": "ready",
+            "mode": "docker",
+            "ownership": "borrowed",
+            "version": "build-5410-1",
+            "endpoint": "http://localhost:5000",
+            "healthCheck": "passed",
+            "configSha256": "4444444444444444444444444444444444444444444444444444444444444444",
+            "evidence": [
+              "REPORT.md#health"
+            ]
+          }
+        ]
+      },
+      "fixtureResult": {
+        "contractVersion": 1,
+        "runId": "5410-schedule-R1",
+        "attempt": 1,
+        "groupId": "schedule-ui",
+        "assignmentSha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "observedAt": "2026-12-15T10:00:00+08:00",
+        "validUntil": "2026-12-15T10:05:00+08:00",
+        "firstItemId": "SS-13",
+        "role": "organizer",
+        "tenant": "tenant-A",
+        "fixtures": [
+          {
+            "resourceId": "race-group-ui",
+            "owner": "schedule-ui",
+            "status": "ready",
+            "entityId": "G01",
+            "origin": "existing",
+            "requiredState": "published",
+            "actualState": "published",
+            "tenantVerified": true,
+            "roleVerified": true,
+            "reusable": false,
+            "evidence": [
+              "REPORT.md#G01"
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

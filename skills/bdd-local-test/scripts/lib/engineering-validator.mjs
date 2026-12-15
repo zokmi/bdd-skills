@@ -2,7 +2,7 @@
 // Ajv and fast-deep-equal: MIT; see config-validator.LICENSE.txt.
 "use strict";
 export const engineeringChecks = validate27;
-const schema46 = {"type":"array","minItems":1,"items":{"type":"object","properties":{"id":{"$ref":"#/$defs/assertionText"},"path":{"$ref":"#/$defs/assertionText"},"action":{"$ref":"#/$defs/assertionText"},"expected":{"$ref":"#/$defs/assertionText"},"evidence":{"$ref":"#/$defs/assertionText"}},"required":["id","path","action","expected","evidence"],"additionalProperties":false}};
+const schema48 = {"type":"array","minItems":1,"items":{"type":"object","properties":{"id":{"$ref":"#/$defs/assertionText"},"path":{"$ref":"#/$defs/assertionText"},"action":{"$ref":"#/$defs/assertionText"},"expected":{"$ref":"#/$defs/assertionText"},"evidence":{"$ref":"#/$defs/assertionText"}},"required":["id","path","action","expected","evidence"],"additionalProperties":false}};
 const schema32 = {"type":"string","pattern":"\\S"};
 const pattern4 = new RegExp("\\S", "u");
 

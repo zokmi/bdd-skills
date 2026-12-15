@@ -1,3 +1,4 @@
+import { scopeChecker, prepareResources } from './run-receipts.mjs';
 import { readRegistry, checkRegistryCursor } from './run-registry.mjs';
 import { timestamp, claimTiming, TimingError, priorityWindow, dispatchOverview, readyReceipt, summarize, timings, reportLine } from './run-insights.mjs';
 import { coordinate, overlay, recovery, recoveryAction } from './run-coordination.mjs';
@@ -59,7 +60,7 @@ function readSnapshot(file, plan, ids, now, context, bytes, parsed) {
   if (!bytes) return { reason: 'missing-observation' };
   const state = parsed ?? parseContractJson(bytes, file);
   context.coordination = state?.coordination;
-  if (state?.contractVersion !== 1 || state.runId !== plan.runId || !Array.isArray(state.groups)) {
+  if (![1, 2].includes(state?.contractVersion) || state.runId !== plan.runId || !Array.isArray(state.groups)) {
     throw Error('Invalid run-state.json or runId mismatch');
   }
   if (state.approvedPlanSha256 !== plan.reference.sha256) return { reason: 'plan-changed' };
@@ -67,14 +68,18 @@ function readSnapshot(file, plan, ids, now, context, bytes, parsed) {
   const observed = timestamp(state.observedAt);
   const expires = timestamp(state.validUntil);
   if (!(observed <= now && now < expires)) return { reason: 'stale-observation' };
+  if (state.contractVersion === 1 && state.reviewResults !== undefined) throw Error('Structured receipts require run-state v2');
   const groups = new Map();
   for (const row of state.groups) {
     if (!ids.has(row?.groupId) || groups.has(row.groupId)) throw Error('Unknown or duplicate observation group');
     if (row.readyResources !== undefined && (!Array.isArray(row.readyResources) ||
         !row.readyResources.every(id => typeof id === 'string'))) throw Error('Invalid readyResources');
+    if (state.contractVersion === 1 && ['reviewId', 'reviewResult', 'fixtureResult', 'environmentResult'].some(k => Object.hasOwn(row, k))) {
+      throw Error('Structured receipts require run-state v2');
+    }
     groups.set(row.groupId, row);
   }
-  return { groups, expires, observed, approvedAt: state.approvedAt };
+  return { groups, structured: state.contractVersion === 2, reviews: state.reviewResults, expires, observed, approvedAt: state.approvedAt };
 }
 
 function firstItem(group) {
@@ -97,10 +102,16 @@ function classify(plan, group, entry, snapshot, checkTiming) {
   const bound = observation && observation.attempt === a.attempt && observation.assignmentSha256 === entry.hash;
   const resultBytes = readBytes(result);
   entry.resultHash = resultBytes && digest(resultBytes);
+  if (bound && snapshot.structured && !snapshot.scopeApproved(group, observation)) {
+    return stop(row, entry.resultHash ? 'unverified' : 'unknown', 'review-required');
+  }
   if (entry.resultHash) {
     let summary;
     try { summary = inspectSubmission(file, plan, group, a, resultBytes); }
     catch { return stop(row, 'unverified', 'invalid-result', { source: result }); }
+    if (snapshot.structured && summary.resultVersion !== 2) {
+      return stop(row, 'unverified', 'result-version', { source: result });
+    }
     row.counts = summary.counts;
     if (summary.issues.length) return stop(row, 'unverified', 'check-evidence', {
       source: result, firstIssue: summary.issues[0],
@@ -149,9 +160,11 @@ function classify(plan, group, entry, snapshot, checkTiming) {
     }
   }
   if (scope.size) return stop(row, 'waiting', 'data-scope');
+  const gaps = snapshot.structured && prepareResources(snapshot, observation, entry);
   const ready = new Set(observation.readyResources ?? []);
   for (const r of a.resources) {
-    if (!ready.has(r.id)) return stop(row, 'waiting', 'resource', { resource: r.id, owner: r.owner });
+    if (!ready.has(r.id)) return stop(row, 'waiting', 'resource', { resource: r.id, owner: r.owner,
+      ...(gaps && { receiptIssue: gaps.get(r.id) }) });
   }
   if (observation.preconditionsVerified !== true) return stop(row, 'waiting', 'preconditions');
   // Existing holders use the timing frozen at claim, even after observations rotate.
@@ -166,6 +179,7 @@ function classify(plan, group, entry, snapshot, checkTiming) {
 }
 
 function schedule(plan, entries, snapshot, coordinated, checkTiming) {
+  if (snapshot.structured) snapshot.scopeApproved = scopeChecker(plan, snapshot.reviews, entries);
   const rows = new Map();
   const holders = new Map();
   const sessions = new Map();

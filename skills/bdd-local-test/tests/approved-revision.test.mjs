@@ -150,6 +150,21 @@ test('snapshots infer the issue from the output inside the checkout', t => {
   assert.equal(snapshot.outputDir, null);
 });
 
+test('snapshot refs survive a checkout where the ref lock path exceeds 260 characters', t => {
+  const { repo, head } = fixture(t);
+  const deep = repo.padEnd(174, 'x');
+  if (repo !== deep) fs.renameSync(repo, deep);
+  runGit(deep, 'config', 'core.longpaths', 'false');
+  const file = path.join(deep, '.git', 'verification.json');
+  const worktreeSnapshot = captureWorktreeSnapshot(deep, head, file);
+  assert.ok(path.join(deep, '.git', worktreeSnapshot.ref + '.lock').length > 260);
+  pinWorktreeSnapshot(deep, worktreeSnapshot);
+  fs.writeFileSync(file, JSON.stringify({ rounds: [{ head, repo: { url: '' }, worktreeSnapshot }] }));
+  fs.writeFileSync(path.join(deep, 'source'), 'edited');
+  assert.deepEqual(previousWorktreeChanges(deep, head, file).paths, ['source']);
+  assert.equal(runGit(deep, 'config', '--local', 'core.longpaths'), 'false');
+});
+
 test('previous batch snapshots bind the exact remote path and preserve invalid input bytes', async t => {
   const { repo, git, base, output } = verificationFixture(t);
   const alias = path.join(output, '.bdd', '999-checkout');

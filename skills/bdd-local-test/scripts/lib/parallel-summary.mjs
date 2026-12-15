@@ -291,10 +291,10 @@ function checkResults({ root, result, repo, head, recorded, index }, historicalF
     if (historicalFeatures) {
       checkScenarioIds(historicalFeatures(repo, head, s.feature, recorded.get(s)), [s.id], s.feature);
     }
-    for (const reference of s.evidence) check(reference, s.status === 'passed');
+    for (const reference of s.evidence) check(reference, s.status === 'passed' || (result.contractVersion === 2 && s.status === 'failed'));
   }
   for (const item of result.engineeringChecks ?? []) {
-    for (const reference of item.evidence) check(reference, item.status === 'passed');
+    for (const reference of item.evidence) check(reference, item.status === 'passed' || (result.contractVersion === 2 && item.status === 'failed'));
   }
   recheck();
   return index;
@@ -320,6 +320,7 @@ function prepareGroupResults(root, a, group, issues, versions, { repo, repoId },
   try {
     const file = artifact(root, path.relative(root, resultPath), true);
     result = live ? parseContract(live.bytes, file, 'result') : readContract(file, 'result');
+    if (live) live.resultVersion = result.contractVersion;
     if (live) live.released = result.resourceStates.every(r => r.released);
     for (const field of ['runId', 'groupId', 'attempt']) {
       if (result[field] !== a[field]) throw new Error('Result identity mismatch: ' + field);
@@ -504,7 +505,7 @@ export function inspectSubmission(file, plan, group, assignment, bytes) {
   const live = assignment && { assignment, bytes };
   const queries = summaryGitQueries();
   const { summary } = collectSummary([file], null, null, queries, { ...plan, groups: [group] }, live);
-  if (live) summary.released = live.released;
+  if (live) { summary.released = live.released; summary.resultVersion = live.resultVersion; }
   summary.issues.push(...queries.recheck());
   return summary;
 }

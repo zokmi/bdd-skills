@@ -110,7 +110,11 @@ function fixture(t) {
     const output = [];
     const log = t.mock.method(console, 'log', line => output.push(line));
     try {
-      assert.equal(runQuery([action, '--dir', root, '--run-id', plan.runId, ...args]), 0);
+      const code = runQuery([action, '--dir', root, '--run-id', plan.runId, ...args]);
+      if (code !== 0) {
+        const receipt = JSON.parse(output[0]);
+        assert.fail(action + ' exited ' + code + ': ' + (receipt.firstIssue ?? receipt.issue ?? 'unknown'));
+      }
       assert.equal(output.length, 1);
       return action === 'report' ? output[0] : JSON.parse(output[0]);
     } finally { log.mock.restore(); }
@@ -1903,4 +1907,126 @@ test('concise run errors identify only the invalid option before any file access
       return true;
     });
   }
+});
+
+function structuredRun(t) {
+  const f = coordinated(t);
+  f.state.contractVersion = 2;
+  f.state.reviewResults = { scope: { contractVersion: 1, gate: 'execution-scope', reviewer: 'independent', attempt: 1,
+    runId: f.plan.runId, revision: f.plan.groups[0].revision, subjectSha256: f.state.approvedPlanSha256,
+    verdict: 'PASS', reviewFailures: [], checks: f.assignments.flatMap(a => a.scenarios.map(s =>
+      ({ item: s.feature + '#' + s.id, status: 'PASS', findingIds: [] }))) } };
+  for (const [i, row] of f.state.groups.entries()) {
+    const a = f.assignments[i];
+    const header = { contractVersion: 1, runId: a.runId, groupId: a.groupId, assignmentSha256: row.assignmentSha256,
+      attempt: a.attempt, observedAt: f.state.observedAt, validUntil: f.state.validUntil };
+    row.reviewAttempt = 1;
+    row.reviewId = 'scope';
+    row.serviceConfigs = { 'api-5410': '1'.repeat(64) };
+    row.tenant = 'test';
+    row.requiredStates = { 'product-P': 'published', order: 'created' };
+    row.environmentResult = { ...header, services: a.resources.filter(r => r.type === 'service').map(r => ({
+      resourceId: r.id, status: 'ready', owner: r.owner, mode: 'docker', ownership: 'borrowed',
+      endpoint: a.environment.apiUrl, version: a.target.serviceVersion, configSha256: row.serviceConfigs[r.id],
+      healthCheck: 'passed', evidence: ['health.log#1'] })) };
+    row.fixtureResult = { ...header, firstItemId: a.scenarios[0].id, role: a.account.role, tenant: 'test',
+      fixtures: a.resources.filter(r => r.type === 'data').map(r => ({
+        resourceId: r.id, owner: r.owner, status: 'ready', origin: 'existing', entityId: r.id + '-1',
+        tenantVerified: true, roleVerified: true, reusable: true, requiredState: row.requiredStates[r.id],
+        actualState: row.requiredStates[r.id], evidence: ['fixtures.log#1'] })) };
+  }
+  f.save();
+  return f;
+}
+
+test('v2 receipts release product before order creation and recheck at start', t => {
+  const f = structuredRun(t);
+  const [product, order] = f.state.groups;
+  product.readyResources = [];
+  order.fixtureResult.fixtures[1] = { resourceId: 'order', status: 'pending', reason: 'creating', owner: 'create', evidence: [] };
+  f.save();
+  const out = f.query('summary', '--role=coordinator', '--brief', '--limit=2', '--needs');
+  assert.deepEqual(out.ready.map(g => g.groupId), ['product']);
+  assert.deepEqual(out.needs.map(r => r.id), ['order']);
+  assert.equal(out.firstGap.receiptIssue, 'pending');
+  assert.throws(() => f.call('claim', 1), /resource/);
+  const { claimId } = f.call('claim', 0);
+  f.state.contractVersion = 1;
+  f.save();
+  assert.throws(() => f.call('start', 0, '--claim-id', claimId), /requires run-state v2/);
+  f.state.contractVersion = 2;
+  product.environmentResult.services[0].healthCheck = 'failed';
+  f.save();
+  assert.throws(() => f.call('start', 0, '--claim-id', claimId), /resource/);
+  product.environmentResult.services[0].healthCheck = 'passed';
+  f.save();
+  f.call('start', 0, '--claim-id', claimId);
+  assert.equal(f.inspect().groups[0].status, 'running');
+});
+
+test('v2 scope checks bind each approved item, independent reviewer, attempt, version and plan', t => {
+  const f = structuredRun(t);
+  const row = f.state.groups[0];
+  const good = f.state.reviewResults.scope;
+  for (const patch of [{ verdict: 'FAIL' }, { checks: [] }, { subjectSha256: '0'.repeat(64) },
+    { revision: { ...good.revision, dirtySha256: '3'.repeat(64) } }, { reviewer: f.assignments[0].agent },
+    { runId: 'r' }, { attempt: 2 }, { checks: [{ ...good.checks[0], item: 'other' }] }]) {
+    f.state.reviewResults.scope = { ...good, ...patch };
+    f.save();
+    assert.equal(f.inspect().groups[0].reason, 'review-required');
+  }
+  f.state.contractVersion = 1;
+  f.save();
+  assert.throws(f.inspect, /require run-state v2/);
+});
+
+test('v2 preparation rejects borrowed scope drift, missing proofs and stale observations in memory', async t => {
+  const { prepareResources } = await import('../scripts/lib/run-receipts.mjs');
+  const f = structuredRun(t);
+  const source = f.state.groups[0];
+  for (const change of [
+    r => delete r.environmentResult, r => delete r.fixtureResult, r => r.fixtureResult.role = 'other',
+    r => r.fixtureResult.tenant = 'unknown', r => r.fixtureResult.firstItemId = 'wrong',
+    r => r.environmentResult.validUntil = '2000-01-01T00:00:00Z', r => r.fixtureResult.attempt++,
+    r => r.environmentResult.assignmentSha256 = '2'.repeat(64), r => r.environmentResult.groupId = 'wrong',
+    r => r.environmentResult.services[0].endpoint = 'other', r => r.environmentResult.services[0].version = 'old',
+    r => r.environmentResult.services[0].configSha256 = '3'.repeat(64),
+    r => r.fixtureResult.fixtures[0].evidence = [], r => r.fixtureResult.fixtures[0].reusable = false,
+    r => r.fixtureResult.fixtures[0].tenantVerified = false, r => r.fixtureResult.fixtures[0].actualState = 'draft',
+    r => r.fixtureResult.fixtures[0].owner = 'other', r => r.fixtureResult.fixtures.push(r.fixtureResult.fixtures[0]),
+  ]) {
+    const row = structuredClone(source);
+    change(row);
+    const missing = prepareResources({ observed: Date.parse(f.state.observedAt), expires: Infinity }, row,
+      { assignment: f.assignments[0], hash: source.assignmentSha256 });
+    assert.ok(missing.size, change.toString());
+    for (const key of missing.keys()) assert.ok(!row.readyResources.includes(key));
+  }
+});
+
+test('v2 approved scope CLI requires all items for this checkout and rejects legacy completion', t => {
+  const f = structuredRun(t);
+  const reviewResult = f.state.reviewResults.scope;
+  const all = reviewResult.checks;
+  reviewResult.checks = all.slice(0, 1);
+  f.save();
+  assert.equal(f.inspect().groups[0].reason, 'review-required');
+  const check = () => spawnSync(process.execPath, [cli, 'review-check', '--repo', f.repo, '--run-id', f.plan.runId,
+    '--gate', 'execution-scope', '--attempt', '1', '--subject', path.join(f.root, 'approved-plan.json')],
+  { input: JSON.stringify(reviewResult), encoding: 'utf8' });
+  assert.equal(check().status, 1);
+  reviewResult.checks = all;
+  const checked = check();
+  assert.equal(checked.status, 0, checked.stdout);
+  assert.equal(JSON.parse(checked.stdout).eligibleToProceed, true);
+  f.save();
+  const { claimId } = f.call('claim', 0);
+  f.call('start', 0, '--claim-id', claimId);
+  f.complete(0);
+  assert.throws(() => f.call('finish', 0, '--claim-id', claimId), /Verified completion/);
+  const file = path.join(f.folder(f.assignments[0]), 'result.json');
+  f.state.groups[0].resultSha256 = write(file, { ...JSON.parse(fs.readFileSync(file)), contractVersion: 2 });
+  f.save();
+  f.call('finish', 0, '--claim-id', claimId);
+  assert.equal(f.inspect().groups[0].status, 'completed');
 });

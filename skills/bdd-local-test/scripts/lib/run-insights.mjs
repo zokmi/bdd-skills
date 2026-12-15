@@ -155,7 +155,8 @@ export function summarize(context, recovery, options) {
   const { report, entries } = context;
   const { runId, approvedPlanSha256, issue, counts, groups } = report;
   const header = { runId, approvedPlanSha256, issue, role };
-  const compact = ({ groupId, attempt, status, reason, owner }) => ({ groupId, attempt, status, reason, owner });
+  const compact = ({ groupId, attempt, status, reason, owner, receiptIssue }) =>
+    ({ groupId, attempt, status, reason, owner, ...(receiptIssue && { receiptIssue }) });
   if (role === 'coordinator' && group === undefined) {
     const { firstReady, firstGap, gapCount, ready, gaps, reasons } =
       dispatchOverview(groups, brief ? limit : undefined, brief ? options.gapLimit : undefined);

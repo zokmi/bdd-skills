@@ -6,7 +6,7 @@
 
 先核對[核准清單與送審表](approved-plan-review.md)的版本、情境、選測檔及 PASS 紀錄。已有派工直接複核。新建才依[欄位](parallel-assignment.md)備 template.json，省略由工具產生的 scenarios、engineeringChecks、approvedPlan。按需選[批次建立](dispatch-batch.md)或[單組建立](dispatch-single.md)。
 
-清單 v3，派工、結果、停止確認 v1，均用 UTF-8 JSON。空集合用 `[]`，未知或不適用填 `null` 並註明原因。範例換本輪實值。帳密只引來源，勿記密碼、token、完整連線字串或個資。
+清單 v3，結果 v2，派工與停止確認 v1，均用 UTF-8 JSON。空集合用 `[]`，未知或不適用填 `null` 並註明原因。範例換本輪實值。帳密只引來源，勿記密碼、token、完整連線字串或個資。
 
 ## 派工前核對
 

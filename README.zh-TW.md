@@ -54,7 +54,7 @@ codex plugin add bdd-skills@zokmi-bdd-skills
 * [`bdd-evidence-archive`](skills/bdd-evidence-archive/SKILL.md)— 尋找、建立或恢復 BDD 檔案，預覽證據清理並在需要時套用經過驗證的清理。
 * [`bdd-ui-design-spec`](skills/bdd-ui-design-spec/SKILL.md)— 將提供的設計轉換為 UI 規格。實現 UI 後，將渲染的螢幕和互動與該規範進行比較並報告差異。
 * [`bdd-scenario-audit`](skills/bdd-scenario-audit/SKILL.md)— 依要求審核場景文件。確定哪些場景涵蓋每個業務規則和 UI 交互，並報告其位置的差距和建議的修復措施。
-* [`bdd-issue-reply-audit`](skills/bdd-issue-reply-audit/SKILL.md)— 在停止服務或詢問如何處理分支之前，請根據變更和 BDD 結果驗證已發佈的問題回覆及其附件。
+* [`bdd-issue-reply-audit`](skills/bdd-issue-reply-audit/SKILL.md)— 上傳前獨立審核完整草稿及附件，刊登後再核對線上回覆與實測證據。
 
 ## 及時回歸檢查
 

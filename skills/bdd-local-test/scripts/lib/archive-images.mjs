@@ -162,7 +162,7 @@ function rewriteResult(text, convertedPaths) {
   if (!text.includes('\\') && !/evidence\//i.test(text)) return null;
   let result;
   try { result = JSON.parse(text); } catch { return null; }
-  if (result?.contractVersion !== 1 || !Array.isArray(result.scenarios)) return null;
+  if (![1, 2].includes(result?.contractVersion) || !Array.isArray(result.scenarios)) return null;
   let count = 0;
   for (const row of result.scenarios.concat(Array.isArray(result.engineeringChecks) ? result.engineeringChecks : [])) {
     if (!Array.isArray(row?.evidence)) continue;
