@@ -1838,3 +1838,33 @@ test('memory clock parsing is independent of phase statistics and retries', asyn
   assert.equal(result.pending, 1);
   assert.equal(result.measured, 1);
 });
+
+test('memory bounded slow waits match stable sorting with ties, empty history and group filters', async () => {
+  const { timings } = await import('../scripts/lib/run-insights.mjs');
+  const f = memoryRun(500);
+  const claims = new Map();
+  f.context.registry = { claims };
+  const read = (limit, id) => timings(f.context, true, id, false, false, limit);
+  assert.deepEqual(read(5).slow, []);
+  const expected = [];
+  for (const [i, row] of f.groups.entries()) {
+    const waitMs = (i * 137) % 39;
+    claims.set(i, { ...row, firstAt: new Date(waitMs).toISOString(), readyAt: new Date(0).toISOString() });
+    expected.push({ groupId: row.groupId, attempt: row.attempt, waitMs, scenarioId: undefined });
+  }
+  expected.sort((a, b) => b.waitMs - a.waitMs);
+  for (const n of [1, 2, 5, 50, 499, 501]) {
+    const out = read(n);
+    assert.deepEqual(out.slow, expected.slice(0, n));
+    assert.equal(out.slowOmitted, Math.max(0, 500 - n));
+  }
+  assert.equal(read(5, 'g7').slow[0].groupId, 'g7');
+  assert.equal(read().slow, undefined);
+});
+
+test('slow limit is brief timing only', t => {
+  for (const flags of [['timing'], ['report'], ['status', '--brief']]) {
+    assert.throws(() => runQuery([...flags, '--slow-limit=1']), /slow-limit/);
+  }
+  assert.deepEqual(coordinated(t).query('timing', '--brief', '--slow-limit=3').slow, []);
+});

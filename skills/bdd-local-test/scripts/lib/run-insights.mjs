@@ -205,7 +205,45 @@ function measure({ groupId, attempt, scenarioId, approvedAt, readyAt, lastPrereq
   return { groupId, attempt, scenarioId, approvedAt, readyAt, lastPrerequisite, firstAt, waitMs, state };
 }
 
-export function timings({ report, registry, entries, root, snapshot }, brief = false, groupId, stats = false, includePhases = false) {
+// Keep only the slowest N attempts. For ties the later attempt is evicted first.
+function slowest(limit) {
+  const heap = [];
+  let index = 0;
+  const less = (a, b) => a.waitMs < b.waitMs || (a.waitMs === b.waitMs && a.index > b.index);
+  return {
+    add({ groupId, attempt, waitMs, scenarioId }) {
+      if (heap.length === limit && waitMs <= heap[0].waitMs) return;
+      const row = { groupId, attempt, scenarioId, waitMs, index: index++ };
+      if (heap.length < limit) {
+        let i = heap.length;
+        while (i > 0) {
+          const parent = Math.floor((i - 1) / 2);
+          if (!less(row, heap[parent])) break;
+          heap[i] = heap[parent];
+          i = parent;
+        }
+        heap[i] = row;
+        return;
+      }
+      let i = 0;
+      while (2 * i + 1 < limit) {
+        let child = 2 * i + 1;
+        if (child + 1 < limit && less(heap[child + 1], heap[child])) child++;
+        if (!less(heap[child], row)) break;
+        heap[i] = heap[child];
+        i = child;
+      }
+      heap[i] = row;
+    },
+    rows() {
+      return heap.sort((a, b) => b.waitMs - a.waitMs || a.index - b.index)
+        .map(({ index, ...row }) => row);
+    },
+  };
+}
+
+export function timings({ report, registry, entries, root, snapshot }, brief = false, groupId, stats = false, includePhases = false, slowLimit) {
+  const slow = slowLimit ? slowest(slowLimit) : undefined;
   const waits = stats ? [] : undefined;
   const phases = includePhases ? { preparation: [], dispatch: [], execution: [] } : undefined;
   const { runId, approvedPlanSha256, groups, issue } = report;
@@ -248,6 +286,7 @@ export function timings({ report, registry, entries, root, snapshot }, brief = f
     }
     if (t.state === 'measured') {
       measured++;
+      slow?.add(t);
       waits?.push(t.waitMs);
       if (phases) {
         const { ready, approved, start, operation } = clock;
@@ -287,7 +326,8 @@ export function timings({ report, registry, entries, root, snapshot }, brief = f
     : !approvedAt || !first.approvedAt ? 'approval-missing' : undefined;
   const firstMs = firstGap ? null : firstTime - approvalTime;
   return { runId, approvedPlanSha256, ...(groupId !== undefined && { groupId }), issue, approvedAt, firstMs, ...(firstGap && { firstGap }), first, longest,
-    measured, missing, pending, ...(waits && { waitStats: waitStats(waits) }), ...(phases && {
+    measured, missing, pending, ...(slow && { slow: slow.rows(), slowOmitted: Math.max(0, measured - slowLimit) }),
+    ...(waits && { waitStats: waitStats(waits) }), ...(phases && {
       phaseStats: Object.fromEntries(Object.entries(phases).map(([name, samples]) =>
         [name, { count: samples.length, stats: waitStats(samples) }])) }), ...(attempts && { attempts }) };
 }
