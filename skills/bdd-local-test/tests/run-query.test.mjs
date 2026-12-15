@@ -1494,3 +1494,18 @@ test('batch handoff rejects invalid recipient limits before opening a run', () =
   assert.throws(() => runQuery([...args, '--affected-limit=1']), /needs/);
   assert.throws(() => runQuery([...args, '--needs', '--affected-limit=1', '--affected-limit=2']), /affected-limit/);
 });
+
+test('run discovery stats artifacts only at read and final verification and rejects directories', t => {
+  const f = fixture(t);
+  const file = path.join(f.folder(f.assignments[0]), 'result.json');
+  const stat = fs.lstatSync;
+  let calls = 0;
+  fs.lstatSync = (p, ...args) => {
+    if (p === file) calls++;
+    return stat(p, ...args);
+  };
+  try { f.inspect(); } finally { fs.lstatSync = stat; }
+  assert.equal(calls, 2);
+  fs.mkdirSync(file);
+  assert.throws(f.inspect, /regular file/);
+});

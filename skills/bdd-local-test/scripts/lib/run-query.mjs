@@ -50,16 +50,12 @@ function discover(root) {
     requireDirectory(folder);
     const file = path.join(folder, 'assignment.json');
     const result = path.join(folder, 'result.json');
-    for (const artifact of [file, result]) {
-      const info = stat(artifact);
-      if (info && !info.isFile()) throw Error('Invalid run artifact: ' + artifact);
-    }
     entries.push({ file, result, attempt, dir });
   }
   return entries;
 }
 
-function readSnapshot(file, plan, now, context, bytes, parsed) {
+function readSnapshot(file, plan, ids, now, context, bytes, parsed) {
   if (!bytes) return { reason: 'missing-observation' };
   const state = parsed ?? parseContractJson(bytes, file);
   context.coordination = state?.coordination;
@@ -72,7 +68,6 @@ function readSnapshot(file, plan, now, context, bytes, parsed) {
   const expires = timestamp(state.validUntil);
   if (!(observed <= now && now < expires)) return { reason: 'stale-observation' };
   const groups = new Map();
-  const ids = new Set(plan.groups.map(g => g.groupId));
   for (const row of state.groups) {
     if (!ids.has(row?.groupId) || groups.has(row.groupId)) throw Error('Unknown or duplicate observation group');
     if (row.readyResources !== undefined && (!Array.isArray(row.readyResources) ||
@@ -180,7 +175,8 @@ function schedule(plan, entries, snapshot, coordinated, checkTiming) {
     for (const r of a.resources) {
       const id = key(r.id);
       const existing = holders.get(id);
-      if (!existing || exclusiveResource(r)) holders.set(id, { groupId: a.groupId, exclusive: exclusiveResource(r) });
+      const exclusive = exclusiveResource(r);
+      if (!existing || exclusive) holders.set(id, { groupId: a.groupId, exclusive });
     }
   }
   for (const g of plan.groups) {
@@ -195,7 +191,7 @@ function schedule(plan, entries, snapshot, coordinated, checkTiming) {
       const previous = owners.get(id);
       if (previous && (previous.owner !== r.owner || previous.type !== r.type ||
           (r.type === 'service' && previous.version !== a.target.serviceVersion))) throw Error('Conflicting resource identity: ' + r.id);
-      owners.set(id, { ...r, version: a.target.serviceVersion });
+      if (!previous) owners.set(id, { owner: r.owner, type: r.type, version: a.target.serviceVersion });
     }
     // Lack of a live observation is not a release acknowledgement.
     if (!['waiting', 'ready'].includes(row.status) && !row.released) reserve(a);
@@ -246,6 +242,7 @@ function loadRun(dir, runId, runningGroup, initialState, requestedGroup) {
   const root = fs.realpathSync.native(dir);
   const files = discover(root);
   const entries = new Map();
+  const records = [];
   const snapshotFile = path.join(root, 'run-state.json');
   const snapshotBytes = initialState?.bytes ?? readBytes(snapshotFile);
   const initial = snapshotBytes && digest(snapshotBytes);
@@ -258,9 +255,9 @@ function loadRun(dir, runId, runningGroup, initialState, requestedGroup) {
         !path.isAbsolute(a.outputDir) || approvedRepoKey(a.outputDir) !== approvedRepoKey(file.dir)) {
       throw Error('Assignment identity, attempt or outputDir mismatch: ' + a.groupId);
     }
+    records.push(a);
     entries.set(a.groupId, { ...file, assignment: a, hash });
   }
-  const records = [...entries.values()].map(e => e.assignment);
   const planFile = path.join(root, 'approved-plan.json');
   const plan = loadApprovedPlan(stat(planFile) ? planFile : records[0]?.approvedPlan?.path ?? planFile);
   if (plan.runId !== runId) throw Error('Approved plan does not match --run-id');
@@ -271,7 +268,7 @@ function loadRun(dir, runId, runningGroup, initialState, requestedGroup) {
   }
   const issues = compareApprovedPlan(plan, records);
   checkDependencies(ids, records, issues);
-  const snapshot = readSnapshot(snapshotFile, plan, Date.now(), context, snapshotBytes, initialState?.snapshot);
+  const snapshot = readSnapshot(snapshotFile, plan, ids, Date.now(), context, snapshotBytes, initialState?.snapshot);
   const running = snapshot.groups?.get(runningGroup);
   if (running?.activity === 'running') running.activity = 'idle';
   let reason;
@@ -290,10 +287,15 @@ function loadRun(dir, runId, runningGroup, initialState, requestedGroup) {
     checkPlanBeforePublication(plan);
     const latest = discover(root);
     if (latest.length !== files.length || latest.some((item, i) => item.file !== files[i].file) ||
-        [...entries.values()].some(e => hashFile(e.file) !== e.hash || hashFile(e.result) !== e.resultHash) ||
-        initial !== hashFile(snapshotFile) || Date.now() >= snapshot.expires) {
+        Date.now() >= snapshot.expires) {
       throw Error('Run changed during query. Read again.');
     }
+    for (const e of entries.values()) {
+      if (hashFile(e.file) !== e.hash || hashFile(e.result) !== e.resultHash) {
+        throw Error('Run changed during query. Read again.');
+      }
+    }
+    if (initial !== hashFile(snapshotFile) || Date.now() >= snapshot.expires) throw Error('Run changed during query. Read again.');
   }
   for (const row of groups) {
     const entry = entries.get(row.groupId);
