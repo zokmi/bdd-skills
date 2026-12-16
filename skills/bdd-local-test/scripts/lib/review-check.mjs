@@ -35,10 +35,10 @@ function sourceLines(root, file) {
 function draftLayoutErrors(body) {
   const errors = [];
   const lines = body.split(/\r\n?|\n/).map(line => line.trim()).filter(Boolean);
-  const title = lines.indexOf('## 修正結果');
-  const firstItem = lines.findIndex(line => /^###\s+修正項目/.test(line));
+  const firstItem = lines.findIndex(line => /^(?:###|[-*])\s+修正項目\s*[^:]+:\s*\S/.test(line.normalize('NFKC')));
+  if (lines[0] !== '## 修正結果' || firstItem < 1) errors.push('body.layout');
   const summaryLabel = /^(?:#{1,6}\s+|[-*]\s+)?(?:\*\*)?(?:受測版本(?:及結果摘要)?|(?:測試|驗證)?結果摘要|測試環境)(?:\*\*)?(?:\s*[:：]|$)/;
-  if ((title >= 0 && firstItem > title + 1) || lines.some(line => summaryLabel.test(line))) {
+  if ((lines[0] === '## 修正結果' && firstItem > 1) || lines.some(line => summaryLabel.test(line))) {
     errors.push('body.testSummary');
   }
   if (lines.some(line => /^#{1,6}\s+其他資訊補充(?:\s+#+)?$/.test(line))) errors.push('body.chatSection');
