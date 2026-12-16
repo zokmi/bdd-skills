@@ -6,36 +6,44 @@ on:
     paths:
       - README.md
       - .github/workflows/translate-readme.yml
+      - tools/translate-readme*.mjs
   workflow_dispatch:
+    inputs:
+      full:
+        description: Re-translate all text, including reviewed translations
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
 concurrency:
-  group: translate-readme-main
+  group: translate-readme-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   translate:
-    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Check out main
+      - name: Check out the requested revision
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: main
           fetch-depth: 0
+          persist-credentials: false
+      - name: Install locked dependencies and test translation safeguards
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          node --test tools/translate-readme.test.mjs
       - name: Translate README into Traditional Chinese
-        uses: ikhsan3adi/markdown-translator@629de65807486cf6ad68605cd03728da7cc90fbd # v3.0.0
-        with:
-          FILES: README.md
-          LANG: zh-TW
-          IGNORE_PATTERN: '^(BDD Skills|English|繁體中文)$'
-          COMMIT: 'false'
-          PUSH: 'false'
-          INCREMENTAL: ${{ github.event_name != 'workflow_dispatch' }}
+        run: node tools/translate-readme.mjs ${{ inputs.full && '--full' || '' }}
+      - name: Preview changes on a non-main branch
+        if: github.ref != 'refs/heads/main'
+        run: git diff --stat -- README.zh-TW.md
       - name: Commit the Traditional Chinese README
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           git add -- README.zh-TW.md
@@ -43,9 +51,9 @@ jobs:
             exit 0
           fi
 
-          git fetch origin main
-          if ! git diff --quiet HEAD FETCH_HEAD -- README.md; then
-            echo 'A newer README is on main. Its workflow run will translate it.'
+          git -c credential.helper='!gh auth git-credential' fetch origin main
+          if ! git diff --quiet HEAD FETCH_HEAD -- README.md README.zh-TW.md; then
+            echo 'A newer README or translation is on main. Keeping the newer version.'
             exit 0
           fi
 
@@ -53,4 +61,4 @@ jobs:
             -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
             commit -m 'docs: update Traditional Chinese README' -- README.zh-TW.md
           git rebase FETCH_HEAD
-          git push origin HEAD:refs/heads/main
+          git -c credential.helper='!gh auth git-credential' push origin HEAD:refs/heads/main
