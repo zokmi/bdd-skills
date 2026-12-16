@@ -82,7 +82,12 @@ async function prepare(values, cwd) {
   const isolationId = 'bdd-cli-' + randomUUID().replaceAll('-', '');
   const configPath = path.join(output, isolationId + '.json');
   const config = {
-    browser: { browserName: 'chromium', isolated: true, launchOptions: { channel: 'chrome', args: preflight.isolated ? [preflight.chromiumArg] : [] } },
+    browser: {
+      browserName: 'chromium',
+      isolated: true,
+      launchOptions: { channel: 'chrome', args: preflight.isolated ? [preflight.chromiumArg] : [] },
+      contextOptions: { viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1 },
+    },
     outputDir: path.join(output, isolationId),
   };
   const status = 'configuration-only';
