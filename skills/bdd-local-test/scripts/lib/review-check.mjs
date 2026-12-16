@@ -6,6 +6,7 @@ import path from 'node:path';
 import { text } from 'node:stream/consumers';
 import { parseArgs } from 'node:util';
 import { requireUniqueReceiptOptions } from './receipt-options.mjs';
+import { hashAttachment } from './summary-evidence.mjs';
 
 const filled = value => typeof value === 'string' && Boolean(value.trim());
 const statuses = new Set(['FAIL', 'BLOCKED', 'UNVERIFIED', 'UNAVAILABLE']);
@@ -30,24 +31,52 @@ function sourceLines(root, file) {
   if (source) return fs.readFileSync(source, 'utf8').split(/\r?\n/);
 }
 
+// Check the template structure without treating business values in individual results as test counts.
+function draftLayoutErrors(body) {
+  const errors = [];
+  const lines = body.split(/\r\n?|\n/).map(line => line.trim()).filter(Boolean);
+  const title = lines.indexOf('## 修正結果');
+  const firstItem = lines.findIndex(line => /^###\s+修正項目/.test(line));
+  const summaryLabel = /^(?:#{1,6}\s+|[-*]\s+)?(?:\*\*)?(?:受測版本(?:及結果摘要)?|(?:測試|驗證)?結果摘要|測試環境)(?:\*\*)?(?:\s*[:：]|$)/;
+  if ((title >= 0 && firstItem > title + 1) || lines.some(line => summaryLabel.test(line))) {
+    errors.push('body.testSummary');
+  }
+  if (lines.some(line => /^#{1,6}\s+其他資訊補充(?:\s+#+)?$/.test(line))) errors.push('body.chatSection');
+  return errors;
+}
+
 // The reviewer verifies meaning. Bind their checks to the exact outgoing text and files.
-function draftItems(subject, bytes) {
-  const draft = JSON.parse(bytes.toString('utf8'));
+function draftItems(bytes) {
+  const draft = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
   if (![draft.issue, draft.body, draft.scope].every(filled) ||
       !['stage', 'final', 'correction'].includes(draft.phase) ||
       !Array.isArray(draft.items) || !draft.items.length || !draft.items.every(filled) ||
       new Set(draft.items).size !== draft.items.length || !Array.isArray(draft.attachments)) throw Error();
-  const root = fs.realpathSync.native(path.dirname(subject));
   const items = ['claims', 'counts', 'versions', 'coverage', 'layout', ...draft.items.map(id => 'item:' + id)];
   const names = new Set();
   for (const file of draft.attachments) {
-    if (!filled(file?.name) || !filled(file.path) || names.has(file.name)) throw Error();
+    if (!filled(file?.name) || !filled(file.path) || names.has(file.name) ||
+        typeof file.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(file.sha256)) throw Error();
     names.add(file.name);
-    const source = localFile(root, file.path);
-    if (!source || createHash('sha256').update(fs.readFileSync(source)).digest('hex') !== file.sha256) throw Error();
     items.push('attachment:' + file.name);
   }
-  return items;
+  return { items, attachments: draft.attachments, layoutErrors: draftLayoutErrors(draft.body) };
+}
+
+// Re-open files on every invocation. Multiple names for one file share only this pass.
+export function attachmentErrors(root, attachments) {
+  const digests = new Map(), errors = [];
+  for (const [i, file] of attachments.entries()) {
+    try {
+      const source = localFile(root, file.path);
+      if (!source) throw Error();
+      if (!digests.has(source)) digests.set(source, hashAttachment(source));
+      if (digests.get(source) !== file.sha256) errors.push('attachments[' + i + '].sha256');
+    } catch {
+      errors.push('attachments[' + i + '].unavailable');
+    }
+  }
+  return errors;
 }
 
 export function checkReviewFailures(receipt, root, version) {
@@ -120,11 +149,12 @@ export function checkReviewResult(receipt, root, expected) {
   }
   if (receipt.revision.head !== revision.head || receipt.revision.dirtySha256 !== revision.dirtySha256) errors.push('revision');
   const ids = new Map(), items = new Set(), matched = new Set();
+  const findings = [], missingItemIndexes = [];
   const counts = { passed: 0, failed: 0, blocked: 0 };
   const failures = receipt.reviewFailures;
   for (const [i, row] of failures.entries()) {
     if (ids.has(row.findingId) || row.gate !== gate) errors.push('reviewFailures[' + i + '].identity');
-    ids.set(row.findingId, row);
+    ids.set(row.findingId, i);
   }
   if (failures.length) {
     const rows = failures.map(row => ({ ...row, version: revision.head }));
@@ -137,46 +167,63 @@ export function checkReviewResult(receipt, root, expected) {
     const passed = check.status === 'PASS';
     counts[passed ? 'passed' : check.status === 'FAIL' ? 'failed' : 'blocked']++;
     if (passed !== !check.findingIds.length) errors.push(field + '.status');
+    const failureIndexes = passed ? null : [];
     for (const id of check.findingIds) {
-      const row = ids.get(id);
+      const index = ids.get(id);
+      const row = failures[index];
       if (!row || row.item !== check.item || row.status !== check.status || matched.has(id)) errors.push(field + '.findingIds');
+      else failureIndexes?.push(index);
       matched.add(id);
     }
+    if (!passed) findings.push({ checkIndex: i, status: check.status, failureIndexes });
   }
   for (const id of ids.keys()) if (!matched.has(id)) errors.push('reviewFailures.unmatched');
-  for (const id of expected.items ?? []) if (!items.has(id)) errors.push('checks.missing');
+  for (const [i, id] of (expected.items ?? []).entries()) {
+    if (!items.has(id)) missingItemIndexes.push(i);
+  }
+  if (missingItemIndexes.length) errors.push('checks.missing');
   const verdict = counts.failed ? 'FAIL' : counts.blocked ? 'BLOCKED' : 'PASS';
   if (receipt.verdict !== verdict && !(verdict === 'BLOCKED' &&
       ['UNAVAILABLE', 'UNVERIFIED'].includes(receipt.verdict) &&
       receipt.checks.some(c => c.status === receipt.verdict))) errors.push('verdict');
   const valid = errors.length === 0;
   return { valid, eligibleToProceed: valid && verdict === 'PASS', verdict: receipt.verdict, counts,
+    ...(missingItemIndexes.length && { missingItemIndexes }),
+    ...(valid && findings.length && { findings }),
     nextAction: !valid ? 'correct-receipt' : counts.failed ? 'fix-and-review' : counts.blocked ? 'resolve-blocker' : 'proceed',
     errors };
 }
 
 export async function reviewCheck(args) {
   let result;
+  let stage = 'arguments';
   try {
     const string = { type: 'string' };
     const options = { repo: string, version: string, subject: string, gate: string, 'run-id': string, attempt: string };
     const { values, tokens } = parseArgs({ args, tokens: true, options });
     requireUniqueReceiptOptions(tokens, Object.keys(options));
     if (!filled(values.repo) || process.stdin.isTTY) throw Error();
+    stage = 'workspace';
     const root = fs.realpathSync.native(values.repo);
     if (!fs.statSync(root).isDirectory()) throw Error();
+    stage = 'receipt.json';
     const receipt = JSON.parse(await text(process.stdin));
+    stage = 'arguments';
     if (values.version !== undefined) {
       if (!filled(values.version) || receipt?.contractVersion !== undefined || Object.keys(values).length !== 2) throw Error();
       result = checkReviewFailures(receipt, root, values.version);
     } else {
       const { subject, gate, attempt } = values;
       if (![subject, gate, values['run-id']].every(filled) || !/^[1-9]\d*$/.test(attempt ?? '') ||
-          !Number.isSafeInteger(Number(attempt)) || !fs.lstatSync(subject).isFile()) throw Error();
+          !Number.isSafeInteger(Number(attempt))) throw Error();
+      stage = 'subject.unavailable';
+      if (!fs.lstatSync(subject).isFile()) throw Error();
       const runId = values['run-id'];
+      stage = 'revision.unavailable';
       const revision = captureApprovedRevision(root);
-      let subjectSha256, items;
+      let subjectSha256, items, attachments, layoutErrors;
       if (gate === 'execution-scope') {
+        stage = 'plan.invalid';
         const { loadApprovedPlan, approvedRepoKey } = await import('./parallel-plan.mjs');
         const plan = loadApprovedPlan(subject);
         const groups = plan.groups.filter(g => approvedRepoKey(g.repo) === root);
@@ -187,15 +234,31 @@ export async function reviewCheck(args) {
         subjectSha256 = plan.reference.sha256;
         items = groups.flatMap(scopeItems);
       } else {
+        stage = 'subject.unavailable';
         const bytes = fs.readFileSync(subject);
         subjectSha256 = createHash('sha256').update(bytes).digest('hex');
-        if (gate === 'issue-reply-draft') items = draftItems(subject, bytes);
+        if (gate === 'issue-reply-draft' && receipt?.subjectSha256 === subjectSha256) {
+          stage = 'draft.invalid';
+          ({ items, attachments, layoutErrors } = draftItems(bytes));
+        }
       }
+      stage = 'review.invalid';
       result = checkReviewResult(receipt, root, { subjectSha256, runId, gate, attempt: Number(attempt), revision, items });
+      if (layoutErrors?.length && result.eligibleToProceed) {
+        result = { ...result, valid: false, eligibleToProceed: false, errors: layoutErrors, nextAction: 'fix-and-review' };
+      }
+      if (attachments?.length && result.valid) {
+        stage = 'attachments.unavailable';
+        const errors = attachmentErrors(fs.realpathSync.native(path.dirname(subject)), attachments);
+        if (errors.length) {
+          console.log(JSON.stringify({ ...result, valid: false, eligibleToProceed: false, errors, nextAction: 'recheck-attachments' }));
+          return 2;
+        }
+      }
     }
   } catch {
     // Never echo untrusted source snippets or the JSON parser's input context.
-    result = { valid: false, errors: ['Expected JSON on stdin, --repo DIR and --subject FILE --gate NAME --run-id ID --attempt N or legacy --version ID'] };
+    result = { valid: false, eligibleToProceed: false, errors: [stage], nextAction: 'check-input' };
     console.log(JSON.stringify(result));
     return 2;
   }

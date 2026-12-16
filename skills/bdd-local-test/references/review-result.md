@@ -11,3 +11,5 @@ node "<skill 目錄>/scripts/bdd.mjs" review-check --repo "<工作區>" --subjec
 ```
 
 僅 valid、eligibleToProceed 皆 true 且已人工核實獨立性、條號、原件、因果與授權才放行。exit 0 含合法失敗回執，1 退補，2 查輸入及環境。主代理只交 verdict、counts、nextAction、原件位置，需修正才讀對應 findingId。舊 --version 模式不產生放行許可。
+
+未通過的有效回執以 `findings[].checkIndex`、`status` 和 `failureIndexes` 定位同份原件的 checks 與 reviewFailures。先依索引查阻塞和必修，再核對實際檔案。缺項時 `missingItemIndexes` 對應派工要求的順序，不是已交回的 checks 順序。這些索引皆從零起算，重審後不能跨 attempt 沿用。

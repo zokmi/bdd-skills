@@ -18,7 +18,7 @@ import { copyEmptyGitDir } from './empty-git-fixture.mjs';
 import { runCli } from '../scripts/bdd.mjs';
 import { checkRelease } from '../../../tools/check-release.mjs';
 import { checkSkillFiles } from '../../../tools/check-skill-files.mjs';
-import { checkReviewFailures } from '../scripts/lib/review-check.mjs';
+import { attachmentErrors, checkReviewFailures } from '../scripts/lib/review-check.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
 const compatibilityCli = fileURLToPath(new URL('../scripts/bdd.cjs', import.meta.url));
@@ -748,6 +748,28 @@ test('review result CLI separates validity from permission and binds the actual 
   assert.deepEqual(check(1).errors, ['revision']);
 });
 
+test('draft checks stream a shared attachment once per pass and locate all invalid references', async t => {
+  const { createHash } = await import('node:crypto');
+  const { root } = reviewExample(t);
+  const bytes = Buffer.alloc(3 * 1024 * 1024 + 1, 17);
+  const file = path.join(root, 'proof.bin');
+  fs.writeFileSync(file, bytes);
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  const refs = Array.from({ length: 8 }, (_, i) => ({ name: 'p' + i, path: 'proof.bin', sha256 }));
+  const open = t.mock.method(fs, 'openSync');
+  const read = t.mock.method(fs, 'readSync');
+  assert.deepEqual(attachmentErrors(root, refs), []);
+  assert.equal(open.mock.callCount(), 1);
+  assert.ok(read.mock.calls.every(call => call.arguments[1].length <= 1024 * 1024));
+  open.mock.restore();
+  read.mock.restore();
+  bytes[bytes.length - 1]++;
+  fs.writeFileSync(file, bytes);
+  fs.writeFileSync(path.join(root, 'empty.bin'), '');
+  assert.deepEqual(attachmentErrors(root, [refs[0], { path: '../outside' }, { path: 'empty.bin' }, { path: 'missing' }]),
+    ['attachments[0].sha256', 'attachments[1].unavailable', 'attachments[2].unavailable', 'attachments[3].unavailable']);
+});
+
 test('issue-reply-draft requires evidence, counts and version reviews before delivery', async t => {
   const { captureApprovedRevision } = await import('../scripts/lib/approved-revision.mjs');
   const { createHash } = await import('node:crypto');
@@ -760,7 +782,7 @@ test('issue-reply-draft requires evidence, counts and version reviews before del
   const image = path.join(root, '.git', 'proof.png');
   fs.writeFileSync(image, 'masked');
   const draft = { issue: 'new/7384', scope: 'feedback', phase: 'stage', items: ['7.1'],
-    body: 'Filtered tests 703. A 183 + B 49 = 232 rows. Prior regression not rerun.',
+    body: '## 修正結果\n\n### 修正項目 7.1：報名人數限制\n\n結果：已修正。報名滿 100 人後，按鈕顯示「已額滿」。',
     attachments: [{ name: 'proof.png', path: 'proof.png', sha256: hash('masked') }] };
   fs.writeFileSync(subject, JSON.stringify(draft));
   const gate = 'issue-reply-draft';
@@ -775,8 +797,33 @@ test('issue-reply-draft requires evidence, counts and version reviews before del
     return JSON.parse(out.stdout);
   }
   assert.equal(check(receipt, 0).eligibleToProceed, true);
+  const summary = '受測版本：feature/7384（程式 a1b2c3d）';
+  const chat = '\r\n\r\n### 其他資訊補充\r\n僅供對話';
+  for (const [phase, body, errors] of [
+    ['stage', summary + '\n7.1 已修正。', ['body.testSummary']],
+    ['final', draft.body.replace('## 修正結果', '## 修正結果\r\n\r\n本機 BDD 實測 12 個情境，全數通過。'), ['body.testSummary']],
+    ['correction', '### 受測版本及結果摘要\n' + draft.body, ['body.testSummary']],
+    ['stage', draft.body + chat, ['body.chatSection']],
+    ['final', draft.body + '\n### 其他資訊補充  ', ['body.chatSection']],
+    ['correction', draft.body + '\n## 其他資訊補充 ##', ['body.chatSection']],
+    ['final', draft.body.replace('## 修正結果', '## 修正結果\n' + summary) + chat, ['body.testSummary', 'body.chatSection']],
+  ]) {
+    const bytes = JSON.stringify({ ...draft, phase, body });
+    fs.writeFileSync(subject, bytes);
+    const rejected = check({ ...receipt, subjectSha256: hash(bytes) }, 1);
+    assert.equal(rejected.eligibleToProceed, false);
+    assert.deepEqual(rejected.errors, errors);
+    assert.equal(rejected.nextAction, 'fix-and-review');
+    assert.doesNotMatch(JSON.stringify(rejected), /feature\/7384|a1b2c3d|僅供對話/);
+  }
+  const inline = JSON.stringify({ ...draft, body: '7.1 頁面顯示「受測版本」和「其他資訊補充」欄位。匯出未驗證。' });
+  fs.writeFileSync(subject, inline);
+  assert.equal(check({ ...receipt, subjectSha256: hash(inline) }, 0).eligibleToProceed, true);
+  fs.writeFileSync(subject, JSON.stringify(draft));
   for (const omitted of receipt.checks) {
-    assert.deepEqual(check({ ...receipt, checks: receipt.checks.filter(c => c !== omitted) }, 1).errors, ['checks.missing']);
+    const result = check({ ...receipt, checks: receipt.checks.filter(c => c !== omitted) }, 1);
+    assert.deepEqual(result.errors, ['checks.missing']);
+    assert.deepEqual(result.missingItemIndexes, [receipt.checks.indexOf(omitted)]);
   }
   for (const [item, actual] of [['claims', 'Unrecorded full-suite failure'], ['counts', 'Unverified setup rows'],
     ['versions', 'Prior run counted as current']]) {
@@ -786,13 +833,24 @@ test('issue-reply-draft requires evidence, counts and version reviews before del
     failed.reviewFailures.push({ gate, item, actual, status: 'FAIL', findingId: 'F', kind: 'artifact',
       basis: 'report', expected: 'recorded result', reason: 'unsupported', fix: 'correct draft',
       codeEvidence: null, artifactEvidence: 'draft.json', evidenceGap: 'no source output' });
-    assert.equal(check(failed, 0).eligibleToProceed, false);
+    const rejected = check(failed, 0);
+    assert.equal(rejected.eligibleToProceed, false);
+    assert.deepEqual(rejected.findings, [{ checkIndex: failed.checks.findIndex(c => c.item === item),
+      status: 'FAIL', failureIndexes: [0] }]);
+    assert.ok(!JSON.stringify(rejected).includes(actual));
   }
   fs.writeFileSync(subject, JSON.stringify({ ...draft, body: 'All passed' }));
   assert.deepEqual(check(receipt, 1).errors, ['subjectSha256']);
   fs.writeFileSync(subject, JSON.stringify(draft));
   fs.writeFileSync(image, 'replacement');
-  assert.equal(check(receipt, 2).valid, false);
+  const changed = check(receipt, 2);
+  assert.equal(changed.eligibleToProceed, false);
+  assert.deepEqual(changed.errors, ['attachments[0].sha256']);
+  assert.doesNotMatch(JSON.stringify(changed), /replacement|proof.png|703/);
+  fs.unlinkSync(image);
+  assert.deepEqual(check(receipt, 2).errors, ['attachments[0].unavailable']);
+  fs.writeFileSync(subject, JSON.stringify({ ...draft, body: 'unreviewed' }));
+  assert.deepEqual(check(receipt, 1).errors, ['subjectSha256']);
 });
 
 test('review result binds every finding to its gate, item and disposition', async t => {
