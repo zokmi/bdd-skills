@@ -799,10 +799,16 @@ test('issue-reply-draft requires evidence, counts and version reviews before del
   assert.equal(check(receipt, 0).eligibleToProceed, true);
   const summary = '受測版本：feature/7384（程式 a1b2c3d）';
   const chat = '\r\n\r\n### 其他資訊補充\r\n僅供對話';
+  const compact = '- 修正項目 7.1：頁面顯示「受測版本」和「其他資訊補充」欄位。匯出未驗證。';
   for (const [phase, body, errors] of [
-    ['stage', summary + '\n7.1 已修正。', ['body.testSummary']],
+    ['stage', compact, ['body.layout']],
+    ['final', '7.1 已修正。報名額滿時按鈕停用。', ['body.layout']],
+    ['correction', '更正說明\n## 修正結果\n' + compact, ['body.layout']],
+    ['stage', '## 修正結果\n7.1 已修正。報名額滿時按鈕停用。', ['body.layout']],
+    ['final', '## 修正結果\n', ['body.layout']],
+    ['stage', '## 修正結果\n' + summary + '\n' + compact, ['body.testSummary']],
     ['final', draft.body.replace('## 修正結果', '## 修正結果\r\n\r\n本機 BDD 實測 12 個情境，全數通過。'), ['body.testSummary']],
-    ['correction', '### 受測版本及結果摘要\n' + draft.body, ['body.testSummary']],
+    ['correction', '### 受測版本及結果摘要\n' + draft.body, ['body.layout', 'body.testSummary']],
     ['stage', draft.body + chat, ['body.chatSection']],
     ['final', draft.body + '\n### 其他資訊補充  ', ['body.chatSection']],
     ['correction', draft.body + '\n## 其他資訊補充 ##', ['body.chatSection']],
@@ -816,7 +822,7 @@ test('issue-reply-draft requires evidence, counts and version reviews before del
     assert.equal(rejected.nextAction, 'fix-and-review');
     assert.doesNotMatch(JSON.stringify(rejected), /feature\/7384|a1b2c3d|僅供對話/);
   }
-  const inline = JSON.stringify({ ...draft, body: '7.1 頁面顯示「受測版本」和「其他資訊補充」欄位。匯出未驗證。' });
+  const inline = JSON.stringify({ ...draft, body: '## 修正結果\r\n\r\n' + compact });
   fs.writeFileSync(subject, inline);
   assert.equal(check({ ...receipt, subjectSha256: hash(inline) }, 0).eligibleToProceed, true);
   fs.writeFileSync(subject, JSON.stringify(draft));
