@@ -130,6 +130,28 @@ test('an engineering-only batch binds its check, actual result, evidence and ver
   assert.deepEqual(brief.nonPassing, [{ groupId: f.group.groupId, result: resultFile,
     items: [{ kind: 'engineering', path: check.path, id: check.id, status: 'failed' }] }]);
   assert.equal(brief.omitted, undefined);
+  const codeEvidence = { path: 'src/amount.txt', line: 1, snippet: '42' };
+  const failureDetails = { category: 'output', reason: 'wrong format', reproduction: ['read amount'],
+    rootCauseStatus: 'confirmed', codeEvidence, nextAction: 'inspect generator' };
+  const checkFailure = evidence => {
+    save(resultFile, { ...result, contractVersion: 2, engineeringChecks: [
+      { ...observed, status: 'failed', evidence, failureDetails },
+    ] });
+    return summarize([f.assignedFile], path.join(f.temp, 'failure-check'));
+  };
+  fs.writeFileSync(path.join(output, 'empty.txt'), '');
+  assert.match(checkFailure(['empty.txt']).issues.join('\n'), /Empty/);
+  const verified = checkFailure(observed.evidence);
+  assert.deepEqual(verified.issues, []);
+  assert.deepEqual(verified.engineeringChecks[0].diagnostic,
+    { resultPointer: '/engineeringChecks/0', evidenceCount: 1, rootCauseStatus: 'confirmed' });
+  codeEvidence.snippet = 'private wrong source';
+  const mismatch = checkFailure(observed.evidence);
+  assert.equal(mismatch.counts.failed, 0);
+  assert.match(mismatch.issues.join('\n'), /engineeringChecks\/0.*codeEvidence/);
+  assert.doesNotMatch(JSON.stringify(mismatch), /private wrong source/);
+  codeEvidence.path = '../outside';
+  assert.match(checkFailure(observed.evidence).issues.join('\n'), /codeEvidence/);
   save(verificationFile, { rounds: [record] });
   const endpoint = 'http://localhost:4200';
   save(f.assignedFile, { ...assignment, environment: { ...assignment.environment, uiUrl: endpoint } });

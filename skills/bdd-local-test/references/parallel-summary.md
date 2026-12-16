@@ -8,7 +8,7 @@
 
 ## Schema 與唯讀彙整
 
-需 Node.js、Git。[assignment](../schemas/assignment.schema.json)、[result](../schemas/result.schema.json)、[resource-release](../schemas/resource-release.schema.json) 為自包含 draft 2020-12 Schema。[核准清單 Schema](../schemas/approved-plan.schema.json) 共用派工情境欄位，`parallel-plan`、`parallel-summary` 使用內附驗證器。
+[assignment](../schemas/assignment.schema.json)、[result](../schemas/result.schema.json)、[resource-release](../schemas/resource-release.schema.json) 為自包含 draft 2020-12 Schema。[核准清單 Schema](../schemas/approved-plan.schema.json) 共用派工情境欄位，`parallel-plan`、`parallel-summary` 使用內附驗證器。
 
 每組只傳採用的 attempt，讀核准清單、派工檔、同目錄 `result.json` 及引用紀錄與證據。`--output-dir` 須為新目錄且與各組輸出互不包含。新建寫 `summary.json`、`SUMMARY.md`。已有原件只傳路徑、雜湊與查詢選項，勿重建。
 
@@ -26,7 +26,7 @@ node $cli parallel-summary --brief --plan $plan @assignmentArgs --output-dir ./s
 | --- | --- |
 | 送審 | 結束碼 0 僅表採納。查 `--brief` 的 `eligibleForReview` 與 `counts`。 |
 | 診斷 | 結束碼 1 時，`issueCount` 一筆讀 `firstIssue`，多筆讀 `SUMMARY.md` 的 `## Adoption issues` 至檔尾。結束碼 2 查 stderr。 |
-| 複測 | 採納通過後讀 `nonPassing` 各組 `result` 與 `items`，依 `groupId`、`kind`、`feature` 或工程 `path`、`id`、`status` 定位。預設最多三項，`omitted` 為餘數。須全列才用 `--all-non-passing`。 |
+| 複測 | 按 `nonPassing` 的組別、result、items 查[異常原件](failure-details.md#定位-v2-異常)。預設最多三項，`omitted` 為餘數。須全列才用 `--all-non-passing`。 |
 | 已有回執 | 核對 `runId`，從 `summaryPath` 取 `issues` 或按 `status` 篩 `scenarios`、`engineeringChecks`，免重跑。需完整 stdout 才省略精簡選項。 |
 
 新派工須覆蓋核准範圍。缺組、歷史派工或採納失敗查[異常處理](summary-diagnostics.md)。持有回執需分組或按狀態取回時用[分頁查詢](summary-pages.md)。

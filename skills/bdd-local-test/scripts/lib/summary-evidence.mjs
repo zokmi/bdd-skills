@@ -106,6 +106,12 @@ function readObserved({ file, stat }, read) {
   } finally { fs.closeSync(fd); }
 }
 
+export function hashAttachment(file) {
+  const stat = fs.lstatSync(file, { bigint: true });
+  if (!stat.isFile() || !stat.size) throw new Error('Invalid attachment');
+  return readObserved({ file, stat }, sha256File).toLowerCase();
+}
+
 export function evidenceChecker(root) {
   return groupEvidenceChecker(root, { forSummary: false }).check;
 }

@@ -285,17 +285,58 @@ function indexResults(a, r, round, recorded) {
   return { scenarios: results, engineering };
 }
 
-function checkResults({ root, result, repo, head, recorded, index }, historicalFeatures) {
-  const { check, recheck } = groupEvidenceChecker(root);
-  for (const s of result.scenarios) {
-    if (historicalFeatures) {
-      checkScenarioIds(historicalFeatures(repo, head, s.feature, recorded.get(s)), [s.id], s.feature);
+function verifyCitations(repo, head, citations) {
+  if (!citations.size) return;
+  // Read only the committed blobs, even when the checkout has since moved on.
+  const { blobs, modes, sizes } = treeEntriesAt(repo, head, new Set(citations.keys()), { includeSizes: true });
+  const entries = new Map();
+  for (const [file, references] of citations) {
+    if (!['100644', '100755'].includes(modes[file])) throw new Error(references[0].pointer + '/failureDetails/codeEvidence is not a regular file');
+    const oid = blobs[file];
+    if (!entries.has(oid)) entries.set(oid, { oid, size: sizes[file], references: [] });
+    const entry = entries.get(oid);
+    for (const reference of references) entry.references.push(reference);
+  }
+  for (const { oid, bytes } of readGitBlobs(repo, entries.values())) {
+    const lines = new TextDecoder('utf8', { fatal: true }).decode(bytes).split(/\r?\n/);
+    for (const { pointer, evidence } of entries.get(oid).references) {
+      if (lines[evidence.line - 1]?.trim() !== evidence.snippet.trim()) {
+        throw new Error(pointer + '/failureDetails/codeEvidence differs from the recorded commit');
+      }
     }
-    for (const reference of s.evidence) check(reference, s.status === 'passed' || (result.contractVersion === 2 && s.status === 'failed'));
   }
-  for (const item of result.engineeringChecks ?? []) {
-    for (const reference of item.evidence) check(reference, item.status === 'passed' || (result.contractVersion === 2 && item.status === 'failed'));
+}
+
+function checkResults({ root, result, repo, head, recorded, index, dirty }, historicalFeatures) {
+  const { check, recheck } = groupEvidenceChecker(root);
+  const citations = new Map();
+  for (const field of ['scenarios', 'engineeringChecks']) {
+    for (const [i, row] of (result[field] ?? []).entries()) {
+      if (field === 'scenarios' && historicalFeatures) {
+        checkScenarioIds(historicalFeatures(repo, head, row.feature, recorded.get(row)), [row.id], row.feature);
+      }
+      const strictFailure = result.contractVersion === 2 && row.status === 'failed';
+      for (const reference of row.evidence) {
+        try { check(reference, row.status === 'passed' || strictFailure); }
+        catch (error) {
+          if (!strictFailure) throw error;
+          throw new Error('/' + field + '/' + i + '/evidence: ' + error.message.replace('Empty passing evidence', 'Empty failure evidence'));
+        }
+      }
+      if (result.contractVersion !== 2 || row.status === 'passed') continue;
+      const pointer = '/' + field + '/' + i;
+      row.diagnostic = { resultPointer: pointer, evidenceCount: row.evidence.length,
+        rootCauseStatus: strictFailure ? row.failureDetails.rootCauseStatus : null };
+      if (!strictFailure || row.failureDetails.rootCauseStatus !== 'confirmed') continue;
+      const evidence = row.failureDetails.codeEvidence;
+      const file = evidence.path;
+      if (dirty || /[\\:\x00-\x1f]/.test(file) || file.split('/').some(part => !part || part === '.' || part === '..') ||
+          /[\r\n]/.test(evidence.snippet)) throw new Error(pointer + '/failureDetails/codeEvidence cannot be verified');
+      if (!citations.has(file)) citations.set(file, []);
+      citations.get(file).push({ pointer, evidence });
+    }
   }
+  verifyCitations(repo, head, citations);
   recheck();
   return index;
 }
@@ -319,7 +360,8 @@ function prepareGroupResults(root, a, group, issues, versions, { repo, repoId },
   let result;
   try {
     const file = artifact(root, path.relative(root, resultPath), true);
-    result = live ? parseContract(live.bytes, file, 'result') : readContract(file, 'result');
+    const bytes = live ? live.bytes : fs.readFileSync(file);
+    result = parseContract(bytes, file, 'result');
     if (live) live.resultVersion = result.contractVersion;
     if (live) live.released = result.resourceStates.every(r => r.released);
     for (const field of ['runId', 'groupId', 'attempt']) {
@@ -327,14 +369,19 @@ function prepareGroupResults(root, a, group, issues, versions, { repo, repoId },
     }
     if (result.approvedPlanSha256 !== a.approvedPlan?.sha256) throw new Error('Result approved plan digest differs from assignment');
     group.result = resultPath;
+    // Live queries already hash the supplied bytes and don't publish summary pages.
+    if (!live && result.contractVersion === 2 && [result.scenarios, result.engineeringChecks].some(rows => rows?.some(row => row.status !== 'passed'))) {
+      group.resultSha256 = createHash('sha256').update(bytes).digest('hex');
+      group.roundIndex = result.verification?.roundIndex;
+    }
   } catch (err) {
     issues.push(a.groupId + ': ' + err.message);
     return null;
   }
   const complete = result.taskStatus === 'completed' && !result.blockers.length;
   if (!complete) issues.push(a.groupId + ': Task incomplete or unresolved blockers');
-  const { scenarios, engineeringChecks } = result;
-  const prepared = { root, repo, complete, result: { scenarios, engineeringChecks } };
+  const { contractVersion, scenarios, engineeringChecks } = result;
+  const prepared = { root, repo, complete, result: { contractVersion, scenarios, engineeringChecks } };
   try {
     const round = verificationRound(root, a, result, repo, approvedRevision, queries);
     group.version = { repo: round.repo, head: round.head, serviceVersion: result.execution.serviceVersion };
@@ -345,6 +392,7 @@ function prepareGroupResults(root, a, group, issues, versions, { repo, repoId },
     // Reject inconsistent counts and coverage before adding paths to a shared
     // historical read or opening evidence. Keep only the validated row index.
     prepared.head = round.head;
+    prepared.dirty = Boolean(round.revision?.dirtySha256);
     prepared.recorded = recordedScenarios(round, result.scenarios);
     prepared.index = indexResults(a, result, round, prepared.recorded);
     artifact(root, result.artifacts.report);
@@ -449,7 +497,9 @@ function collectSummary(assignments, destination, planFile, queries, reviewed, l
     for (const check of a.engineeringChecks ?? []) {
       const planned = approved?.checks.get(check.id);
       if (bound && plan.scope === 'batch' && planned && isDeepStrictEqual(check, planned.check)) {
-        planned.row.status = engineering.get(check.id)?.status ?? 'not-run';
+        const actual = engineering.get(check.id);
+        planned.row.status = actual?.status ?? 'not-run';
+        if (actual?.diagnostic) planned.row.diagnostic = actual.diagnostic;
       } else {
         issues.push('Engineering check differs from approved batch: ' + a.groupId + '/' + check.id);
       }
@@ -464,19 +514,22 @@ function collectSummary(assignments, destination, planFile, queries, reviewed, l
         if (!plan) continue;
       }
       seen.add(id);
-      let status = 'not-run';
+      let status = 'not-run', diagnostic;
       const actual = results.get(id);
       if (!actual) issues.push('Missing or unacceptable scenario result: ' + a.groupId + '/' + label(s));
       else if (plan?.scope === 'batch' && (actual.feature !== s.feature || actual.id !== s.id)) {
         issues.push('Result path or ID differs from the batch assignment: ' + label(actual));
       }
       else if (actual.kind !== s.kind) issues.push('Scenario kind mismatch: ' + label(s));
-      else status = actual.status;
+      else ({ status, diagnostic } = actual);
       if (!plan) {
-        scenarios.push({ groupId: a.groupId, repo: a.repo, ...s, status });
+        scenarios.push({ groupId: a.groupId, repo: a.repo, ...s, status, ...(diagnostic && { diagnostic }) });
       } else if (bound) {
         const row = approved.rows.get(id);
-        if (row && sameApprovedScenario(row, s, plan.scope === 'batch')) row.status = status;
+        if (row && sameApprovedScenario(row, s, plan.scope === 'batch')) {
+          row.status = status;
+          if (diagnostic) row.diagnostic = diagnostic;
+        }
       }
     }
     for (const [id, s] of results) if (!assigned.has(id)) issues.push('Unexpected result scenario: ' + label(s));

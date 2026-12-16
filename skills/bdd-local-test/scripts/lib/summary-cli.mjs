@@ -5,6 +5,16 @@ import path from 'node:path';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 export const statusFields = { passed: 'passed', failed: 'failed', blocked: 'blocked', 'not-run': 'notRun' };
 export const counts = () => ({ passed: 0, failed: 0, blocked: 0, 'not-run': 0 });
+
+function resultSource(group, source) {
+  group.result = source.result;
+  if (source.resultSha256) {
+    group.resultSha256 = source.resultSha256;
+    group.roundIndex = source.roundIndex;
+    group.attempt = source.attempt;
+  }
+}
+
 export function briefSummary(summary, dir, allNonPassing, { offset = 0, limit: size = 3, status: filter, selected, matches, sources } = {}) {
   const { runId, eligibleForReview, counts, issues } = summary;
   const brief = {
@@ -33,16 +43,22 @@ export function briefSummary(summary, dir, allNonPassing, { offset = 0, limit: s
         groups.set(groupId, group);
         brief.nonPassing.push(group);
       }
-      group.items.push(feature ? { kind, feature, id, status } : { kind: 'engineering', path: sourcePath, id, status });
+      const item = feature ? { kind, feature, id, status } : { kind: 'engineering', path: sourcePath, id, status };
+      if (row.diagnostic) {
+        const { resultPointer, evidenceCount, rootCauseStatus } = row.diagnostic;
+        item.diagnostic = { resultPointer, evidenceCount, rootCauseStatus };
+      }
+      group.items.push(item);
       if (++shown === limit) break;
     }
     if (shown === limit) break;
   }
   if (sources) {
     for (const [id, group] of groups) {
-      const file = sources.get(id)?.result;
+      const source = sources.get(id);
+      const file = source?.result;
       if (typeof file !== 'string' || !file.trim()) throw new Error('Missing result path for ' + id);
-      group.result = file;
+      resultSource(group, source);
     }
     return brief;
   }
@@ -51,7 +67,7 @@ export function briefSummary(summary, dir, allNonPassing, { offset = 0, limit: s
     const id = source.groupId;
     const group = groups.get(id);
     if (!group) continue;
-    group.result = source.result;
+    resultSource(group, source);
     groups.delete(id);
     if (!groups.size) break;
   }

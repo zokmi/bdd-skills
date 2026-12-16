@@ -164,6 +164,36 @@ test('parallel summary checks masking hashes and verification rounds, deduplicat
   assert.equal(failed.eligibleForReview, false);
   assert.equal(failed.counts.failed, 1);
   assert.deepEqual(failed.issues, []);
+  const failureDetails = { category: 'business-rule', reason: 'private reason', reproduction: ['private input'],
+    rootCauseStatus: 'unconfirmed', codeEvidence: null, nextAction: 'check logs' };
+  const v2 = { ...r, contractVersion: 2, scenarios: [{ ...r.scenarios[0], status: 'failed', failureDetails }] };
+  const submit = reference => {
+    v2.scenarios[0].evidence = [reference];
+    json(resultPath, v2);
+    return summarize([assignment], path.join(temp, 'failure-check'));
+  };
+  fs.writeFileSync(path.join(group, 'empty.txt'), '');
+  fs.writeFileSync(path.join(evidence, 'unmasked.png'), 'private screenshot');
+  for (const [file, reason] of [['empty.txt', /Empty/], ['evidence/unmasked.png', /Invalid image masking/]]) {
+    const invalid = submit(file);
+    assert.match(invalid.issues.join('\n'), reason);
+    assert.equal(invalid.counts.failed, 0);
+    assert.equal(invalid.counts['not-run'], 1);
+  }
+  const adopted = submit(image);
+  assert.deepEqual(adopted.issues, []);
+  const indexed = briefSummary(adopted, temp, false).nonPassing[0];
+  assert.equal(indexed.resultSha256, createHash('sha256').update(fs.readFileSync(resultPath)).digest('hex'));
+  assert.equal(indexed.roundIndex, 0);
+  assert.equal(indexed.attempt, a.attempt);
+  assert.deepEqual(indexed.items[0].diagnostic,
+    { resultPointer: '/scenarios/0', evidenceCount: 1, rootCauseStatus: 'unconfirmed' });
+  assert.doesNotMatch(JSON.stringify(adopted), /private reason|private input/);
+  const saved = runParallelCommand(t, parallelSummary, ['--assignment', assignment, '--output-dir', path.join(temp, 'v2-page'), '--limit', '1']);
+  const first = JSON.parse(saved.stdout);
+  const page = runParallelCommand(t, parallelSummary, ['--read-summary', first.summaryPath, '--sha256', first.sha256]);
+  assert.deepEqual(JSON.parse(page.stdout).nonPassing, [indexed]);
+  json(resultPath, { ...r, scenarios: [{ ...r.scenarios[0], status: 'failed' }] });
   const secondOutput = path.join(temp, 'second');
   const attempt = path.join(secondOutput, 'coordination', 'attempt-2');
   fs.mkdirSync(attempt, { recursive: true });
