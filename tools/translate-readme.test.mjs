@@ -24,6 +24,17 @@ test('matching source preserves manual changes and does not call the service', a
   assert.equal(sourceHash(source.replaceAll('\n', '\r\n')), sourceHash(source));
 });
 
+test('editing a single sentence preserves the target list style and context-specific translations', async () => {
+  const base = '- Run\n- Run\n- Old text\n';
+  const target = header(base) + '* 執行\n* 啟動\n* 舊文字\n';
+  const next = base.replace('Old text', 'New text');
+  const updated = await render(next, target, {
+    previous: () => base,
+    translateText: async text => { assert.equal(text, 'New text'); return '新文字'; },
+  });
+  assert.equal(updated, header(next) + '* 執行\n* 啟動\n* 新文字\n');
+});
+
 test('rejects a mismatched baseline, unaligned translation or markup inserted by the service', async () => {
   const next = source + '\nHello\n';
   const options = { previous: () => source, translateText: async () => '[click](https://example.org)' };

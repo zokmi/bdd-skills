@@ -76,31 +76,47 @@ export async function render(source, current, { previous = previousSource, trans
   const original = parse(source);
   const stored = header.exec(current);
   const memory = new Map();
+  let template = source, slots = original.texts, prior;
   if (current) {
     if (!stored) throw new Error('README.zh-TW.md has no source hash. Check the file before translating.');
     const base = stored[1] === hash ? source : previous(stored[1]);
     if (sourceHash(base) !== stored[1]) throw new Error('Incorrect README source revision');
     const old = parse(base);
-    const target = aligned(old, current.slice(stored[0].length));
+    const body = current.slice(stored[0].length);
+    const target = aligned(old, body);
     if (stored[1] === hash) return current;
-    old.texts.forEach(({ raw }, i) => memory.set(raw, target[i].raw));
+    if (old.shape === original.shape) {
+      // For prose-only edits, keep the target formatting and local wording at each position.
+      template = body;
+      slots = target;
+      prior = old.texts;
+    }
+    old.texts.forEach(({ raw }, i) => {
+      const value = target[i].raw;
+      memory.set(raw, memory.has(raw) && memory.get(raw) !== value ? null : value);
+    });
   }
 
   let out = '', offset = 0;
-  for (const { start, end, raw } of original.texts) {
-    out += source.slice(offset, start);
-    if (!memory.has(raw)) {
+  for (const [i, { start, end }] of slots.entries()) {
+    const { raw } = original.texts[i];
+    out += template.slice(offset, start);
+    if (prior?.[i].raw === raw) {
+      out += slots[i].raw;
+    } else if (memory.get(raw) != null) {
+      out += memory.get(raw);
+    } else {
       let value = raw;
       if (/[a-z]/i.test(raw) && !/^(BDD Skills|English|Codex|Claude Code [\d.+]+)$/.test(raw.trim())) {
         const translated = await translateText(raw.trim());
         value = raw.replace(raw.trim(), () => translated);
       }
       memory.set(raw, value);
+      out += value;
     }
-    out += memory.get(raw);
     offset = end;
   }
-  out += source.slice(offset);
+  out += template.slice(offset);
   aligned(original, out);
   return '<!-- markdown-translator:' + hash + ' -->\n' + out;
 }
