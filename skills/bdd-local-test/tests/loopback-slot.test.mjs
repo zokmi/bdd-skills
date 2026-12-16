@@ -418,6 +418,8 @@ test('worktree preparation isolates sessions and uses a bindable port on collisi
   const config = JSON.parse(fs.readFileSync(configured.configPath, 'utf8'));
   assert.equal(config.outputDir, path.join(output, configured.isolationId));
   assert.equal(config.browser.isolated, true);
+  assert.deepEqual(config.browser.contextOptions.viewport, { width: 1920, height: 1080 });
+  assert.equal(config.browser.contextOptions.deviceScaleFactor, 1);
   assert.deepEqual(config.browser.launchOptions.args, [configured.preflight.chromiumArg]);
   assert.match(configured.isolationId, /^bdd-cli-[a-f0-9]{32}$/);
   const fresh = await prepare(a, '4200,5000');
