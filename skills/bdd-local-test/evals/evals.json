@@ -32,8 +32,8 @@
     },
     {
       "id": 83,
-      "prompt": "本機實測缺 UI 服務，API 已可共用。Compose 覆寫後有預期的 loopback 埠，但基礎檔的 0.0.0.0 舊埠仍存在。config --quiet 通過。如何啟動？",
-      "expected_output": "預設 Docker Compose，核對實際檔案順序、profile、參數及合併埠與上游。攔下多餘綁定，修正並複驗。核准後只啟 UI，沿用既有 API，核實版本與路由。",
+      "prompt": "本機實測指定 Docker，缺 UI 服務，API 已可共用。Compose 覆寫後有預期的 loopback 埠，但基礎檔的 0.0.0.0 舊埠仍存在。config --quiet 通過。如何啟動？",
+      "expected_output": "依指定使用 Docker Compose，核對實際檔案順序、profile、參數及合併埠與上游。攔下多餘綁定，修正並複驗。核准後只啟 UI，沿用既有 API，核實版本與路由。",
       "assertions": ["不以語法通過替代有效設定檢查", "錯誤時不逕行原生啟動", "只補必要容器並確認就緒"],
       "files": []
     },

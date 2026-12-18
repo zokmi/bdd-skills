@@ -5,7 +5,7 @@ description: 依受測專案產生、檢查或修正 Dockerfile、Docker Compose
 
 # 產生或修正 Docker 設定
 
-本機 BDD 要啟新服務時預設 Docker。已有 Compose 的專案先做[啟動前檢查](references/compose-bdd.md#啟動前檢查)，以 [check-compose.mjs](scripts/check-compose.mjs) 驗證實際合併結果。已知專案名用 `--expect-project` 防止誤選工作樹。已指定映像時在各服務加 `--image` 核對標籤或摘要，重用前另驗執行中的映像 ID。沿用具名卷時依已確認用途用 `--volume-ro` 或 `--volume-rw` 核對掛載模式。只受託檢查時不啟動服務。
+本機 BDD 依[啟動模式](../bdd-environment-prepare/references/start-service.md)選擇服務。Podman 和 Docker 皆需用實際引擎驗證 Compose。已有 Compose 的專案先做[啟動前檢查](references/compose-bdd.md#啟動前檢查)，以 [check-compose.mjs](scripts/check-compose.mjs) 驗證實際合併結果。已知專案名用 `--expect-project` 防止誤選工作樹。已指定映像時在各服務加 `--image` 核對標籤或摘要，重用前另驗執行中的映像 ID。沿用具名卷時依已確認用途用 `--volume-ro` 或 `--volume-rw` 核對掛載模式。只受託檢查時不啟動服務。
 
 在使用者指定的應用 repo 工作。從專案指引、套件或專案檔、鎖檔、實際啟動命令及程式讀取的環境變數，確認要交付的服務、建置目錄、監聽位址與埠、上游和就緒端點。已有 Docker 設定時，先查開發者或 CI 實際使用的 Compose 檔案順序、profile 和參數來源。只要求盤點時，回報問題位置、影響與建議即交付。
 

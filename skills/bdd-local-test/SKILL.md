@@ -19,7 +19,7 @@ description: 以 Playwright CLI、API 或 DB 執行及複測本機 BDD 驗收，
 ## 執行與複測
 
 1. 清單 SHA-256、受測版本及範圍均符合既有獨立審核 PASS 才可沿用。否則依[送審規劃](references/scenario-planning.md)列手段與證據。小型 TARGETED 派唯讀規劃一次，其餘依序兩次。審核者獨立於規劃與執行者，合併文件審核仍分記結論。
-2. 送審時並行盤點設定。[服務](../bdd-environment-prepare/SKILL.md)優先共用，新啟動預設 Docker，先驗設定。依[環境確認](references/environment-confirmation.md)核實目標及權限。範圍 PASS 後，專用測試環境自動授權查詢及必要測資新增，無須測前詢問。缺依據或帳密列阻塞。
+2. 送審時並行盤點設定。[服務](../bdd-environment-prepare/SKILL.md)先驗設定，依指定或自動模式啟動。依[環境確認](references/environment-confirmation.md)核實目標及權限。範圍 PASS 後，專用測試環境自動授權查詢及必要測資新增，無須測前詢問。缺依據或帳密列阻塞。
 3. 依[派工契約](references/parallel-bdd.md)先派核心異動及必要前置，一組也派實測子代理，無法派工記阻塞。測資 owner [共用查補](../bdd-fixture-prepare/SKILL.md)，只有可立即獨立處理的缺口才[並行準備](references/service-data-preparation.md)。交[首案回執](references/preparation-receipts.md)，就緒即跑。記核准至首案開跑耗時。
 4. 實測組按[手段](references/local-execution.md)留證，主代理[追蹤與採納](references/parallel-followup.md)。Web UI 用具名 Microsoft Playwright CLI，無法操作列阻塞。API 核對角色。已授權回寫才按[逐條標準](references/issue-reply-criteria.md)在結果可見時附圖，同畫面共用，遮罩登記。
 

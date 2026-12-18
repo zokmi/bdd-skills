@@ -1,0 +1,25 @@
+# 僅供單次 --probe。在其他專案使用前依服務名與編譯輸入調整。
+# 前提為 /app 唯讀，node_modules 和 .angular 是可寫的 Linux 資料卷。
+services:
+  organizer-dev:
+    tmpfs:
+      - /bdd-work
+    entrypoint:
+      - sh
+      - -ec
+      - |
+        test "$$PWD" = /app
+        cp -R src angular.json package.json package-lock.json tsconfig*.json /bdd-work/
+        for item in proxy.conf.json public; do
+          if [ -e "$$item" ]; then cp -R "$$item" /bdd-work/; fi
+        done
+        ln -s /app/node_modules /app/.angular /bdd-work/
+        cd /bdd-work
+        exec "$$@"
+      - bdd-angular
+    healthcheck:
+      start_period: 10m
+      start_interval: 2s
+      interval: 5s
+      timeout: 4s
+      retries: 6

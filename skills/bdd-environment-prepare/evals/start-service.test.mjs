@@ -1,0 +1,158 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { selectMode, modes } from '../scripts/select-mode.mjs';
+import { readiness, waitForCpu } from '../scripts/readiness.mjs';
+import { angularProbe } from '../scripts/angular-probe.mjs';
+import validate from '../../bdd-local-test/scripts/lib/config-validator.mjs';
+import { environment } from '../../bdd-local-test/scripts/lib/receipt-validators.mjs';
+
+test('stage only compatible Podman probes, never hot reload or ordinary sessions', t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'bdd-angular-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const service = {
+    image: 'node:22-bookworm-slim', working_dir: '/app', command: ['npm', 'start'],
+    healthcheck: { test: ['CMD', 'true'] },
+    volumes: [
+      { type: 'bind', source: cwd, target: '/app', read_only: true },
+      { type: 'volume', target: '/app/node_modules' }, { type: 'volume', target: '/app/.angular' },
+    ],
+  };
+  const options = { mode: 'podman', probe: true, cwd, name: 'other-ui', service };
+  assert.equal(angularProbe(options), undefined);
+  mkdirSync(join(cwd, 'src'));
+  for (const f of ['angular.json', 'package.json', 'package-lock.json', 'tsconfig.json']) {
+    writeFileSync(join(cwd, f), '{}');
+  }
+  assert.match(angularProbe(options), /"other-ui":\s+tmpfs:/);
+  for (const mode of ['podman', 'docker']) {
+    assert.equal(angularProbe({ ...options, mode, hotReload: true }), undefined);
+    assert.equal(angularProbe({ ...options, mode, probe: false }), undefined);
+  }
+  for (const mode of ['docker', 'native']) assert.equal(angularProbe({ ...options, mode }), undefined);
+  for (const invalid of [{ entrypoint: ['custom'] }, { volumes: [] }, { image: 'postgres:17' },
+    { volumes: [...service.volumes, { target: '/app/src', type: 'bind' }] }]) {
+    assert.equal(angularProbe({ ...options, service: { ...service, ...invalid } }), undefined);
+  }
+});
+
+test('CLI honors worktree mode, explicit override and probe cleanup', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'bdd-mode-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, '.bdd'));
+  writeFileSync(join(dir, '.bdd/config.json'), JSON.stringify({ kit: { startupMode: 'docker' } }));
+  const server = createServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  await new Promise(resolve => server.close(resolve));
+  const entry = fileURLToPath(new URL('../scripts/start-service.mjs', import.meta.url));
+  const source = "require('http').createServer((req,res)=>res.end('test-ready')).listen(" +
+    port + ",'127.0.0.1');setTimeout(()=>process.exit(),15000)";
+  const launch = (...extra) => spawnSync(process.execPath, [
+    entry, '--url', 'http://127.0.0.1:' + port, '--expect', 'test-ready', '--probe',
+    '--native', JSON.stringify([process.execPath, '-e', source]), '--timeout', '10', '--cpu-limit', '0', ...extra,
+  ], { cwd: dir, encoding: 'utf8', timeout: 25000 });
+  assert.match(launch().stderr, /docker: missing Compose inputs/);
+  for (const mode of ['auto', 'native']) {
+    const result = launch('--mode', mode);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).mode, 'native');
+  }
+  assert.match(launch('--mode', 'native', '--requires', 'absent').stderr, /missing native dependency/);
+  assert.match(launch('--mode', 'native', '--max-timeout', '5').stderr, /Invalid timeout/);
+  const retry = "let count=0;require('http').createServer((req,res)=>{" +
+    "if(req.url==='/asset' && !count++)res.statusCode=503;res.end('test-ready')" +
+    "}).listen(" + port + ",'127.0.0.1');setTimeout(()=>process.exit(),15000)";
+  const recovered = launch('--mode', 'native', '--path', '/asset',
+    '--native', JSON.stringify([process.execPath, '-e', retry]));
+  assert.equal(recovered.status, 0, recovered.stderr);
+  const result = JSON.parse(recovered.stdout);
+  assert.deepEqual(result.status, [200, 200]);
+  assert.ok(result.readyMs > result.firstHttpMs && result.totalMs >= result.readyMs);
+});
+
+test('CPU gate requires consecutive low samples, times out and permits bypass', async () => {
+  let time = 0, idle = 0;
+  const loads = [10, 99, 60, 50, 40];
+  const sample = () => ({ total: time, idle });
+  const pause = ms => { time += ms; idle += ms * (100 - (loads.shift() ?? 100)) / 100; };
+  assert.deepEqual(await waitForCpu(70, 6000, sample, pause, () => time),
+    { cpuWaitMs: 5000, cpuSamples: [60, 50, 40] });
+  await assert.rejects(waitForCpu(70, 3000, sample, pause, () => time), /CPU wait timeout/);
+  assert.equal((await waitForCpu(0, 3000, assert.fail)).cpuWaitMs, 0);
+});
+
+test('build and HTTP milestones extend once within the hard cap, health must recover', () => {
+  const m = readiness(0, 30000, 100000);
+  m.log('❯ Building...', 20000);
+  m.log('❯ Building...', 25000);
+  assert.equal(m.state.deadline, 80000);
+  assert.equal(m.container({ Running: true, Health: { Status: 'unhealthy' } }), false);
+  m.log('Application bundle generation complete. [56.123 seconds]', 76000);
+  assert.equal(m.state.buildMs, 56123);
+  m.http(77000);
+  assert.equal(m.remaining(78000), 22000);
+  assert.equal(m.container({ Running: true, Health: { Status: 'healthy' } }), true);
+  assert.throws(() => m.remaining(100000), /Timeout during checking/);
+  assert.throws(() => m.container({ Running: false }), /exited/);
+});
+
+test('failed builds abort, stale milestones never revive a timed out service', () => {
+  const m = readiness(0, 1000, 5000);
+  m.log('Building...', 1001);
+  assert.throws(() => m.remaining(1002), /Timeout during starting/);
+  const failure = readiness(0, 1000, 5000);
+  failure.log('Application bundle generation failed. [0.1 seconds]', 100);
+  assert.throws(() => failure.remaining(101), /Build failed/);
+  const proxy = readiness(0, 1000, 5000);
+  proxy.log('Application bundle generation complete. [0.2 seconds]', 200);
+  proxy.log('An unhandled exception occurred: Proxy configuration file missing', 220);
+  assert.throws(() => proxy.remaining(230), /Startup failed during compiled/);
+  const hard = readiness(0, 1000, 1000);
+  hard.log('Building...', 800);
+  assert.throws(() => hard.remaining(1000), /Timeout during compiling/);
+});
+
+test('auto tries native, Podman and Docker in order, stops at first available mode', () => {
+  for (const [index, chosen] of ['native', 'podman', 'docker'].entries()) {
+    const visited = [];
+    const result = selectMode('auto', undefined, mode => {
+      visited.push(mode);
+      return mode === chosen ? null : 'offline';
+    });
+    assert.deepEqual(visited, ['native', 'podman', 'docker'].slice(0, index + 1));
+    assert.equal(result.mode, chosen);
+    assert.equal(result.skipped.length, index);
+    assert.equal(result.ownership, 'owned');
+  }
+  assert.throws(() => selectMode('auto', null, () => 'missing'), /native: missing.*podman: missing.*docker: missing/);
+});
+
+test('manual mode never falls back, verified reuse never launches', () => {
+  for (const mode of modes) {
+    assert.equal(selectMode('auto', mode, assert.fail).ownership, 'borrowed');
+    assert.equal(selectMode(mode, mode, assert.fail).mode, mode);
+    assert.throws(() => selectMode(mode, null, name => name === mode && 'offline'), /offline/);
+    assert.throws(() => selectMode(mode, 'external', assert.fail), /conflicts/);
+  }
+  assert.throws(() => selectMode('typo', null, assert.fail), /Invalid/);
+});
+
+test('config validates requested modes and environment records actual Podman use', () => {
+  for (const startupMode of ['auto', ...modes]) assert.ok(validate({ kit: { startupMode } }));
+  assert.equal(validate({ kit: { startupMode: 'podmn' } }), false);
+  const sha = 'a'.repeat(64);
+  const receipt = { contractVersion: 1, runId: 'test', groupId: 'ui', assignmentSha256: sha,
+    attempt: 1, observedAt: '2026-12-18T00:00:00Z', validUntil: '2026-12-18T01:00:00Z',
+    services: [{ resourceId: 'ui', owner: 'test', status: 'ready', evidence: ['probe'],
+      mode: 'podman', ownership: 'owned', version: 'sha', endpoint: 'http://127.0.0.1:4201',
+      healthCheck: 'passed', configSha256: sha }] };
+  assert.ok(environment(receipt), JSON.stringify(environment.errors));
+  receipt.services[0].mode = 'auto';
+  assert.equal(environment(receipt), false);
+});

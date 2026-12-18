@@ -3,7 +3,7 @@
 僅處理已核實的缺口，先依[啟動方式](service-startup.md)確認權限、服務及路由。
 
 1. 有容器服務時先依[Docker 設定驗證](../../bdd-docker-config/references/compose-bdd.md#啟動前檢查)核對本輪有效設定。送審時可先靜態解析，取得 slot 後用實際 IP、有效埠及同一組參數複核。Compose 檔、環境輸入、profile 或路由變動才重驗。共用服務由 owner 驗一次。多服務在同一次檢查用 `--startup-order --wait-conditions` 確認首案相依與放行條件。已核實可共用且就緒的服務加 `--ready-service <名稱>`，啟動中的服務等原 owner 通知。一次性前置須核對本輪目標、版本、成功退出及產物仍有效，才用 `--completed-service <名稱>`。只派待辦加 `--pending-only`，依 `pendingOrder` 補缺。實際啟動前核對 Compose 是否會連帶重跑已完成工作。不可因另一條相依鏈較慢就延後已就緒的首案。
-2. 設定缺漏或錯誤時依[Docker 設定](../../bdd-docker-config/SKILL.md)在修改範圍內補齊或修復，重新檢查，候選有變依變更範圍重審。缺必要工具、引擎或無法核實時列出具體阻塞，未經指定不自行改走原生啟動。只有 Dockerfile 時核對建置與執行參數後用 Docker 啟動。
+2. 設定缺漏或錯誤時依[Docker 設定](../../bdd-docker-config/SKILL.md)在修改範圍內補齊或修復，重新檢查，候選有變依變更範圍重審。依[啟動模式](../../bdd-environment-prepare/references/start-service.md)處理缺少的工具或引擎。只有 Dockerfile 時核對建置與執行參數後使用選定的容器引擎。
 
 | 工作區與入口 | 準備方式 |
 | --- | --- |

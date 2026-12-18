@@ -60,6 +60,7 @@
           "mode": {
             "enum": [
               "docker",
+              "podman",
               "native",
               "external"
             ]

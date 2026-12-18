@@ -1,0 +1,220 @@
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, statSync } from 'node:fs';
+import { connect } from 'node:net';
+import { delimiter, resolve } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { parseArgs } from 'node:util';
+import { createInterface } from 'node:readline';
+import { readiness, waitForCpu } from './readiness.mjs';
+import { angularProbe, template } from './angular-probe.mjs';
+import { check } from '../../bdd-docker-config/scripts/compose-config.mjs';
+import { loadKitConfig } from '../../bdd-local-test/scripts/lib/kit-config.mjs';
+import { selectMode } from './select-mode.mjs';
+
+const string = { type: 'string' };
+const many = { ...string, multiple: true };
+const { values: v } = parseArgs({ options: {
+  mode: string, dir: string, url: string, expect: string, verified: string, native: string,
+  requires: many, project: string, service: string, file: many, target: string,
+  path: many, timeout: string, 'max-timeout': string, 'cpu-limit': string, 'cpu-wait': string,
+  probe: { type: 'boolean' }, 'hot-reload': { type: 'boolean' },
+} });
+const cwd = resolve(v.dir ?? '.');
+const windows = process.platform === 'win32';
+function run(command, args, options = {}) {
+  return spawnSync(command, args, { cwd, windowsHide: true, encoding: 'utf8', timeout: 90000, ...options });
+}
+function failure(result) {
+  return result.error?.code ?? result.signal ?? 'exit ' + result.status;
+}
+function executable(name) {
+  const dirs = /[\\/]/.test(name) ? ['.'] : (process.env.PATH ?? '').split(delimiter);
+  return dirs.some(dir => ['', ...(windows ? ['.exe'] : [])].some(ext => {
+    const file = statSync(resolve(cwd, dir, name + ext), { throwIfNoEntry: false });
+    return file?.isFile() && (windows || (file.mode & 0o111));
+  }));
+}
+function listening(host, port) {
+  return new Promise((done, fail) => {
+    const socket = connect({ host, port });
+    socket.once('connect', () => { socket.destroy(); done(true); });
+    socket.once('error', error => error.code === 'ECONNREFUSED' ? done(false) : fail(error));
+    socket.setTimeout(2000, () => socket.destroy(new Error('Port check timed out')));
+  });
+}
+async function probe(url, remaining, primary = false) {
+  try {
+    const response = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(Math.min(primary ? 5000 : 20000, remaining)) });
+    if (!response.ok) { await response.body?.cancel(); return; }
+    if (!primary) { await response.arrayBuffer(); return { status: response.status }; }
+    return { status: response.status, matches: (await response.text()).includes(v.expect) };
+  } catch { return; }
+}
+async function main() {
+  const begin = Date.now();
+  const url = new URL(v.url);
+  const { hostname: host, port } = url;
+  const timeout = Number(v.timeout ?? 300);
+  const maximum = Number(v['max-timeout'] ?? v.timeout ?? 900);
+  const cpu = Number(v['cpu-limit'] ?? 85);
+  const wait = Number(v['cpu-wait'] ?? 300);
+  if (!(maximum >= timeout && maximum <= 86400 && cpu >= 0 && cpu <= 100 && wait >= 3 && wait <= 86400)) {
+    throw new Error('Invalid timeout or CPU limits');
+  }
+  if (!['http:', 'https:'].includes(url.protocol) || !/^127\.\d+\.\d+\.\d+$/.test(host) || !port ||
+      url.username || url.password || !v.expect || !(timeout > 0 && Number.isFinite(timeout))) {
+    throw new Error('Expected loopback URL with explicit port, --expect text and positive timeout');
+  }
+  if (!statSync(cwd).isDirectory()) throw new Error('Invalid service directory');
+  const paths = (v.path ?? []).map(path => new URL(path, url));
+  if (paths.some(p => p.origin !== url.origin || p.username || p.password)) throw new Error('Invalid check path');
+  const kit = existsSync('.bdd/config.json') ? loadKitConfig() : {};
+  const request = v.mode ?? kit.startupMode ?? 'auto';
+  const native = v.native && JSON.parse(v.native);
+  if (v.native !== undefined && (!Array.isArray(native) || !native[0] || native.some(x => typeof x !== 'string'))) {
+    throw new Error('Expected --native JSON argv');
+  }
+  // The old explicit example is now managed here, including during engine fallback.
+  const files = (v.file ?? ['docker-compose.yml']).filter(file => resolve(cwd, file) !== template);
+  const prefix = ['compose', '-p', v.project, ...files.flatMap(f => ['-f', f])];
+  let overlay;
+  function compose(mode, args, options = {}, base = prefix) {
+    const override = overlay ? ['--file=-'] : [];
+    return run(mode, [...base, ...override, ...args], { ...options, input: overlay });
+  }
+  const occupied = await listening(host, port);
+  if (occupied && !v.verified) throw new Error('Occupied endpoint: verify owner, version and routing before --verified');
+  function available(mode) {
+    if (mode === 'native') {
+      if (!native || !executable(native[0])) return 'missing native command';
+      if (v.requires?.some(f => !existsSync(resolve(cwd, f)))) return 'missing native dependency';
+      return;
+    }
+    if (!v.service || !v.project || !files.length || files.some(f => !existsSync(resolve(cwd, f)))) {
+      return 'missing Compose inputs';
+    }
+    if (!/^[a-z0-9][a-z0-9_-]*$/.test(v.project) || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(v.service)) {
+      throw new Error('Invalid project or service');
+    }
+    const info = run(mode, mode === 'docker'
+      ? ['version', '--format', '{{.Server.Platform.Name}}'] : ['info', '--format', '{{.Host.Hostname}}']);
+    if (info.status !== 0) return 'engine unavailable: ' + failure(info);
+    if (mode === 'docker' && /podman/i.test(info.stdout)) return 'wrong engine';
+    const before = compose(mode, ['ps', '-q', v.service]);
+    if (before.status !== 0) return 'Compose connection unavailable: ' + failure(before);
+    if (before.stdout.trim()) throw new Error('Service already running, verify its endpoint');
+    function validateCompose() {
+      let service;
+      const result = check([...prefix.slice(1), '--expect-project', v.project, '--service', v.service,
+        '--publish', host + ':' + port + ':' + (v.target ?? port), '--dependencies'],
+        (_, args, opts) => {
+          const output = compose(mode, args.slice(-3), { ...opts, timeout: 90000 }, args.slice(0, -3));
+          if (output.status === 0) {
+            try { service = JSON.parse(output.stdout).services[v.service]; }
+            catch { throw new Error('Invalid Compose service configuration'); }
+          }
+          return output;
+        });
+      if (result.additional.length) throw new Error('Prepare Compose dependencies separately');
+      return service;
+    }
+    const service = validateCompose();
+    overlay = angularProbe({ mode, probe: v.probe, hotReload: v['hot-reload'], cwd, name: v.service, service });
+    if (overlay && !validateCompose().entrypoint?.includes('bdd-angular')) {
+      throw new Error('Angular probe override was not applied');
+    }
+    return;
+  }
+  const selection = selectMode(request, occupied ? v.verified : undefined, available);
+  const { mode, ownership } = selection;
+  let child, id, logs, failed = false, healthy = false;
+  const load = await waitForCpu(occupied ? 0 : cpu, wait * 1000);
+  if (!occupied && await listening(host, port)) throw new Error('Endpoint became occupied before launch');
+  const started = Date.now();
+  const monitor = readiness(started, timeout * 1000, maximum * 1000);
+  const remaining = () => monitor.remaining(Date.now());
+  function observe(proc) {
+    for (const input of [proc.stdout, proc.stderr]) {
+      if (input) createInterface({ input }).on('line', line => monitor.log(line, Date.now()));
+    }
+  }
+  let interrupted = false;
+  const interrupt = () => { interrupted = true; };
+  process.on('SIGINT', interrupt);
+  process.on('SIGTERM', interrupt);
+  try {
+    if (ownership === 'owned') {
+      if (mode === 'native') {
+        child = spawn(native[0], native.slice(1), { cwd, windowsHide: true, stdio: v.probe ? ['ignore','pipe','pipe'] : 'ignore',
+          detached: true });
+        observe(child);
+        child.on('error', () => { failed = true; });
+        child.on('exit', () => { failed = true; });
+      } else {
+        const up = compose(mode, ['up', '-d', '--no-deps', v.service], { timeout: remaining() });
+        if (up.status !== 0) throw new Error(mode + ' compose up failed: ' + failure(up) + '. Check project logs');
+        id = compose(mode, ['ps', '-q', v.service], { timeout: remaining() }).stdout?.trim();
+        if (!/^[a-f0-9]{12,64}$/.test(id ?? '')) { id = null; throw new Error('Expected one running container'); }
+        logs = spawn(mode, ['logs', '--follow', '--since', new Date(started).toISOString(), id],
+          { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+        logs.on('error', () => { monitor.state.logUnavailable = true; });
+        observe(logs);
+      }
+    }
+    let nextInspect = Date.now() + 10000, firstHttpMs, checkMs;
+    for (;;) {
+      if (failed || interrupted) throw new Error('Startup interrupted or native process exited');
+      const response = await probe(url, remaining(), true);
+      if (response && !response.matches) throw new Error('Endpoint identity mismatch');
+      if (response) {
+        firstHttpMs ??= Date.now() - started;
+        monitor.http(Date.now());
+      }
+      let passed = !id;
+      if (id && (response || Date.now() >= nextInspect)) {
+        const state = run(mode, ['inspect', '--format', '{{json .State}}', id],
+          { timeout: Math.min(remaining(), 30000) });
+        remaining();
+        if (state.status !== 0) throw new Error('Container inspection failed: ' + failure(state));
+        passed = monitor.container(JSON.parse(state.stdout));
+        nextInspect = Date.now() + 15000;
+      }
+      if (response && passed) {
+        const checkStart = Date.now();
+        const checks = await Promise.all(paths.map(p => probe(p, remaining())));
+        checkMs = Date.now() - checkStart;
+        remaining();
+        if (checks.some(x => !x)) {
+          if (occupied) throw new Error('Additional endpoint failed');
+          await sleep(Math.min(500, remaining()));
+          continue;
+        }
+        if (failed || interrupted) throw new Error('Service exited during checks');
+        healthy = true;
+        const now = Date.now();
+        console.log(JSON.stringify({ request, ...selection, resource: child?.pid ?? id, ...load,
+          workspace: id ? (overlay ? 'tmpfs' : 'compose') : undefined,
+          readyMs: now - started, totalMs: now - begin, buildMs: monitor.state.buildMs, firstHttpMs, checkMs,
+          health: monitor.state.health, logUnavailable: monitor.state.logUnavailable,
+          status: [response, ...checks].map(x => x.status) }));
+        return;
+      }
+      if (occupied) throw new Error('Existing service not ready');
+      await sleep(Math.min(response ? 1000 : 400, remaining()));
+    }
+  } finally {
+    logs?.kill();
+    if (!healthy || v.probe) {
+      if (id && run(mode, ['stop', id]).status !== 0) throw new Error('Stop failed for ' + id);
+      if (child?.pid && !failed) {
+        if (windows) {
+          const stop = run('taskkill.exe', ['/PID', String(child.pid), '/T', '/F']);
+          if (stop.status !== 0 && !failed && !child.kill()) {
+            throw new Error('Native stop failed: ' + failure(stop));
+          }
+        } else process.kill(-child.pid, 'SIGTERM');
+      }
+    } else child?.unref();
+  }
+}
+main().catch(error => { console.error(error.message); process.exitCode = 1; });
