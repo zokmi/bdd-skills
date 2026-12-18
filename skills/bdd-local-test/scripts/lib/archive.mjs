@@ -4,7 +4,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { loadBddOutputConfig } from './bdd-output-config.mjs';
 import { parseMaskLedger, isEvidenceImage, maskRecord } from './mask-ledger.mjs';
-import { addSnapshots, deduplicate, fileEntry, hashBytes, sourceFiles } from './archive-pack.mjs';
+import { addSnapshots, deduplicate, fileEntry, hashBytes, readArchiveEntries, sourceFiles } from './archive-pack.mjs';
 import { safePathComponent } from './archive-limits.mjs';
 import { archiveLocation, repository, storeArchive } from './archive-store.mjs';
 import { archiveIssue } from './archive-index.mjs';
@@ -21,7 +21,6 @@ async function readSource(source) {
     flattened.push(...result.writtenPaths.map(file => path.relative(source, file).split(path.sep).join('/')));
     files = (await sourceFiles(source)).filter(file => file.path !== legacy.path);
   }
-  const entries = [];
   const json = new Map();
   const reportValidation = files.some(file => /^evidence\//i.test(file.name)) ? null : await import('./archive-report.mjs');
   let smallReport;
@@ -38,14 +37,7 @@ async function readSource(source) {
     return fileEntry(file.name, file.path);
   }
   files.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
-  // Limit simultaneous disk reads. Drain a whole batch before reporting its first error in name order.
-  for (let start = 0; start < files.length; start += 4) {
-    const batch = await Promise.allSettled(files.slice(start, start + 4).map(readEntry));
-    for (const result of batch) {
-      if (result.status === 'rejected') throw result.reason;
-      entries.push(result.value);
-    }
-  }
+  const entries = await readArchiveEntries(files, readEntry);
   const verification = JSON.parse(json.get('verification.json'));
   const last = verification.rounds?.at(-1);
   const scenarios = last?.scenarios ?? [];
@@ -80,6 +72,11 @@ export async function archiveCommand(args) {
   const { config } = settings;
   const setting = String(config.webp ?? 'auto').toLowerCase();
   if (!['auto', 'off'].includes(setting)) throw new Error(`.bdd/config.json 的 webp 只能是 auto 或 off：${setting}`);
+  const { webpWorkers, webpCache = true } = config;
+  if (webpWorkers !== undefined && (!Number.isInteger(webpWorkers) || webpWorkers < 1 || webpWorkers > 4)) {
+    throw new Error('webpWorkers 必須是 1 到 4 的整數');
+  }
+  if (typeof webpCache !== 'boolean') throw new Error('webpCache 必須是布林值');
   const reason = options['allow-unmasked-reason'];
   if (reason !== undefined && !reason.trim()) throw new Error('--allow-unmasked-reason 必須寫明理由');
   const { entries, ledger, last, scenarios, flattened, legacy, unmasked, hasEvidence } = await readSource(source);
@@ -96,7 +93,10 @@ export async function archiveCommand(args) {
   const stagingDir = () => staging ??= mkdtemp(path.join(os.tmpdir(), 'bdd-archive-'));
   try {
     await addSnapshots(entries, repo, commit, scenarios, stagingDir, { privateStaging: true });
-    const { webp, rewrittenLinks } = await optimizeImages(entries, ledger, hasEvidence ? setting : 'off', stagingDir, warnings);
+    const stats = {};
+    const cacheDir = webpCache && !unmasked.length ? path.join(location.root, '.bdd-webp-cache') : undefined;
+    const { webp, rewrittenLinks } = await optimizeImages(entries, ledger, hasEvidence ? setting : 'off', stagingDir, warnings,
+      { workers: webpWorkers, cacheDir, stats });
     const plan = deduplicate(entries);
     const masked = unmasked.length === 0;
     const createdAt = new Date().toISOString();
@@ -116,6 +116,7 @@ export async function archiveCommand(args) {
     console.log(JSON.stringify({ source, archive: location.target, archiveRoot: location.root, archiveRootSource: location.rootSource,
       index: location.index, commit, fileCount, storedFileCount: plan.stored.length, aliasCount: entries.length - plan.stored.length,
       sourceBytes, ...stored, masked, flattened, maxAttachmentBytes, exceedsAttachmentLimit,
+      webpWorkers: stats.workers ?? 0, webpCacheHits: stats.hits ?? 0,
       webpEncoder: webp.encoder, webpConverted: webp.converted, webpSavedBytes: webp.savedBytes, warnings }));
     return 0;
   } finally {

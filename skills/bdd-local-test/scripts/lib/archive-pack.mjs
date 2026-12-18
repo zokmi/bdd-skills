@@ -5,6 +5,26 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { entryLimit, safePathComponent, sequentialReadOptions } from './archive-limits.mjs';
 
+// Keep four reads in flight. Stop scheduling on failure and drain before callers close the ZIP.
+export async function readArchiveEntries(items, read) {
+  const results = new Array(items.length);
+  let next = 0, failure;
+  async function worker() {
+    while (!failure && next < items.length) {
+      const index = next++;
+      try {
+        results[index] = await read(items[index]);
+      } catch (error) {
+        // A slower earlier entry takes precedence over the first failure observed.
+        if (!failure || index < failure.index) failure = { index, error };
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(4, items.length) }, worker));
+  if (failure) throw failure.error;
+  return results;
+}
+
 export async function hashStream(stream) {
   const hash = createHash('sha256');
   for await (const chunk of stream) hash.update(chunk);

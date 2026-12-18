@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { availableParallelism } from 'node:os';
 import { constants, createReadStream } from 'node:fs';
 import { copyFile, readFile, unlink } from 'node:fs/promises';
 import { once } from 'node:events';
@@ -54,9 +55,10 @@ async function pillowBatch(command, args) {
     return null;
   }
   return {
-    async convert(source, destination, sourceExtension) {
+    fork: () => pillowBatch(command, args),
+    async convert(source, destination, sourceExtension, cacheDir) {
       try {
-        await new Promise((resolve, reject) => child.stdin.write(JSON.stringify({ source, destination, sourceExtension, onlySmaller: true }) + '\n',
+        await new Promise((resolve, reject) => child.stdin.write(JSON.stringify({ source, destination, sourceExtension, onlySmaller: true, cacheDir }) + '\n',
           err => err ? reject(err) : resolve()));
         return readResponse();
       } catch { return {}; }
@@ -69,21 +71,21 @@ async function verifyImageSource(entry, input) {
   if (await hashStream(createReadStream(input, sequentialReadOptions(entry.size))) !== entry.sha256) throw new Error(`封存時來源已變動：${entry.name}`);
 }
 
-async function convertImage(entry, batch, staging, cacheKey, privateInputs) {
+async function convertImage(entry, batch, staging, cacheKey, privateInputs, cacheDir) {
   // The pixels presented to Pillow must be the same bytes whose hash the ledger attests to.
   const extension = path.extname(entry.name);
-  const input = privateInputs ? entry.path : path.join(staging, 'input' + extension);
+  const input = privateInputs ? entry.path : path.join(staging, 'input-' + cacheKey + extension);
   const output = path.join(staging, cacheKey + '.webp');
   if (!privateInputs) await copyFile(entry.path, input, constants.COPYFILE_FICLONE);
   try {
     await verifyImageSource(entry, input);
     // Recompressed aliases share a private payload. Decode each using its logical extension.
-    const result = await batch.convert(input, output, privateInputs ? extension : undefined);
+    const result = await batch.convert(input, output, privateInputs ? extension : undefined, cacheDir);
     if (result.notSmaller === true) return { reason: 'not-smaller' };
     if (result.identical === false) return { reason: 'not-identical' };
     if (result.identical !== true) return { reason: 'encoder-failed' };
     const image = await fileEntry('', output, {}, entry.size);
-    return image ? { image } : { reason: 'not-smaller' };
+    return image ? { image, hit: result.cacheHit === true } : { reason: 'not-smaller' };
   } finally {
     if (!privateInputs) await unlink(input);
   }
@@ -238,7 +240,14 @@ async function rewriteReferences(entries, ledger, converted, rewrittenLinks, pri
   }
 }
 
-export async function optimizeImages(entries, ledger, setting, staging, warnings, { privateInputs = false } = {}) {
+function imageKey(entry) {
+  const format = path.extname(entry.name).slice(1).toLowerCase().replace(/^jpg$/, 'jpeg');
+  return entry.sha256 + '-' + format;
+}
+
+export async function optimizeImages(entries, ledger, setting, staging, warnings, {
+  privateInputs = false, cacheDir, stats = {}, workers = Math.min(4, availableParallelism()),
+} = {}) {
   const webp = { encoder: null, converted: 0, skipped: [], savedBytes: 0 };
   const rewrittenLinks = Object.create(null);
   if (setting === 'off') {
@@ -261,8 +270,41 @@ export async function optimizeImages(entries, ledger, setting, staging, warnings
   }
   webp.encoder = 'pillow';
   const converted = [];
+  const pool = [batch];
   try {
     const cache = new Map();
+    const jobs = new Map(), reserved = new Set(names);
+    // Only the first candidate for each destination can be scheduled unconditionally.
+    for (const i of candidates) {
+      const entry = entries[i], dest = webpDestination(entry.name).toLowerCase();
+      if (reserved.has(dest)) continue;
+      reserved.add(dest);
+      const key = imageKey(entry);
+      if (!jobs.has(key)) jobs.set(key, entry);
+    }
+    if (jobs.size && typeof staging === 'function') staging = await staging();
+    const count = Math.min(workers, jobs.size);
+    for (let i = 1; i < count; i++) {
+      const child = await batch.fork();
+      if (!child) break;
+      pool.push(child);
+    }
+    stats.workers = pool.length;
+    stats.hits = 0;
+    const queue = jobs.entries();
+    let failure;
+    async function processJobs(worker) {
+      while (!failure) {
+        const next = queue.next();
+        if (next.done) return;
+        const [key, entry] = next.value;
+        try {
+          cache.set(key, await convertImage(entry, worker, staging, key, privateInputs, cacheDir));
+        } catch (error) { failure ??= error; }
+      }
+    }
+    await Promise.all(pool.map(processJobs));
+    if (failure) throw failure;
     for (const i of candidates) {
       const entry = entries[i];
       const name = webpDestination(entry.name);
@@ -270,16 +312,15 @@ export async function optimizeImages(entries, ledger, setting, staging, warnings
         webp.skipped.push({ file: entry.name, reason: 'name-conflict' });
         continue;
       }
-      const format = path.extname(entry.name).slice(1).toLowerCase().replace(/^jpg$/, 'jpeg');
-      const cacheKey = entry.sha256 + '-' + format;
+      const cacheKey = imageKey(entry);
       if (!cache.has(cacheKey)) {
-        if (typeof staging === 'function') staging = await staging();
-        cache.set(cacheKey, await convertImage(entry, batch, staging, cacheKey, privateInputs));
-      } else if (!privateInputs && cache.get(cacheKey).image) {
+        cache.set(cacheKey, await convertImage(entry, batch, staging, cacheKey, privateInputs, cacheDir));
+      } else if (!privateInputs && jobs.get(cacheKey) !== entry && cache.get(cacheKey).image) {
         // A second checkout file may have been edited since both were inventoried.
         await verifyImageSource(entry, entry.path);
       }
-      const { image, reason } = cache.get(cacheKey);
+      const { image, reason, hit } = cache.get(cacheKey);
+      if (hit) stats.hits++;
       if (reason) { webp.skipped.push({ file: entry.name, reason }); continue; }
       names.add(name.toLowerCase());
       const extra = { ...entry.extra, originalName: entry.name, originalSha256: entry.sha256, encoder: 'pillow', lossless: true };
@@ -288,7 +329,7 @@ export async function optimizeImages(entries, ledger, setting, staging, warnings
       webp.savedBytes += entry.size - image.size;
     }
   } finally {
-    await batch.close();
+    await Promise.all(pool.map(worker => worker.close()));
   }
   webp.converted = converted.length;
   if (converted.length) {

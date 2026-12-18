@@ -13,9 +13,12 @@
 輸出一律是 ASCII 跳脫的 JSON，避免 Windows 主控台編碼把中文檔名弄亂。
 """
 import json
+import hashlib
 import os
 import re
+import stat
 import sys
+import tempfile
 from contextlib import contextmanager
 
 
@@ -98,7 +101,75 @@ def _same_rgba(original, restored):
     return True
 
 
-def convert(src, dst, source_extension=None, only_smaller=False):
+MAX_CACHE_BYTES = 1024 * 1024
+
+
+def _cache_path(directory, src, image_format):
+    from PIL import __version__, features
+    if not directory:
+        return None
+    try:
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        if (not stat.S_ISDIR(os.lstat(directory).st_mode) or
+                os.path.normcase(os.path.realpath(directory)) != os.path.normcase(os.path.abspath(directory))):
+            return None
+        # Bump the recipe if encoding parameters or validation rules change.
+        digest = hashlib.sha256(f"v1:{__version__}:{features.version('webp')}:{image_format}:".encode())
+        with open(src, "rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return os.path.join(directory, digest.hexdigest() + ".cache")
+    except OSError:
+        return None
+
+
+def _matches(original, dst, profile):
+    with _rgba(dst, "WEBP", allow_rgb=True) as restored:
+        return profile == (restored.info.get("icc_profile") or b"") and _same_rgba(original, restored)
+
+
+def _reuse(cache, original, dst, profile, source_size):
+    try:
+        info = os.lstat(cache)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_CACHE_BYTES + 32:
+            return False
+        with open(cache, "rb") as stream:
+            checksum = stream.read(32)
+            data = stream.read(MAX_CACHE_BYTES + 1)
+        if len(data) >= source_size or hashlib.sha256(data).digest() != checksum:
+            return False
+        # Never use mutable cache paths as ZIP inputs. Verify the private copy.
+        with open(dst, "wb") as output:
+            output.write(data)
+        return _matches(original, dst, profile)
+    except Exception:
+        return False
+
+
+def _publish(cache, dst):
+    try:
+        directory = os.path.dirname(cache)
+        with os.scandir(directory) as files:
+            if any(i >= 2048 for i, _ in enumerate(files, 1)):
+                return
+        with open(dst, "rb") as stream:
+            data = stream.read(MAX_CACHE_BYTES + 1)
+        if len(data) > MAX_CACHE_BYTES:
+            return
+        temp = tempfile.NamedTemporaryFile(dir=directory, delete=False)
+        try:
+            with temp:
+                temp.write(hashlib.sha256(data).digest())
+                temp.write(data)
+            os.replace(temp.name, cache)
+        finally:
+            if os.path.exists(temp.name):
+                os.unlink(temp.name)
+    except OSError:
+        pass  # The archive can still use the verified staging file.
+
+
+def convert(src, dst, source_extension=None, only_smaller=False, cache_dir=None):
     """把 src 無損轉成 dst（WebP），回報是否逐像素一致與前後大小。"""
     from PIL import __version__
     if not _supported_pillow(__version__):
@@ -112,12 +183,17 @@ def convert(src, dst, source_extension=None, only_smaller=False):
     with _rgba(src, image_format, allow_rgb=True) as original:
         os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
         profile = original.info.get("icc_profile") or b""
+        cache = _cache_path(cache_dir, src, image_format)
+        if cache and _reuse(cache, original, dst, profile, os.path.getsize(src)):
+            return {"identical": True, "cacheHit": True, "sourceBytes": os.path.getsize(src),
+                    "webpBytes": os.path.getsize(dst)}
         original.save(dst, "WEBP", lossless=True, quality=100, method=4, exact=True, icc_profile=profile)
         sizes = {"sourceBytes": os.path.getsize(src), "webpBytes": os.path.getsize(dst)}
         if only_smaller and sizes["webpBytes"] >= sizes["sourceBytes"]:
             return {"notSmaller": True, **sizes}
-        with _rgba(dst, "WEBP", allow_rgb=True) as restored:
-            identical = profile == (restored.info.get("icc_profile") or b"") and _same_rgba(original, restored)
+        identical = _matches(original, dst, profile)
+        if identical and cache and sizes["webpBytes"] < sizes["sourceBytes"] and sizes["webpBytes"] <= MAX_CACHE_BYTES:
+            _publish(cache, dst)
     return {"identical": identical, **sizes}
 
 
@@ -125,7 +201,8 @@ def batch():
     for line in sys.stdin:
         try:
             request = json.loads(line)
-            result = convert(request["source"], request["destination"], request.get("sourceExtension"), request.get("onlySmaller") is True)
+            result = convert(request["source"], request["destination"], request.get("sourceExtension"),
+                             request.get("onlySmaller") is True, request.get("cacheDir"))
         except Exception as exc:
             result = {"error": str(exc)}
         print(json.dumps(result), flush=True)

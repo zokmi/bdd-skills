@@ -77,7 +77,7 @@ test('archive batches conversions, reuses validated images by content and format
       ].join('\n');
     }
     entries.push(textEntry('inspection.markdown', linkCases('alias', '.png')));
-    const { webp, rewrittenLinks: smallRewrites } = await optimizeImages(entries, ledger, 'auto', dir, warnings);
+    const { webp, rewrittenLinks: smallRewrites } = await optimizeImages(entries, ledger, 'auto', dir, warnings, { workers: 1 });
     assert.equal(entries.at(-1).data.toString(), linkCases('alias', '.webp'));
     assert.equal(smallRewrites['inspection.markdown'], 3);
     assert.equal(spawn.mock.callCount(), 1);
@@ -93,6 +93,7 @@ test('archive batches conversions, reuses validated images by content and format
     const inspected = webpPaths(stat);
     assert.equal(inspected.length, 3);
     assert.equal(new Set(inspected).size, 3);
+    const serialNames = entries.slice(0, inputFiles.length).map(e => e.name);
     const plan = deduplicate(entries);
     assert.equal(plan.aliases['evidence/other.webp'], 'evidence/alias.webp');
     const first = plan.files['evidence/alias.webp'];
@@ -101,6 +102,13 @@ test('archive batches conversions, reuses validated images by content and format
     assert.equal(first.sha256, hashBytes(Buffer.from([1, 2])));
     assert.equal(first.originalName, 'evidence/alias.png');
     assert.equal(first.originalSha256, hashBytes(Buffer.from('valid')));
+    const parallel = [];
+    for (const [name] of inputFiles) parallel.push(await fileEntry('evidence/' + name, path.join(dir, name)));
+    const stats = {};
+    const concurrent = await optimizeImages(parallel, parseMaskLedger('{}'), 'auto', dir, [], { workers: 3, stats });
+    assert.equal(stats.workers, 3);
+    assert.deepEqual(concurrent.webp, webp);
+    assert.deepEqual(parallel.map(e => e.name), serialNames);
     for (const [name, value] of inputFiles) assert.equal(await readFile(path.join(dir, name), 'utf8'), value);
 
     const common = await fileEntry('evidence/view-0.png', path.join(dir, 'alias.png'));
@@ -347,6 +355,21 @@ test('Pillow keeps transparent RGB exact and rejects unsupported depths, oversiz
     '        assert codec["_same_rgba"](a,b) == (a.tobytes() == b.tobytes())',
     'result = codec["convert"](str(src),str(dst))',
     'assert result["identical"] and result["webpBytes"] < result["sourceBytes"]',
+    'cache = folder / "cache"',
+    'def cached(): return codec["convert"](src, dst, only_smaller=True, cache_dir=str(cache))',
+    'assert cached()["identical"]',
+    'saved = dst.read_bytes()',
+    'with patch.object(Image.Image,"save",side_effect=AssertionError("cache miss")):',
+    '    assert cached()["cacheHit"] and dst.read_bytes() == saved',
+    'record, = cache.glob("*.cache")',
+    'record.write_bytes(b"broken")',
+    'assert not cached().get("cacheHit") and dst.read_bytes() == saved',
+    'import hashlib',
+    'with Image.new("RGBA",(200,100),"red") as wrong: wrong.save(dst,"WEBP",lossless=True)',
+    'wrong_bytes = dst.read_bytes()',
+    'record.write_bytes(hashlib.sha256(wrong_bytes).digest() + wrong_bytes)',
+    'assert not cached().get("cacheHit") and dst.read_bytes() == saved',
+    'assert cached()["cacheHit"]',
     'alias = folder / "same.png"; alias.hardlink_to(src)',
     'original = src.read_bytes()',
     'for same in [src, alias]:',

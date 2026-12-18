@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { appendIndexEvents, previousArchives, withIndexLock } from './archive-index.mjs';
-import { git, hashBytes, hashStream } from './archive-pack.mjs';
+import { git, hashBytes, hashStream, readArchiveEntries } from './archive-pack.mjs';
 import { byteLimit, entryLimit, manifestLimit, safePathComponent, sequentialReadOptions } from './archive-limits.mjs';
 import { loadBddOutputConfig } from './bdd-output-config.mjs';
 
@@ -311,10 +311,7 @@ async function buildVerifiedArchive(temporary, plan, manifest) {
           if (offset !== data.length) throw new Error(`封存內容不符：${entry.name}`);
         } else if (await hashStream(input) !== record.sha256) throw new Error(`封存內容不符：${entry.name}`);
       }
-      for (let start = 0; start < zip.entries.length; start += 4) {
-        const batch = await Promise.allSettled(zip.entries.slice(start, start + 4).map(verify));
-        for (const result of batch) if (result.status === 'rejected') throw result.reason;
-      }
+      await readArchiveEntries(zip.entries, verify);
       if (expected.size) throw new Error(`封存缺少檔案：${expected.keys().next().value}`);
     } finally { await zip.close(); }
     const sha256 = await hashStream(createReadStream(temporary, sequentialReadOptions(before.size)));

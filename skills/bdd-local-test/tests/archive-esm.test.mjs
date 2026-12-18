@@ -10,7 +10,7 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { addSnapshots, fileEntry, sourceFiles } from '../scripts/lib/archive-pack.mjs';
+import { addSnapshots, fileEntry, readArchiveEntries, sourceFiles } from '../scripts/lib/archive-pack.mjs';
 import { archiveCommand } from '../scripts/lib/archive.mjs';
 import { maskCommand } from '../scripts/lib/mask-evidence.mjs';
 import { archiveCommandJson } from './archive-command-fixture.mjs';
@@ -24,6 +24,41 @@ import { expandArchive } from '../scripts/lib/extract.mjs';
 import { openZip, writeZip } from '../scripts/lib/zip-io.mjs';
 
 const exec = promisify(execFile);
+
+test('archive readers refill free slots while preserving input order', async () => {
+  let release;
+  const slow = new Promise(resolve => { release = resolve; });
+  const started = [];
+  const items = [0, 1, 2, 3, 4, 5];
+  const reading = readArchiveEntries(items, async item => {
+    started.push(item);
+    if (item === 0) await slow;
+    return item * 2;
+  });
+  assert.deepEqual(started, [0, 1, 2, 3]);
+  await new Promise(resolve => setImmediate(resolve));
+  release();
+  assert.deepEqual(started, items);
+  assert.deepEqual(await reading, [0, 2, 4, 6, 8, 10]);
+});
+
+test('archive readers stop scheduling after failure and drain earlier errors in order', async () => {
+  let release;
+  const slow = new Promise(resolve => { release = resolve; });
+  const started = [];
+  const reading = readArchiveEntries([0, 1, 2, 3, 4], async item => {
+    started.push(item);
+    if (item === 0) {
+      await slow;
+      throw new Error('earlier entry');
+    }
+    if (item === 1) throw new Error('faster failure');
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  release();
+  await assert.rejects(reading, /earlier entry/);
+  assert.deepEqual(started, [0, 1, 2, 3]);
+});
 
 test('compact archives fit the manifest byte limit without dropping metadata', async t => {
   const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'bdd-manifest-limit-')));
@@ -644,7 +679,13 @@ test('archive and recompress validate matching image bytes by extension before w
     await t.test(operation, async () => {
       const archive = path.join(f.root, operation + '.zip');
       if (operation === 'archive') {
-        await run('archive', '--dir', f.dir, '--archive-root', f.root, '--destination', archive);
+        const save = file => run('archive', '--dir', f.dir, '--archive-root', f.root, '--destination', file);
+        const first = await save(archive);
+        assert.equal(first.webpCacheHits, 0);
+        const second = await save(path.join(f.root, 'cached.zip'));
+        assert.equal(second.webpCacheHits, 3);
+        assert.equal(second.webpConverted, 3);
+        assert.ok(second.webpWorkers >= 1 && second.webpWorkers <= 4);
       } else {
         await f.command('--destination', archive); // Original ZIP deduplicates the PNG and JPEG names before conversion.
         const original = await expandArchive({ archive, to: path.join(f.base, 'original') });
