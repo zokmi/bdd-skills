@@ -1,4 +1,4 @@
-<!-- markdown-translator:440cfdb96e28a45c491f54fac71f4806743b8a40c1fca2c92240e4eb2cdfb061 -->
+<!-- markdown-translator:ef9c644374a5b1716fc701f60eb280e65790f99dad88b109bfcaf7ec2e1de7f9 -->
 # BDD Skills
 
 [English](README.md)·[繁體中文](README.zh-TW.md)
