@@ -9,8 +9,36 @@ import { fileURLToPath } from 'node:url';
 import { selectMode, modes } from '../scripts/select-mode.mjs';
 import { readiness, waitForCpu } from '../scripts/readiness.mjs';
 import { angularProbe } from '../scripts/angular-probe.mjs';
+import { nativeProbeArgs, nativeWakeup } from '../scripts/native-probe.mjs';
 import validate from '../../bdd-local-test/scripts/lib/config-validator.mjs';
 import { environment } from '../../bdd-local-test/scripts/lib/receipt-validators.mjs';
+
+test('only direct Angular one-shot probes disable watching and live reload', () => {
+  const args = ['node', 'node_modules/@angular/cli/bin/ng.js', 'serve', '--port', '4201'];
+  assert.deepEqual(nativeProbeArgs(args, true, false), [...args, '--watch=false', '--live-reload=false']);
+  assert.equal(nativeProbeArgs(args, true, true), args);
+  assert.equal(nativeProbeArgs(args, false, false), args);
+  for (const argv of [['npm', 'start'], ['node', 'other/ng.js', 'serve'], ['node', args[1], 'build'],
+    ...['--poll', '--watch', '--watch=true', '--no-watch', '--live-reload', '--hmr', '--'].map(f => [...args, f])]) {
+    assert.equal(nativeProbeArgs(argv, true, false), argv);
+  }
+});
+
+test('native probes wake on first banner and retain bounded fallback without one', async () => {
+  const m = readiness(100, 10000, 10000);
+  m.log('❯ Building...', 200);
+  m.log('Application bundle generation complete. [1.2 seconds]', 1400);
+  m.log('➜  Local: http://127.0.0.1:4201/', 1520);
+  m.log('➜  Local: http://127.0.0.1:4201/', 1700);
+  assert.deepEqual([m.state.buildStartMs, m.state.buildEndMs, m.state.serverUrlMs], [100, 1300, 1420]);
+  const signal = nativeWakeup();
+  let woke = false;
+  signal.wait(3000).then(() => { woke = true; });
+  signal.wake();
+  await Promise.resolve();
+  assert.equal(woke, true);
+  await signal.wait(5);
+});
 
 test('stage only compatible Podman probes, never hot reload or ordinary sessions', t => {
   const cwd = mkdtempSync(join(tmpdir(), 'bdd-angular-'));

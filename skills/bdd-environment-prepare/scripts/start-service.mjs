@@ -6,6 +6,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { createInterface } from 'node:readline';
 import { readiness, waitForCpu } from './readiness.mjs';
+import { nativeProbeArgs, nativeWakeup } from './native-probe.mjs';
 import { angularProbe, template } from './angular-probe.mjs';
 import { check } from '../../bdd-docker-config/scripts/compose-config.mjs';
 import { loadKitConfig } from '../../bdd-local-test/scripts/lib/kit-config.mjs';
@@ -42,13 +43,23 @@ function listening(host, port) {
     socket.setTimeout(2000, () => socket.destroy(new Error('Port check timed out')));
   });
 }
-async function probe(url, remaining, primary = false) {
+async function probe(url, remaining, primary = false, failures) {
   try {
     const response = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(Math.min(primary ? 5000 : 20000, remaining)) });
-    if (!response.ok) { await response.body?.cancel(); return; }
+    if (!response.ok) {
+      if (failures) failures.http++;
+      await response.body?.cancel();
+      return;
+    }
     if (!primary) { await response.arrayBuffer(); return { status: response.status }; }
     return { status: response.status, matches: (await response.text()).includes(v.expect) };
-  } catch { return; }
+  } catch (error) {
+    if (failures) {
+      if (error.name === 'TimeoutError') failures.timeout++;
+      else if (error.cause?.code === 'ECONNREFUSED') failures.refused++;
+      else failures.other++;
+    }
+  }
 }
 async function main() {
   const begin = Date.now();
@@ -132,24 +143,34 @@ async function main() {
   if (!occupied && await listening(host, port)) throw new Error('Endpoint became occupied before launch');
   const started = Date.now();
   const monitor = readiness(started, timeout * 1000, maximum * 1000);
+  const signal = nativeWakeup();
+  const failures = { refused: 0, timeout: 0, http: 0, other: 0 };
+  let singleBuild = false;
   const remaining = () => monitor.remaining(Date.now());
   function observe(proc) {
     for (const input of [proc.stdout, proc.stderr]) {
-      if (input) createInterface({ input }).on('line', line => monitor.log(line, Date.now()));
+      if (input) createInterface({ input }).on('line', line => {
+        const previous = monitor.state.serverUrlMs;
+        monitor.log(line, Date.now());
+        if (monitor.state.failure || previous !== monitor.state.serverUrlMs) signal.wake();
+      });
     }
   }
   let interrupted = false;
-  const interrupt = () => { interrupted = true; };
+  const interrupt = () => { interrupted = true; signal.wake(); };
   process.on('SIGINT', interrupt);
   process.on('SIGTERM', interrupt);
   try {
     if (ownership === 'owned') {
       if (mode === 'native') {
-        child = spawn(native[0], native.slice(1), { cwd, windowsHide: true, stdio: v.probe ? ['ignore','pipe','pipe'] : 'ignore',
+        const argv = nativeProbeArgs(native, v.probe, v['hot-reload']);
+        singleBuild = argv !== native;
+        child = spawn(argv[0], argv.slice(1), { cwd, windowsHide: true, stdio: v.probe ? ['ignore','pipe','pipe'] : 'ignore',
           detached: true });
         observe(child);
-        child.on('error', () => { failed = true; });
-        child.on('exit', () => { failed = true; });
+        const onExit = () => { failed = true; signal.wake(); };
+        child.on('error', onExit);
+        child.on('exit', onExit);
       } else {
         const up = compose(mode, ['up', '-d', '--no-deps', v.service], { timeout: remaining() });
         if (up.status !== 0) throw new Error(mode + ' compose up failed: ' + failure(up) + '. Check project logs');
@@ -161,10 +182,12 @@ async function main() {
         observe(logs);
       }
     }
-    let nextInspect = Date.now() + 10000, firstHttpMs, checkMs;
+    let nextInspect = Date.now() + 10000, firstHttpMs, checkMs, attempts = 0;
     for (;;) {
       if (failed || interrupted) throw new Error('Startup interrupted or native process exited');
-      const response = await probe(url, remaining(), true);
+      const banner = monitor.state.serverUrlMs;
+      attempts++;
+      const response = await probe(url, remaining(), true, failures);
       if (response && !response.matches) throw new Error('Endpoint identity mismatch');
       if (response) {
         firstHttpMs ??= Date.now() - started;
@@ -195,12 +218,16 @@ async function main() {
         console.log(JSON.stringify({ request, ...selection, resource: child?.pid ?? id, ...load,
           workspace: id ? (overlay ? 'tmpfs' : 'compose') : undefined,
           readyMs: now - started, totalMs: now - begin, buildMs: monitor.state.buildMs, firstHttpMs, checkMs,
+          buildStartMs: monitor.state.buildStartMs, buildEndMs: monitor.state.buildEndMs,
+          serverUrlMs: monitor.state.serverUrlMs, attempts, failures, singleBuild: child ? singleBuild : undefined,
           health: monitor.state.health, logUnavailable: monitor.state.logUnavailable,
           status: [response, ...checks].map(x => x.status) }));
         return;
       }
       if (occupied) throw new Error('Existing service not ready');
-      await sleep(Math.min(response ? 1000 : 400, remaining()));
+      if (failed || interrupted || banner !== monitor.state.serverUrlMs) continue;
+      const building = singleBuild && banner === undefined && monitor.state.phase !== 'checking';
+      await signal.wait(Math.min(building ? 3000 : response ? 1000 : 400, remaining()));
     }
   } finally {
     logs?.kill();

@@ -45,10 +45,13 @@ export function readiness(start, baseMs, maximumMs) {
       } else if (/Application bundle generation failed|Failed to compile/i.test(line)) {
         state.failure = 'Build failed';
       } else if (state.phase === 'starting' && /(?:^|\s)Building\.\.\.|Generating browser application bundles/i.test(line)) {
+        state.buildStartMs = now - start;
         advance('compiling', now + 2 * baseMs);
       }
+      if (/Local:\s+https?:\/\//.test(line)) state.serverUrlMs ??= now - start;
       const match = line.match(/Application bundle generation complete\.\s*\[([\d.]+) seconds\]/);
       if (match && state.buildMs === undefined) {
+        state.buildEndMs = now - start;
         state.buildMs = Math.round(Number(match[1]) * 1000);
         if (state.phase !== 'checking') advance('compiled', now + 60000);
       }

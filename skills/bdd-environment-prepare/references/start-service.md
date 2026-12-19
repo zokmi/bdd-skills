@@ -35,6 +35,12 @@ node $entry @service --mode podman --probe
 - 工具讀取本輪容器日誌或原生 `--probe` 程序輸出，辨識 Angular 編譯階段。未辨識時沿用一般時限。容器退出或編譯失敗會中止。暫時 unhealthy 或次要端點失敗可在期限內重試。有健康檢查的容器須回報 healthy 才能通過。
 - 回執的 `totalMs` 含預檢和 `cpuWaitMs`，不含停止。從啟動到第一個符合的首頁為 `firstHttpMs`，全部通過為 `readyMs`。`checkMs` 為最後一次次要端點檢查耗時。`buildMs` 取自可辨識的編譯日誌，已包含在啟動時間內。
 
+## 原生 Angular 單次啟動
+
+直接執行 `node node_modules/@angular/cli/bin/ng.js serve` 並帶 `--probe` 時，工具加上 `--watch=false --live-reload=false`，回執標示 `singleBuild: true`。啟動期間每 3 秒探測一次，收到 Angular 的 Local 網址即喚醒。持續服務、`--hot-reload`、自訂 npm 命令及明指定監看或 HMR 參數均保留原命令。
+
+診斷時先扣除 CPU 等待，依 `buildStartMs`、`buildEndMs`、`serverUrlMs` 比對 `firstHttpMs`，區分 CLI 載入、編譯、服務監聽與首頁回應。前三項是從啟動到工具收到對應日誌的毫秒數，缺少日誌時不提供。容器日誌可能延遲送達，不能將這些欄位當作容器內部的精確時間戳。`attempts` 記錄首頁探測次數，`failures` 統計拒絕連線、逾時、非成功 HTTP 及其他錯誤。
+
 ## Angular 編譯與熱更新
 
 依實際選中的引擎決定掛載方式，無須手動加入 [Angular 覆寫檔](angular-probe.yaml)。只對本輪新啟動的容器生效。借用前由 owner 確認原服務符合需求。
