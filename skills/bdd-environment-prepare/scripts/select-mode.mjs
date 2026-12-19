@@ -1,4 +1,4 @@
-export const modes = ['native', 'podman', 'docker'];
+export const modes = ['native', 'docker', 'podman'];
 
 // A failed launch may have side effects. Only advance past unavailable candidates.
 export function selectMode(request, verified, available) {

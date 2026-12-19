@@ -1,4 +1,4 @@
-<!-- markdown-translator:ef9c644374a5b1716fc701f60eb280e65790f99dad88b109bfcaf7ec2e1de7f9 -->
+<!-- markdown-translator:876519fd799c1affee81761b115d7b9440caccd1478f20c09b4aba1b1b608ee2 -->
 # BDD Skills
 
 [English](README.md)·[繁體中文](README.zh-TW.md)
@@ -48,7 +48,7 @@ codex plugin add bdd-skills@zokmi-bdd-skills
 * [`bdd-docker-config`](skills/bdd-docker-config/SKILL.md)— 為被測專案建立或修復 Dockerfile、Compose 檔案和環境範例。報告執行的靜態檢查。使用`bdd-local-test`當請求也要求進行現場驗收測試時。
 * [`bdd-environment-prepare`](skills/bdd-environment-prepare/SKILL.md)— 檢查現有服務、驗證 Docker 設定並移交經過驗證的端點。
 * [`bdd-fixture-prepare`](skills/bdd-fixture-prepare/SKILL.md)— 重複使用固定裝置並填補第一個場景的授權空白。
-* [`bdd-local-test`](skills/bdd-local-test/SKILL.md)— [自動選擇啟動模式](skills/bdd-environment-prepare/references/start-service.md)，依序共用、原生、Podman、Docker，也可用 `--mode` 指定。[驗證撰寫設置](skills/bdd-docker-config/references/compose-bdd.md#啟動前檢查)在開始服務之前。在經過驗證的測試環境中自動建立缺少的共用夾具。最終運行後，詢問一次是否保留新創建的燈具（如果有）。使用證據報告[診斷準備時間](skills/bdd-local-test/references/preparation-diagnosis.md).
+* [`bdd-local-test`](skills/bdd-local-test/SKILL.md)— [自動選擇啟動模式](skills/bdd-environment-prepare/references/start-service.md)，依序共用、原生、Docker、Podman，也可用 `--mode` 指定。[驗證撰寫設置](skills/bdd-docker-config/references/compose-bdd.md#啟動前檢查)在開始服務之前。在經過驗證的測試環境中自動建立缺少的共用夾具。最終運行後，詢問一次是否保留新創建的燈具（如果有）。使用證據報告[診斷準備時間](skills/bdd-local-test/references/preparation-diagnosis.md).
 * [`bdd-verification-check`](skills/bdd-verification-check/SKILL.md)— 將先前的驗證輪次與目標結帳進行比較，並確定哪些內容可以重複使用或需要重新測試。
 * [`bdd-result-audit`](skills/bdd-result-audit/SKILL.md)— 獨立檢查當地報告的證據是否支持其測試修訂的結論。
 * [`bdd-evidence-archive`](skills/bdd-evidence-archive/SKILL.md)— 尋找、建立或恢復 BDD 檔案，預覽證據清理並在需要時套用經過驗證的清理。

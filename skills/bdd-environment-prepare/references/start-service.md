@@ -2,9 +2,9 @@
 
 由服務 owner 在受測 worktree 根目錄執行 [start-service.mjs](../scripts/start-service.mjs)。先按[共用規則](../../bdd-local-test/references/service-startup.md)核實服務身分、上游、版本及資料範圍。只盤點時不要執行。工具適用於單一 loopback HTTP(S) 服務。多服務先依[啟動指引](../../bdd-local-test/references/service-launch.md)處理相依、slot 和一次性工作。
 
-1. 使用者指定的模式用 `--mode native|podman|docker|auto` 傳入，優先於 worktree 的 `.bdd/config.json` 中 `kit.startupMode`。未指定預設 `auto`。設定檔只存模式，啟動命令依專案指引核實後傳入。
-2. 既有服務的 owner、版本、設定與路由已核實才帶 `--verified native|podman|docker|external`（擇一）。工具偵測端口並重新驗證回應。相容服務回傳 borrowed。已占用但未核實或指定模式不符時停止，不替換占用者。
-3. 自動模式在空埠上依序選原生、Podman、Docker。提供全部適用候選的參數。未提供原生命令、缺執行檔或必要檔案、引擎或 Compose 不可用時記錄跳過原因。模式鎖定時不改走其他模式。有效設定不符、啟動或就緒失敗時回報阻塞，查明原因後重試。
+1. 使用者指定的模式用 `--mode native|docker|podman|auto` 傳入，優先於 worktree 的 `.bdd/config.json` 中 `kit.startupMode`。未指定預設 `auto`。設定檔只存模式，啟動命令依專案指引核實後傳入。
+2. 既有服務的 owner、版本、設定與路由已核實才帶 `--verified native|docker|podman|external`（擇一）。工具偵測端口並重新驗證回應。相容服務回傳 borrowed。未核實的埠若仍占用，每 250 毫秒重試，預設最多等待 10 秒。用 `--port-wait` 指定 0 至 300 整秒，0 代表立即報錯。逾時、模式不符或啟動前埠被重新占用時停止，不替換占用者。
+3. 自動模式在空埠上依序選原生、Docker、Podman。提供全部適用候選的參數。未提供原生命令、缺執行檔或必要檔案、引擎或 Compose 不可用時記錄跳過原因。模式鎖定時不改走其他模式。有效設定不符、啟動或就緒失敗時回報阻塞，查明原因後重試。
 4. `--probe` 於檢查完成後釋放這次啟動的服務。一般啟動保留服務，記錄輸出中的 mode、ownership、resource 與版本、設定雜湊和證據，依[停止規則](../../bdd-local-test/references/service-stop.md)核對 PID 或容器 ID 再釋放。不可停止借用服務。
 
 ## 範例
@@ -33,7 +33,7 @@ node $entry @service --mode podman --probe
 - 新啟動前每秒取樣整機 CPU，連續三次低於 `--cpu-limit`（預設 85%，0 停用）才啟動。最多等 `--cpu-wait` 秒（預設 300），超時不啟動。借用服務略過等待。引擎預檢與 CPU 等待各自計時。
 - 預設啟動預算 300 秒，上限 900 秒。若只傳 `--timeout 60`，上限也為 60 秒。要允許延長則另傳 `--max-timeout 180`。從啟動時計算，包含 Compose up。第一次看到編譯開始，保留兩倍預算供編譯；編譯完成或首頁首次符合時，分別至少保留 60、45 秒，均不超過上限。重複訊息不續期。
 - 工具讀取本輪容器日誌或原生 `--probe` 程序輸出，辨識 Angular 編譯階段。未辨識時沿用一般時限。容器退出或編譯失敗會中止。暫時 unhealthy 或次要端點失敗可在期限內重試。有健康檢查的容器須回報 healthy 才能通過。
-- 回執的 `totalMs` 含預檢和 `cpuWaitMs`，不含停止。從啟動到第一個符合的首頁為 `firstHttpMs`，全部通過為 `readyMs`。`checkMs` 為最後一次次要端點檢查耗時。`buildMs` 取自可辨識的編譯日誌，已包含在啟動時間內。
+- 回執的 `totalMs` 含預檢、連接埠重試等待 `portWaitMs` 和 `cpuWaitMs`，不含停止。從啟動到第一個符合的首頁為 `firstHttpMs`，全部通過為 `readyMs`。`checkMs` 為最後一次次要端點檢查耗時。`buildMs` 取自可辨識的編譯日誌，已包含在啟動時間內。
 
 ## 原生 Angular 單次啟動
 

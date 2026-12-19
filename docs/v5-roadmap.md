@@ -46,7 +46,7 @@
 
 1. **狀態來源**　沿用 [v3 核准清單](../skills/bdd-local-test/schemas/approved-plan.schema.json)、[派工](../skills/bdd-local-test/schemas/assignment.schema.json)、[結果](../skills/bdd-local-test/schemas/result.schema.json)、[釋放回執](../skills/bdd-local-test/schemas/resource-release.schema.json) 及 verification.json。新增本輪獨立事件檔，只記舊契約缺少的活動、狀態觀察與時刻。摘要可重建，不能自行提供審核 PASS。
 2. **並行安全**　另設明確寫入操作取得執行權、登記開始及完成。以任務、清單雜湊、組別與 attempt 去重，資源鎖按實際共享目標識別。取得執行權時重新核對版本及前置，並以原子建立防止兩位代理同時取得。重複事件無副作用，衝突保留待查。未接入的新舊代理混用時禁用自動接手。
-3. **安全與證據**　自動模式依序共用、原生、Podman、Docker。指定模式不跨引擎，容器先核對有效設定。設定回執不等於就緒。沿用[環境授權](../skills/bdd-local-test/references/environment-confirmation.md)及[測後保留規則](../skills/bdd-local-test/references/fixture-retention.md)。不擴權、不直接寫庫或批刪。事件與摘要不保存憑證、個資或完整連線字串。UI 仍使用具名 Playwright CLI 真實操作。
+3. **安全與證據**　自動模式依序共用、原生、Docker、Podman。指定模式不跨引擎，容器先核對有效設定。設定回執不等於就緒。沿用[環境授權](../skills/bdd-local-test/references/environment-confirmation.md)及[測後保留規則](../skills/bdd-local-test/references/fixture-retention.md)。不擴權、不直接寫庫或批刪。事件與摘要不保存憑證、個資或完整連線字串。UI 仍使用具名 Playwright CLI 真實操作。
 4. **結果與交付**　派工就緒、實測通過、證據採納及允許交付分開表示。沿用 parallel-summary 檢核。缺資料標未知，缺證據不得全過。保留獨立審核、回寫授權與線上回讀要求。
 5. **升級與回退**　v4.24.2 舊檔唯讀匯入，缺事件不推定已停止。舊 CLI 與格式繼續運作。新流程先選用，通過驗收才成為預設。回退前先停止新增派工並核實所有使用者釋放資源，保留新舊紀錄。若只交付唯讀查詢，建議先發 4.x 預覽版。
 

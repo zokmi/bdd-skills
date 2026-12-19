@@ -6,6 +6,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { checkPort } from '../scripts/port-release.mjs';
 import { selectMode, modes } from '../scripts/select-mode.mjs';
 import { readiness, waitForCpu } from '../scripts/readiness.mjs';
 import { angularProbe } from '../scripts/angular-probe.mjs';
@@ -89,10 +90,14 @@ test('CLI honors worktree mode, explicit override and probe cleanup', async t =>
   for (const mode of ['auto', 'native']) {
     const result = launch('--mode', mode);
     assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).portWaitMs, 0);
     assert.equal(JSON.parse(result.stdout).mode, 'native');
   }
   assert.match(launch('--mode', 'native', '--requires', 'absent').stderr, /missing native dependency/);
   assert.match(launch('--mode', 'native', '--max-timeout', '5').stderr, /Invalid timeout/);
+  for (const value of ['-1', '301', 'NaN', '0.5']) {
+    assert.match(launch('--port-wait=' + value).stderr, /Invalid --port-wait/);
+  }
   const retry = "let count=0;require('http').createServer((req,res)=>{" +
     "if(req.url==='/asset' && !count++)res.statusCode=503;res.end('test-ready')" +
     "}).listen(" + port + ",'127.0.0.1');setTimeout(()=>process.exit(),15000)";
@@ -102,6 +107,23 @@ test('CLI honors worktree mode, explicit override and probe cleanup', async t =>
   const result = JSON.parse(recovered.stdout);
   assert.deepEqual(result.status, [200, 200]);
   assert.ok(result.readyMs > result.firstHttpMs && result.totalMs >= result.readyMs);
+});
+
+test('port guard waits for release without replacing or borrowing an unknown listener', async t => {
+  const host = '127.0.0.1';
+  const server = createServer(socket => socket.destroy());
+  await new Promise(resolve => server.listen(0, host, resolve));
+  t.after(() => { if (server.listening) server.close(); });
+  const { port } = server.address();
+  assert.deepEqual(await checkPort(host, port, 'native', 10000), { occupied: true, portWaitMs: 0 });
+  await assert.rejects(checkPort(host, port, undefined, 0), /Occupied endpoint/);
+  await assert.rejects(checkPort(host, port, undefined, 350), /Occupied endpoint/);
+  assert.ok(server.listening);
+  server.once('connection', () => server.close());
+  const released = await checkPort(host, port, undefined, 5000);
+  assert.equal(released.occupied, false);
+  assert.ok(released.portWaitMs > 0);
+  assert.deepEqual(await checkPort(host, port, undefined, 0), { occupied: false, portWaitMs: 0 });
 });
 
 test('CPU gate requires consecutive low samples, times out and permits bypass', async () => {
@@ -146,19 +168,19 @@ test('failed builds abort, stale milestones never revive a timed out service', (
   assert.throws(() => hard.remaining(1000), /Timeout during compiling/);
 });
 
-test('auto tries native, Podman and Docker in order, stops at first available mode', () => {
-  for (const [index, chosen] of ['native', 'podman', 'docker'].entries()) {
+test('auto tries native, Docker and Podman in order, stops at first available mode', () => {
+  for (const [index, chosen] of ['native', 'docker', 'podman'].entries()) {
     const visited = [];
     const result = selectMode('auto', undefined, mode => {
       visited.push(mode);
       return mode === chosen ? null : 'offline';
     });
-    assert.deepEqual(visited, ['native', 'podman', 'docker'].slice(0, index + 1));
+    assert.deepEqual(visited, ['native', 'docker', 'podman'].slice(0, index + 1));
     assert.equal(result.mode, chosen);
     assert.equal(result.skipped.length, index);
     assert.equal(result.ownership, 'owned');
   }
-  assert.throws(() => selectMode('auto', null, () => 'missing'), /native: missing.*podman: missing.*docker: missing/);
+  assert.throws(() => selectMode('auto', null, () => 'missing'), /native: missing.*docker: missing.*podman: missing/);
 });
 
 test('manual mode never falls back, verified reuse never launches', () => {

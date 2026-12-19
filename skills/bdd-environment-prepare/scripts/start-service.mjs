@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
-import { connect } from 'node:net';
+import { checkPort, listening } from './port-release.mjs';
 import { delimiter, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
@@ -18,7 +18,7 @@ const { values: v } = parseArgs({ options: {
   mode: string, dir: string, url: string, expect: string, verified: string, native: string,
   requires: many, project: string, service: string, file: many, target: string,
   path: many, timeout: string, 'max-timeout': string, 'cpu-limit': string, 'cpu-wait': string,
-  probe: { type: 'boolean' }, 'hot-reload': { type: 'boolean' },
+  'port-wait': string, probe: { type: 'boolean' }, 'hot-reload': { type: 'boolean' },
 } });
 const cwd = resolve(v.dir ?? '.');
 const windows = process.platform === 'win32';
@@ -34,14 +34,6 @@ function executable(name) {
     const file = statSync(resolve(cwd, dir, name + ext), { throwIfNoEntry: false });
     return file?.isFile() && (windows || (file.mode & 0o111));
   }));
-}
-function listening(host, port) {
-  return new Promise((done, fail) => {
-    const socket = connect({ host, port });
-    socket.once('connect', () => { socket.destroy(); done(true); });
-    socket.once('error', error => error.code === 'ECONNREFUSED' ? done(false) : fail(error));
-    socket.setTimeout(2000, () => socket.destroy(new Error('Port check timed out')));
-  });
 }
 async function probe(url, remaining, primary = false, failures) {
   try {
@@ -68,6 +60,10 @@ async function main() {
   const timeout = Number(v.timeout ?? 300);
   const maximum = Number(v['max-timeout'] ?? v.timeout ?? 900);
   const cpu = Number(v['cpu-limit'] ?? 85);
+  const portWait = Number(v['port-wait'] ?? 10);
+  if (!(Number.isInteger(portWait) && portWait >= 0 && portWait <= 300) || v['port-wait'] === '') {
+    throw new Error('Invalid --port-wait (0-300 seconds)');
+  }
   const wait = Number(v['cpu-wait'] ?? 300);
   if (!(maximum >= timeout && maximum <= 86400 && cpu >= 0 && cpu <= 100 && wait >= 3 && wait <= 86400)) {
     throw new Error('Invalid timeout or CPU limits');
@@ -93,8 +89,7 @@ async function main() {
     const override = overlay ? ['--file=-'] : [];
     return run(mode, [...base, ...override, ...args], { ...options, input: overlay });
   }
-  const occupied = await listening(host, port);
-  if (occupied && !v.verified) throw new Error('Occupied endpoint: verify owner, version and routing before --verified');
+  const { occupied, portWaitMs } = await checkPort(host, port, v.verified, portWait * 1000);
   function available(mode) {
     if (mode === 'native') {
       if (!native || !executable(native[0])) return 'missing native command';
@@ -215,7 +210,7 @@ async function main() {
         if (failed || interrupted) throw new Error('Service exited during checks');
         healthy = true;
         const now = Date.now();
-        console.log(JSON.stringify({ request, ...selection, resource: child?.pid ?? id, ...load,
+        console.log(JSON.stringify({ request, ...selection, portWaitMs, resource: child?.pid ?? id, ...load,
           workspace: id ? (overlay ? 'tmpfs' : 'compose') : undefined,
           readyMs: now - started, totalMs: now - begin, buildMs: monitor.state.buildMs, firstHttpMs, checkMs,
           buildStartMs: monitor.state.buildStartMs, buildEndMs: monitor.state.buildEndMs,

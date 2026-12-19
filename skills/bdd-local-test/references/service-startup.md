@@ -4,7 +4,7 @@
 
 ## 選擇本輪啟動方式
 
-無依賴免啟動。[自動](../../bdd-environment-prepare/references/start-service.md)依序共用、原生、Podman、Docker。指定模式不遞補。
+無依賴免啟動。[自動](../../bdd-environment-prepare/references/start-service.md)依序共用、原生、Docker、Podman。指定模式不遞補。
 
 依斷言與前置去重 UI、API 和上游。查端點、就緒紀錄或 slot。核對產物、設定、資料授權與路由，相符即可跨組、批次或 worktree 共用。SHA 不同須以產物雜湊或建置輸入（含依賴及未提交異動）證明相符。熱重載期間固定來源。派工與結果填實際版本及網址。
 

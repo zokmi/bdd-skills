@@ -1,6 +1,6 @@
 ---
 name: bdd-environment-prepare
-description: 準備或盤點本機 BDD 服務，判定可否共用、選擇原生、Podman 或 Docker 並驗證設定並交付就緒證據。只改設定用 bdd-docker-config。
+description: 準備或盤點本機 BDD 服務，判定可否共用、選擇原生、Docker 或 Podman 並驗證設定並交付就緒證據。只改設定用 bdd-docker-config。
 ---
 
 # 準備 BDD 環境
