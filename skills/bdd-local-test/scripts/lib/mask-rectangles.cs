@@ -42,7 +42,7 @@ internal static class MaskRectangles
     /// <summary>判斷裁切後的半開矩形是否至少覆蓋一個像素。</summary>
     public static bool HasArea(int x, int y, int right, int bottom)
     {
-        return right > x && bottom > y;
+        return x < right && y < bottom;
     }
 
     private static void Render(Job job, Rule[] rules)
@@ -64,7 +64,9 @@ internal static class MaskRectangles
                         Rule rule = rules[index];
                         int x = Math.Max(0, rule.rect[0]), y = Math.Max(0, rule.rect[1]);
                         int right = Math.Min(canvas.Width, rule.rect[2]), bottom = Math.Min(canvas.Height, rule.rect[3]);
-                        if (!HasArea(x, y, right, bottom)) throw new InvalidDataException("Mask rectangle covers no pixels: " + job.input);
+                        if (!HasArea(x, y, right, bottom)) throw new InvalidDataException(
+                            "Mask rectangle covers no pixels after clipping: " +
+                            (x >= right ? (y >= bottom ? "width and height" : "width") : "height"));
                         Color color = ColorTranslator.FromHtml(rule.color);
                         if (color.A != 255) throw new InvalidDataException("Rectangle masks require an opaque color.");
                         using (var brush = new SolidBrush(color))

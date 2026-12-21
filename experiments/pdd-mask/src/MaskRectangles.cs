@@ -6,6 +6,6 @@ public static class MaskRectangles
     [Ensures("Result == (x < right && y < bottom)")]
     public static bool HasArea(int x, int y, int right, int bottom)
     {
-        return right > x && bottom > y;
+        return x < right && y < bottom;
     }
 }

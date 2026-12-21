@@ -381,7 +381,15 @@ test('rectangle masking clips to image bounds and refuses to certify invisible o
   assert.deepEqual((await apply()).skippedAlreadyMasked, ['evidence/截圖.bmp']);
   assert.deepEqual(await apply('--brief'), { dir, applied: [], skippedAlreadyMaskedCount: 1 });
   saveRule({ rect: [9, 9, 10, 10] });
-  await assert.rejects(apply('--force'), /covers no pixels/);
+  await assert.rejects(apply('--force'), /covers no pixels after clipping: width and height/);
+  for (const [rect, axis] of [[[2, 0, 3, 1], 'width'], [[0, 2, 1, 3], 'height']]) {
+    saveRule({ rect });
+    await assert.rejects(apply('--force'), error =>
+      error.message.includes('covers no pixels after clipping: ' + axis) &&
+      !error.message.includes('width and height') && !error.message.includes(file));
+    assert.deepEqual(fs.readFileSync(file), pixels);
+    assert.deepEqual(fs.readFileSync(ledger), previous);
+  }
   saveRule({ color: 'Transparent' });
   await assert.rejects(apply('--force'), /opaque/);
   assert.deepEqual(fs.readFileSync(file), pixels);

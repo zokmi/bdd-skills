@@ -44,7 +44,7 @@ jobs:
           set -euo pipefail
           tree_digest=$(git -c core.quotePath=true ls-tree -r HEAD |
             awk -F '\t' '$2 != ".github/workflows/pdd-mask.yml"' | sha256sum | cut -d' ' -f1)
-          [[ $tree_digest == 0b3fa16e0dc1769fdb8e38a6bfc47adae3df0ce05bc1b7dbf0f71caf90b59643 ]]
+          [[ $tree_digest == 80ea4071287e787c982a2fecf1ed9810ec0b86af90b319644139fdcd5ba7e62f ]]
           input="$RUNNER_TEMP/input"
           root="$RUNNER_TEMP/upload/run1"
           mkdir -p "$input" "$root/sample"
