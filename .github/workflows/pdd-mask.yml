@@ -1,0 +1,87 @@
+name: Mask area proof pilot
+on:
+  push:
+    branches: [codex/pdd-mask-3c2]
+permissions:
+  contents: read
+jobs:
+  windows:
+    if: github.repository_id == '1394331569' && !github.event.deleted
+    runs-on: windows-2025
+    timeout-minutes: 12
+    outputs:
+      release: ${{ steps.product.outputs.release }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: product
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA -or (git status --porcelain --ignored)) { throw 'checkout' }
+          node experiments/pdd-mask/check-source.mjs
+          if ($LASTEXITCODE) { throw 'source' }
+          $release = & ./experiments/pdd-mask/check-windows.ps1
+          if ($release -cnotmatch '^Windows Release cases=1296 source=[A-F0-9]{64} IL=[a-zA-Z0-9+/=]+$' -or $release -isnot [string]) { throw 'release' }
+          "release=$release" >> $env:GITHUB_OUTPUT
+          node --test skills/bdd-local-test/tests/mask-evidence.test.mjs
+  proof:
+    needs: windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      PDD_BUILD_CONFIGURATION: Release
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: 核對受測樹與證明輸入
+        env:
+          WINDOWS_RESULT: ${{ needs.windows.outputs.release }}
+        run: |
+          set -euo pipefail
+          tree_digest=$(git -c core.quotePath=true ls-tree -r HEAD |
+            awk -F '\t' '$2 != ".github/workflows/pdd-mask.yml"' | sha256sum | cut -d' ' -f1)
+          [[ $tree_digest == 0b3fa16e0dc1769fdb8e38a6bfc47adae3df0ce05bc1b7dbf0f71caf90b59643 ]]
+          input="$RUNNER_TEMP/input"
+          root="$RUNNER_TEMP/upload/run1"
+          mkdir -p "$input" "$root/sample"
+          node experiments/pdd-schedule/3b/capture-checkout.mjs > "$root/checkout.json"
+          node experiments/pdd-mask/check-source.mjs > "$root/method.log"
+          echo "$WINDOWS_RESULT" > "$root/windows.log"
+          cp --parents skills/bdd-local-test/scripts/lib/{mask-rectangles.cs,mask-evidence.mjs,windows-compiler.mjs} \
+            experiments/pdd-mask/{*.sh,*.mjs,*.ps1,src/*.cs,src/*.csproj} "$root/sample/"
+          cp -r experiments/pdd-mask/{src,*.sh,.gitignore} "$input/"
+          curl --proto '=https' --proto-redir '=https' --retry 3 -fsSL \
+            https://github.com/githubnext/pdd-kit/releases/download/0.0.14/pdd-kit-0.0.14-linux-x64.tar.gz -o "$input/kit.tgz"
+          echo "6d462302a821f026a0dcdb345d1c297eace6e797ae51c11e7634cc31f365e0ce  $input/kit.tgz" | sha256sum -c -
+          chmod 755 "$input"
+          chmod -R a+rX "$input"
+          docker create --name proof --user node --cap-drop ALL --security-opt no-new-privileges \
+            --mount "type=bind,source=$input,target=/input,readonly" \
+            docker.io/library/node@sha256:6d0f2491e51b4048eed896495be5b492622e469ccfd8f232ca01304ad639c40c bash /input/bootstrap.sh
+          trap 'docker rm -f proof >/dev/null' EXIT
+          docker start -a proof > "$RUNNER_TEMP/proof.log" 2>&1 || { echo 'PDD verification failed'; exit 1; }
+          [[ $(docker inspect -f '{{.State.ExitCode}}' proof) == 0 ]]
+          logs="$RUNNER_TEMP/reports"
+          docker cp proof:/home/node/logs "$logs"
+          [[ -d $logs && ! -L $logs && -z $(find "$logs" -mindepth 1 ! -type f -print -quit) ]]
+          [[ $(find "$logs" -type f | wc -l) == 10 ]]
+          mkdir "$root/logs"
+          cp "$logs"/{build,report,ci,il}.log "$logs"/{,gate-}{spec,code,domain}.json "$root/logs/"
+          [[ -z $(find "$root" ! -type f ! -type d -print -quit) ]]
+          if grep -rE 'BEGIN [A-Z ]*PRIVATE KEY|github_pat_|gh[pousr]_[a-zA-Z0-9]{30,}|AKIA[A-Z0-9]{16}' "$root" > /dev/null; then exit 1; else [[ $? == 1 ]] || exit 1; fi
+          node experiments/pdd-mask/quality.mjs "$root/logs" > "$RUNNER_TEMP/quality.log" 2>&1
+          cd "$root"
+          find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
+          sha256sum SHA256SUMS
+          echo '3C-2 僅驗證裁切後正面積判斷。待獨審，禁止授予 Proven。' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: pdd-${{ github.run_id }}-${{ github.run_attempt }}-run1
+          path: ${{ runner.temp }}/upload
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: false
