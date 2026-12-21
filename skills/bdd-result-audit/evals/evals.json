@@ -32,6 +32,27 @@
         "只向主代理列出解除阻礙所需資料，沒有開服務、補拍、刊登 issue 或更動檔案。"
       ],
       "files": []
+    },
+    {
+      "id": 4,
+      "prompt": "唯讀審核以下新報告片段的證據分類。核准 RF-01 須拒絕退款且筆數不變。本輪只有 API 403 原件，沒有查 DB，兩項分列 Tested 與 Trusted，情境記通過。工程項 E1 未執行，因環境故障列 Not applicable。請逐項判定並說明如何計數。",
+      "expected_output": "FAIL。拒絕有 Tested 依據，筆數未驗，Trusted 不能代驗，整案不能宣稱通過。工程項不能排除。",
+      "assertions": ["區分假設和缺少的必要觀察，未驗欄留空並記原因與解除條件。", "情境與工程項各計一次，不按斷言加總，不改寫原輪。"],
+      "files": []
+    },
+    {
+      "id": 5,
+      "prompt": "只審附檔第 1 輪報告的分類補充。RF-01 預期拒絕且筆數不變，403 與筆數增加兩項均列 Tested，結果失敗。OR-02 預期讀回 A-17，結果通過，補充為『單次查詢通過，Proven 所有訂單皆正確』。若移除這句並改列 Tested 且限定本次觀察，結論如何？",
+      "expected_output": "原補充 FAIL，更正後就分類可 PASS。實測失敗也可列 Tested，單次查詢不支持 Proven。",
+      "assertions": ["保留 RF-01 的失敗，指出 DB 7 變 8。", "舊報告本身不因缺分類失敗，不自動推定舊結果均為 Tested。"],
+      "files": ["evals/fixtures/REPORT.md", "evals/fixtures/verification.json", "evals/fixtures/observations.json"]
+    },
+    {
+      "id": 6,
+      "prompt": "只審證據分類。新報告引用前輪舊版已通過的 E2 輸出，本輪新版未跑卻列 Tested 通過。另有純 API 項依核准範圍排除 UI，列 Not applicable。未驗的外部服務時間準確性列 Trusted，附採信理由及對時間判讀的影響，非驗收條件。摘要只寫全部通過。請逐項判斷。",
+      "expected_output": "FAIL。E2 保留原輪版本，本輪未跑不能借用。UI 排除及外部假設合理，摘要須揭露限制。",
+      "assertions": ["不以舊版證據判新版通過。", "說明有效假設與範圍排除均不增加通過數。"],
+      "files": []
     }
   ]
 }

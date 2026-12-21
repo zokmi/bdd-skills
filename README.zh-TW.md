@@ -1,4 +1,4 @@
-<!-- markdown-translator:876519fd799c1affee81761b115d7b9440caccd1478f20c09b4aba1b1b608ee2 -->
+<!-- markdown-translator:70912ae0f71c3153c360c3ffb8e991c4dc43ebfa94b47c4746b31a89ae4d731e -->
 # BDD Skills
 
 [English](README.md)·[繁體中文](README.zh-TW.md)
@@ -50,10 +50,10 @@ codex plugin add bdd-skills@zokmi-bdd-skills
 * [`bdd-fixture-prepare`](skills/bdd-fixture-prepare/SKILL.md)— 重複使用固定裝置並填補第一個場景的授權空白。
 * [`bdd-local-test`](skills/bdd-local-test/SKILL.md)— [自動選擇啟動模式](skills/bdd-environment-prepare/references/start-service.md)，依序共用、原生、Docker、Podman，也可用 `--mode` 指定。[驗證撰寫設置](skills/bdd-docker-config/references/compose-bdd.md#啟動前檢查)在開始服務之前。在經過驗證的測試環境中自動建立缺少的共用夾具。最終運行後，詢問一次是否保留新創建的燈具（如果有）。使用證據報告[診斷準備時間](skills/bdd-local-test/references/preparation-diagnosis.md).
 * [`bdd-verification-check`](skills/bdd-verification-check/SKILL.md)— 將先前的驗證輪次與目標結帳進行比較，並確定哪些內容可以重複使用或需要重新測試。
-* [`bdd-result-audit`](skills/bdd-result-audit/SKILL.md)— 獨立檢查當地報告的證據是否支持其測試修訂的結論。
+* [`bdd-result-audit`](skills/bdd-result-audit/SKILL.md) — 依受測版本逐項核對斷言。用[證據分類](skills/bdd-local-test/references/reporting.md#證據分類)區分實測結果、假設與排除項目。即使測試失敗，證據仍可成立。
 * [`bdd-evidence-archive`](skills/bdd-evidence-archive/SKILL.md)— 尋找、建立或恢復 BDD 檔案，預覽證據清理並在需要時套用經過驗證的清理。
 * [`bdd-ui-design-spec`](skills/bdd-ui-design-spec/SKILL.md)— 將提供的設計轉換為 UI 規格。實現 UI 後，將渲染的螢幕和互動與該規範進行比較並報告差異。
-* [`bdd-scenario-audit`](skills/bdd-scenario-audit/SKILL.md)— 依要求審核場景文件。確定哪些場景涵蓋每個業務規則和 UI 交互，並報告其位置的差距和建議的修復措施。
+* [`bdd-scenario-audit`](skills/bdd-scenario-audit/SKILL.md) — 依需求核對業務規則與 UI 互動。透過[反例](skills/bdd-local-test/references/scenario-coverage.md#業務規則與反例)找出情境可能漏掉的錯誤，再確認選測清單涵蓋必要的例表列與斷言。
 * [`bdd-issue-reply-audit`](skills/bdd-issue-reply-audit/SKILL.md) — 在上傳之前查看完整的草稿，然後根據變更和 BDD 結果驗證已發佈的回覆及其附件，然後再停止服務或詢問如何處理分支。
 
 ## 及時回歸檢查

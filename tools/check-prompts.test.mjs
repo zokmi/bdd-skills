@@ -5,6 +5,32 @@ import { promptEntries, decodePrompts, createMeter, checkPrompts, limits, measur
 const originals = workspace();
 const meter = createMeter();
 
+test('撰寫、獨立審查及選測共用業務規則反例分析', () => {
+  const refs = 'skills/bdd-local-test/references/';
+  const coverage = originals.get(refs + 'scenario-coverage.md');
+  for (const term of ['前置條件', '不變量', '後置條件', '錯誤實作', '反例']) {
+    assert.ok(coverage.includes(term), term);
+  }
+  for (const file of ['skills/bdd-scenario-authoring/SKILL.md', refs + 'feature-guide.md',
+    'skills/bdd-scenario-audit/references/reviewer.md', refs + 'execution-scope-review.md',
+    refs + 'scenario-planning.md', refs + 'scenario-reviewer.md']) {
+    assert.match(originals.get(file), /反例.*scenario-coverage\.md/, file);
+  }
+  assert.ok(originals.get('skills/bdd-test-plan/SKILL.md').includes('scenario-planning.md)'));
+});
+
+test('報告與兩道審核共用逐項證據分類', () => {
+  const refs = 'skills/bdd-local-test/references/';
+  const rules = originals.get(refs + 'reporting.md');
+  for (const name of ['Tested', 'Trusted', 'Not applicable', 'Proven']) {
+    assert.ok(rules.includes('| ' + name + ' |'), name);
+  }
+  for (const file of ['skills/bdd-result-audit/SKILL.md', refs + 'issue-reply-criteria.md']) {
+    assert.ok(originals.get(file).includes('reporting.md#證據分類)'), file);
+  }
+  assert.ok(originals.get('skills/bdd-issue-reply-audit/SKILL.md').includes('issue-reply-criteria.md)'));
+});
+
 test('review gates link the same failure contract without replacing the scenario issue format', () => {
   const refs = 'skills/bdd-local-test/references/';
   const files = ['scenario-review', 'scenario-reviewer', 'execution-scope-review', 'approved-plan-review',

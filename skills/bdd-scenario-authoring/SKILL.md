@@ -5,6 +5,8 @@ description: 依需求新增、改寫或整併 BDD／Gherkin Feature，維護所
 
 # 撰寫 BDD 情境
 
+確認需求與模組後，依[業務規則與反例](../bdd-local-test/references/scenario-coverage.md#業務規則與反例)核對同功能既有斷言。送審附承諾對照及缺口，Feature 只寫具體行為與可觀察結果。
+
 先讀受測專案的指引與需求原件，核對本批異動及既有情境。依[模組規格](../bdd-local-test/references/modules.md)定位 `.bdd/modules/<portal>/<主路由>/`。修改沿用原 ID 與舊單號；新增依模組前綴取下一號，退役的 ID 留在 `removed`。模組歸屬有疑義時依[範圍與來源](../bdd-local-test/references/workflow-and-scenarios.md)處理。
 
 依[Feature 寫法](../bdd-local-test/references/feature-guide.md)把需求寫成可判定的結果。功能同時承諾業務規則與 UI 互動時，各用獨立 ID 驗業務結果與可見變化。純 API、事件或排程依實際入口寫業務情境。實作偏離已確認的需求時保留需求預期，標示已知缺陷。

@@ -2,6 +2,20 @@
   "skill_name": "bdd-scenario-audit",
   "evals": [
     {
+      "id": 13,
+      "prompt": "僅審附檔的語意。兩份均為同一 API 功能，已取得全部相關情境。需求第 2 條要求同場地不可重疊，允許相接，拒絕時資料不變，成功只新增指定時段。先假設移除含 08:30 的例子，再恢復該列。兩次 lint 均無格式錯誤。只比較能否辨識僅檢查新起點、把相接視為重疊、忽略場地這三種實作。",
+      "expected_output": "移除時必修，恢復後就三種錯誤均有覆蓋。",
+      "assertions": ["指出僅檢查新起點會漏掉完整包含，列 SC-01 對應值及拒絕後斷言。","辨識另一檔 SC-02 的相接與不同場地列，勿判重複缺漏。","區分 lint 與語意，未實測產品。"],
+      "files": ["evals/fixtures/schedule/01-rejected.feature", "evals/fixtures/schedule/02-accepted.feature"]
+    },
+    {
+      "id": 14,
+      "prompt": "只審兩項語意。已取得所有相關檔案。R1 明定拒絕時不能寫入，orders.feature 的 OR-04 只驗 HTTP 403。R2 沒有說時段相接是否可接受，schedule.feature 尚未寫相接案例。",
+      "expected_output": "R1 必修，R2 待確認。",
+      "assertions": ["提出錯誤寫入後仍回 403 的反例及前後值斷言。","不得自行決定相接規則，保留待確認及整體 FAIL。"],
+      "files": []
+    },
+    {
       "id": 12,
       "prompt": "唯讀複審訂單模組，兩份附件是基準與候選的完整 Feature，沒有其他相關情境。R1 要求買家申請已出貨訂單退款時收到拒絕且不新增申請。R2 要求帳務人員查已付款、待付款、取消的訂單時分別讀到 paid、due、void。兩版 lint 均無格式問題，其餘規約已確認。請指出候選對哪一部分仍有依據、哪裡需要補正。",
       "expected_output": "第一個 Rule 的背景改成客服，OR-01 的拒絕與筆數斷言無法證明買家的 R1。合列一次來源與兩個缺口。第二個 Rule 的身分仍是帳務人員，OR-02 的兩個保留例子只是換序，paid、due 仍涵蓋；cancelled→void 列被刪，R2 的這個分支缺漏。文件結論 FAIL，未執行產品實測。",
