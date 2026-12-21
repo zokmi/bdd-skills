@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Pal.Annotations">
+      <HintPath>../.pdd-kit/vendor/pal-csharp/src/Pal.Annotations/bin/Debug/net10.0/Pal.Annotations.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+</Project>

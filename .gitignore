@@ -1,2 +1,6 @@
 node_modules/
 .test-tools/
+bin/
+obj/
+.pdd-kit/
+artifacts/

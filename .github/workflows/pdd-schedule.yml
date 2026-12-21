@@ -1,0 +1,87 @@
+name: PDD schedule evidence
+on:
+  push:
+    branches: [codex/pdd-schedule-3b]
+
+permissions:
+  contents: read
+
+jobs:
+  reproduce:
+    if: github.repository_id == '1394331569' && github.ref == 'refs/heads/codex/pdd-schedule-3b' && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      PDD_BUILD_CONFIGURATION: Release
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 核對預審樹與實際 checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 工作流程本身由外部 policy 綁定 blob。其他檔案連同模式、路徑和物件 ID 一起固定。
+          tree_digest=$(git -c core.quotePath=true ls-tree -r HEAD |
+            awk -F '\t' '$2 != ".github/workflows/pdd-schedule.yml"' | sha256sum | cut -d' ' -f1)
+          [[ $tree_digest == 3b4a66c1fc2ecc97bda5355c525f7af0f9adfffdec08e640f2d4b4268e1692f7 ]]
+          node 3b/capture-checkout.mjs > "$RUNNER_TEMP/checkout.json"
+          mkdir "$RUNNER_TEMP/input"
+          git bundle create "$RUNNER_TEMP/input/tested.bundle" HEAD
+          cp 3b/run-ci.sh "$RUNNER_TEMP/input/"
+          node --test check-domain.test.mjs
+
+      - name: 重現形式化驗證、反例及三組變異
+        shell: bash
+        run: |
+          set -euo pipefail
+          input="$RUNNER_TEMP/input"
+          curl --proto '=https' --proto-redir '=https' --retry 3 -fsSL \
+            https://github.com/githubnext/pdd-kit/releases/download/0.0.14/pdd-kit-0.0.14-linux-x64.tar.gz -o "$input/kit.tgz"
+          echo "6d462302a821f026a0dcdb345d1c297eace6e797ae51c11e7634cc31f365e0ce  $input/kit.tgz" | sha256sum -c -
+          chmod 755 "$input"
+          chmod 644 "$input"/*
+          # 僅傳入受測版本及組態。容器看不到 GitHub 憑證、上傳路徑和取證紀錄。
+          docker create --name proof --user node --cap-drop ALL --security-opt no-new-privileges \
+            --mount "type=bind,source=$input,target=/input,readonly" \
+            -e TESTED_SHA="$GITHUB_SHA" -e PDD_BUILD_CONFIGURATION \
+            docker.io/library/node@sha256:6d0f2491e51b4048eed896495be5b492622e469ccfd8f232ca01304ad639c40c \
+            bash /input/run-ci.sh
+          trap 'docker rm -f proof >/dev/null' EXIT
+          docker start -a proof > "$RUNNER_TEMP/container.log" 2>&1 || {
+            grep -E '^驗證失敗，腳本第 [0-9]+ 行$' "$RUNNER_TEMP/container.log" || true
+            exit 1
+          }
+          [[ $(docker inspect -f '{{.State.ExitCode}}' proof) == 0 ]]
+          docker cp proof:/home/node/evidence "$RUNNER_TEMP/output"
+
+      - name: 只封存核准原件並在工作紀錄另存清單指紋
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/upload/run1"
+          mkdir -p "$root/sample"
+          cp "$RUNNER_TEMP/checkout.json" "$root/"
+          cp --parents src/{CommonMinute,Schedule,ScheduleSpots}.cs src/Schedule.csproj tests/{Checks.csproj,Program.cs} \
+            probes/OutsideDomain.cs check-domain.mjs run.sh controls.sh verify-mutations.mjs "$root/sample/"
+          cd "$RUNNER_TEMP/output"
+          [[ -z $(find . ! -type f ! -type d -print -quit) ]]
+          cp --parents environment.log final.log logs/{backend,ci,controls,domain,il,report,runtime}.log \
+            logs/{,gate-}{spec,code,domain}.json controls/{start-only,closed,other-venue,weak}/report.log "$root/"
+          cd "$root"
+          find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
+          [[ $(wc -l < SHA256SUMS) == 31 ]]
+          sha256sum SHA256SUMS
+          echo '重現排程試點。原生規格 FAIL 6/9，程式 4/4，補強規格 9/9。禁止授予 Proven。' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 上傳單層 ZIP
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: pdd-${{ github.run_id }}-${{ github.run_attempt }}-run1
+          path: ${{ runner.temp }}/upload
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: false

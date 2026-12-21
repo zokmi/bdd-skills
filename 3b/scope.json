@@ -1,0 +1,30 @@
+{
+  "schema": "bdd-pdd-scope/v1",
+  "id": "PDD-SCHEDULE-01",
+  "backend": "pulse-csharp",
+  "version": "0.0.14",
+  "source": "src/Schedule.cs",
+  "target": "Schedule.HasConflict",
+  "requires": "a < b && c < d",
+  "ensures": "Result == (same && !(b <= c || d <= a))",
+  "assumptions": [],
+  "examples": [
+    "SC-01-partial",
+    "SC-01-encloses",
+    "SC-02-touch",
+    "SC-02-other"
+  ],
+  "inputs": {
+    "src/Schedule.cs": "1128963f1ecaf544a10be87cc379d271727fa73011675871bd89aec766aaac85",
+    "src/Schedule.csproj": "fa27b5cbbfe72511997a2e5d747eed840bc611a1e38fb8c2480c709275b62ab1",
+    "src/ScheduleSpots.cs": "30feb195d83723df66d90e5fdf27cbc937a90b702b0a2bd732d5f0a60eb9ce3e",
+    "src/CommonMinute.cs": "31d3c95985d265b0d9322d6ddde5562cd823810f007e7ebd6df35bf0eabca7b5",
+    "tests/Checks.csproj": "82c187cf6b388c2dcbfa0314e1643b7bab513fab1e9236869722f571ad547a12",
+    "tests/Program.cs": "8e261615b3c860caa022e01564177faa8fe2b908794b2369b0cb1823f572a307",
+    "probes/OutsideDomain.cs": "2fa367e03c715e1d8dd10ade1c23794edd42897578078f9135fb3f3902b6846f",
+    "check-domain.mjs": "48d8e74cb4df54ec95ee3dc17c69068e0ace35e34e3d739ae4d3a8d561fa8a10",
+    "run.sh": "9939f2f314d262b86e7e1d52acfd4cc2a6b709a5fa3c8170ab4ced50b8e93aaa",
+    "controls.sh": "fb40944e7ff665925b518e88d00d9966136c6ffe88ba19f91b0ee64dfb3b794f",
+    "verify-mutations.mjs": "3b2e77607c4ab8d8d75eb637d2f9a9ed88ef042d553deec15cee8340bd0fd59c"
+  }
+}
