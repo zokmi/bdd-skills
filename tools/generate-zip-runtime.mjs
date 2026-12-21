@@ -22,7 +22,7 @@ const result = await build({
   // Share yazl's copy of the dual-format CRC module with the streaming reader.
   alias: { 'buffer-crc32': createRequire(import.meta.url).resolve('buffer-crc32') },
   stdin: { resolveDir: root, contents: [
-    "export { openPromise as openReader } from 'yauzl';",
+    "export { openPromise as openReader, fromBufferPromise as openBufferReader } from 'yauzl';",
     "export { ZipFile as ZipWriter } from 'yazl';",
     "import crc32 from 'buffer-crc32';",
     "export const fallbackCrc32 = crc32.unsigned;",

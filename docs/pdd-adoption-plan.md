@@ -1,5 +1,7 @@
 # BDD Skills 證據分類與業務規則審查導入計畫
 
+v5.12.0 加入第三階段 [3A 場地排程試點](../experiments/pdd-schedule/README.md)與 [3B 證據旁路核對](../skills/bdd-local-test/references/pdd-evidence.md)。[實際 GitHub Actions 原件](../experiments/pdd-schedule/3b/github-run.md)已通過來源核對。原生規格變異仍為 FAIL（6/9），維持禁用 `Proven`。
+
 規劃基準為 v5.10.2（`c453b74`）。v5.11.0 已將[證據分類](../skills/bdd-local-test/references/reporting.md#證據分類)與[業務規則及反例分析](../skills/bdd-local-test/references/scenario-coverage.md#業務規則與反例)納入既有技能。以下保留設計與驗收依據。兩階段均不安裝 [PDD Kit](https://github.com/githubnext/pdd-kit#read-the-report-with-your-agent)，不新增形式化驗證器。
 
 ## 現況與設計取捨

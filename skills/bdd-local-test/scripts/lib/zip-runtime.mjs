@@ -539,7 +539,7 @@ var require_yauzl = __commonJS({
     exports.fromRandomAccessReader = fromRandomAccessReader;
     exports.openPromise = openPromise2;
     exports.fromFdPromise = fromFdPromise;
-    exports.fromBufferPromise = fromBufferPromise;
+    exports.fromBufferPromise = fromBufferPromise2;
     exports.fromRandomAccessReaderPromise = fromRandomAccessReaderPromise;
     exports.dosDateTimeToDate = dosDateTimeToDate;
     exports.getFileNameLowLevel = getFileNameLowLevel;
@@ -565,7 +565,7 @@ var require_yauzl = __commonJS({
         });
       });
     }
-    function fromBufferPromise(buffer, options2) {
+    function fromBufferPromise2(buffer, options2) {
       return new Promise((resolve, reject) => {
         fromBuffer(buffer, { ...options2, lazyEntries: true }, function(err, zipfile) {
           if (err) return reject(err);
@@ -2334,9 +2334,11 @@ var import_yazl = __toESM(require_yazl());
 var import_buffer_crc32 = __toESM(require_dist());
 var fallbackCrc32 = import_buffer_crc32.default.unsigned;
 var export_ZipWriter = import_yazl.ZipFile;
+var export_openBufferReader = import_yauzl.fromBufferPromise;
 var export_openReader = import_yauzl.openPromise;
 export {
   export_ZipWriter as ZipWriter,
   fallbackCrc32,
+  export_openBufferReader as openBufferReader,
   export_openReader as openReader
 };

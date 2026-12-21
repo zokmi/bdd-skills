@@ -3,7 +3,7 @@ import zlib from 'node:zlib';
 import { once } from 'node:events';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { openReader, ZipWriter, fallbackCrc32 } from './zip-runtime.mjs';
+import { openReader, openBufferReader, ZipWriter, fallbackCrc32 } from './zip-runtime.mjs';
 import { entryLimit, sequentialReadOptions } from './archive-limits.mjs';
 
 const crc32 = zlib.crc32 ?? fallbackCrc32;
@@ -20,12 +20,15 @@ async function* checkedChunks(input, entry) {
 }
 
 export async function openZip(file, { maxEntries = entryLimit, readTimestamps = true } = {}) {
-  const zip = await openReader(file, { autoClose: false, validateEntrySizes: true });
+  const inMemory = Buffer.isBuffer(file);
+  const zip = inMemory ? await openBufferReader(file, { validateEntrySizes: true, strictFileNames: true })
+    : await openReader(file, { autoClose: false, validateEntrySizes: true });
   const entries = [];
   let closed;
   function close() {
     if (!closed) {
-      closed = once(zip, 'close');
+      // 記憶體讀取器沒有檔案描述元，不會發出檔案關閉事件。
+      closed = inMemory ? Promise.resolve() : once(zip, 'close');
       zip.close();
     }
     return closed;

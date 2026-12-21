@@ -1,0 +1,5 @@
+scope.json text eol=lf
+ci-policy.json text eol=lf
+pdd-schedule.yml text eol=lf
+sample.zip binary
+ci-50740256808-1.zip binary
