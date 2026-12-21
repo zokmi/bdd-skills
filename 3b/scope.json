@@ -15,7 +15,7 @@
     "SC-02-other"
   ],
   "inputs": {
-    "src/Schedule.cs": "1128963f1ecaf544a10be87cc379d271727fa73011675871bd89aec766aaac85",
+    "src/Schedule.cs": "f9bbd3f657a80f088b1a8cbccacda71ac32162cd45f955dfce710ba9b4ae6c15",
     "src/Schedule.csproj": "fa27b5cbbfe72511997a2e5d747eed840bc611a1e38fb8c2480c709275b62ab1",
     "src/ScheduleSpots.cs": "30feb195d83723df66d90e5fdf27cbc937a90b702b0a2bd732d5f0a60eb9ce3e",
     "src/CommonMinute.cs": "31d3c95985d265b0d9322d6ddde5562cd823810f007e7ebd6df35bf0eabca7b5",
@@ -25,6 +25,8 @@
     "check-domain.mjs": "48d8e74cb4df54ec95ee3dc17c69068e0ace35e34e3d739ae4d3a8d561fa8a10",
     "run.sh": "9939f2f314d262b86e7e1d52acfd4cc2a6b709a5fa3c8170ab4ced50b8e93aaa",
     "controls.sh": "fb40944e7ff665925b518e88d00d9966136c6ffe88ba19f91b0ee64dfb3b794f",
-    "verify-mutations.mjs": "3b2e77607c4ab8d8d75eb637d2f9a9ed88ef042d553deec15cee8340bd0fd59c"
+    "verify-mutations.mjs": "0a78c2baf58f528bbdb68dc650bf719ec9f924f617113a62a7bc92124f5df1b3",
+    "3b/run-ci.sh": "371215c805135c178af9088b7c541c0f115a3a0fbb834ba5509e09999b0bdef9",
+    "3b/capture-checkout.mjs": "69b6a8f1c99de5c6fa03c9035e9506be065ce69a16e68cf53e4b61a7ffa7908c"
   }
 }

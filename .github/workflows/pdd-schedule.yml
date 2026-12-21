@@ -27,7 +27,7 @@ jobs:
           # 工作流程本身由外部 policy 綁定 blob。其他檔案連同模式、路徑和物件 ID 一起固定。
           tree_digest=$(git -c core.quotePath=true ls-tree -r HEAD |
             awk -F '\t' '$2 != ".github/workflows/pdd-schedule.yml"' | sha256sum | cut -d' ' -f1)
-          [[ $tree_digest == 3b4a66c1fc2ecc97bda5355c525f7af0f9adfffdec08e640f2d4b4268e1692f7 ]]
+          [[ $tree_digest == d1358509526a6ed53b6d40524e505f52565f4b216cd17c042b24c41e76d45f2b ]]
           node 3b/capture-checkout.mjs > "$RUNNER_TEMP/checkout.json"
           mkdir "$RUNNER_TEMP/input"
           git bundle create "$RUNNER_TEMP/input/tested.bundle" HEAD
@@ -66,16 +66,16 @@ jobs:
           mkdir -p "$root/sample"
           cp "$RUNNER_TEMP/checkout.json" "$root/"
           cp --parents src/{CommonMinute,Schedule,ScheduleSpots}.cs src/Schedule.csproj tests/{Checks.csproj,Program.cs} \
-            probes/OutsideDomain.cs check-domain.mjs run.sh controls.sh verify-mutations.mjs "$root/sample/"
+            probes/OutsideDomain.cs check-domain.mjs run.sh controls.sh verify-mutations.mjs 3b/run-ci.sh 3b/capture-checkout.mjs "$root/sample/"
           cd "$RUNNER_TEMP/output"
           [[ -z $(find . ! -type f ! -type d -print -quit) ]]
           cp --parents environment.log final.log logs/{backend,ci,controls,domain,il,report,runtime}.log \
             logs/{,gate-}{spec,code,domain}.json controls/{start-only,closed,other-venue,weak}/report.log "$root/"
           cd "$root"
           find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
-          [[ $(wc -l < SHA256SUMS) == 31 ]]
+          [[ $(wc -l < SHA256SUMS) == 33 ]]
           sha256sum SHA256SUMS
-          echo '重現排程試點。原生規格 FAIL 6/9，程式 4/4，補強規格 9/9。禁止授予 Proven。' >> "$GITHUB_STEP_SUMMARY"
+          echo '3C-1 排程試算。原生規格 9/9，程式 6/6，補強規格 9/9。CI 身分須另行核對，禁止授予 Proven。' >> "$GITHUB_STEP_SUMMARY"
 
       - name: 上傳單層 ZIP
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f

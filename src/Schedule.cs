@@ -9,6 +9,9 @@ public static class Schedule
     [Ensures("Result == (same && !(b <= c || d <= a))")]
     public static bool HasConflict(int a, int b, int c, int d, bool same)
     {
+        // 兩段都不可為零長度。要求驗證器從契約推出此性質，不作為執行期輸入檢查。
+        Pal.Assert(a != b);
+        Pal.Assert(c != d);
         return same && a < d && c < b;
     }
 }

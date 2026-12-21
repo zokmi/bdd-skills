@@ -25,8 +25,14 @@ mkdir "$HOME/bin"
 ln -s "$HOME/pdd-kit/bin/pdd-kit.mjs" "$HOME/bin/pdd-kit"
 export PATH="$HOME/bin:$PATH"
 [[ $(pdd-kit --version) == 'pdd-kit 0.0.14' ]]
-sed -n '/^pdd-kit tool pulse-csharp trust-gate --check$/,$p' run.sh > "$run/prove.sh"
+# 沿用雜湊固定的命令，排除舊試點預期原生規格失敗的斷言。
+sed -n '/^pdd-kit tool pulse-csharp trust-gate --check$/,/^    cat .*gate-.*log"/p' run.sh > "$run/prove.sh"
 [[ -s $run/prove.sh ]]
+cat >> "$run/prove.sh" <<'END'
+    [[ $rc == 0 ]]
+done
+node "$base/verify-mutations.mjs" "$run/logs"
+END
 
 # 在同一份 checkout 建置。取證後才產生 trust gate，執行前驗證固定版本。
 export DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1
