@@ -2,7 +2,7 @@
 
 評估日為 2026-12-21。基準是 bdd-skills [v5.11.0](https://github.com/zokmi/bdd-skills/tree/6f79b75c87282b5b27f565d10910af8114d56555) 與 PDD Kit [0.0.14](https://github.com/githubnext/pdd-kit/releases/tag/0.0.14)。本文保留延續[前兩階段](pdd-adoption-plan.md)的原始提案。
 
-v5.12.0 已完成 [3A 試點](../experiments/pdd-schedule/README.md)與 [3B 端到端驗證](../experiments/pdd-schedule/3b/github-run.md)。範圍限 C# 排程範例，沒有驗證產品程式。3C 尚未啟用，所有結果維持 `grantsProof: false`，禁用 `Proven`。
+v5.12.1 已完成 [3A 試點](../experiments/pdd-schedule/README.md)與 [3B 端到端驗證](../experiments/pdd-schedule/3b/github-run.md)。範圍限 C# 排程範例，沒有驗證產品程式。3C 尚未啟用，所有結果維持 `grantsProof: false`，禁用 `Proven`。
 
 ## 決策摘要
 

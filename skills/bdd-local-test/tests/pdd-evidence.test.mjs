@@ -29,7 +29,8 @@ function digest(data) {
 
 /** 只還原倉庫內固定的測試樣本，避免用外部封存建立測試檔。 */
 async function restore(t) {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bdd-pdd-'));
+  // macOS 的 /var 是連結。只解析測試根目錄，保留封存還原時的連結防護。
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'bdd-pdd-')));
   t.after(() => fs.rm(dir, { recursive: true, force: true, maxRetries: 3 }));
   const zip = await openZip(options.evidence);
   try {
