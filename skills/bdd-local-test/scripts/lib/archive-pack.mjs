@@ -3,7 +3,7 @@ import { createReadStream } from 'node:fs';
 import { lstat, readdir } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
-import { entryLimit, safePathComponent, sequentialReadOptions } from './archive-limits.mjs';
+import { entryLimit, rejectFixtureCache, safePathComponent, sequentialReadOptions } from './archive-limits.mjs';
 
 // Keep four reads in flight. Stop scheduling on failure and drain before callers close the ZIP.
 export async function readArchiveEntries(items, read) {
@@ -35,9 +35,18 @@ export function hashBytes(data) {
   return createHash('sha256').update(data).digest('hex').toUpperCase();
 }
 
-export async function fileEntry(name, filePath, extra = {}, smallerThan = Infinity) {
-  const stat = await lstat(filePath);
+/** 在讀取前核對一般檔案與硬連結數，兼容小型報告使用的 bigint 統計。 */
+export async function archiveSourceStat(filePath, options) {
+  rejectFixtureCache(filePath);
+  const stat = await lstat(filePath, options);
   if (!stat.isFile()) throw new Error(`來源不是一般檔案：${filePath}`);
+  if (stat.nlink !== 1 && stat.nlink !== 1n) throw new Error('不可封存多重硬連結來源');
+  return stat;
+}
+
+/** 核對來源後才開啟串流計算摘要。 */
+export async function fileEntry(name, filePath, extra = {}, smallerThan = Infinity) {
+  const stat = await archiveSourceStat(filePath);
   if (stat.size >= smallerThan) return null;
   return { name, path: filePath, size: stat.size, mtime: stat.mtime,
     sha256: await hashStream(createReadStream(filePath, sequentialReadOptions(stat.size))), extra };
@@ -61,6 +70,7 @@ export async function sourceFiles(source, required = []) {
       }
     }
     for (const item of items) {
+      rejectFixtureCache(item.name);
       const name = prefix + safePathComponent(item.name);
       if (/^(?:masking\.json\.lock$|\.bdd-(?:mask-stage|extract|prune)-)/i.test(item.name)) {
         throw new Error(`遮罩、還原或清理作業尚未完成，請稍後重試：${name}`);

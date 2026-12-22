@@ -2,6 +2,14 @@
 
 本例能重現形式化證明，並區分錯誤實作、規格過弱及無法驗證。原生規格變異檢查漏掉三個放寬輸入範圍的版本，加入兩個無效呼叫後才全數攔下。建議下階段先旁路核對證據。bdd-skills v5.11.0 的報告、計數與 `Proven` 限制均維持原狀。
 
+[4A 自動情境查漏基準](coverage/README.md)以同一組 C# 固定答案核對現有兩份 Feature，並推導反方向相接的輸入。
+
+[4B 結果判讀基準](assessment/README.md)以原四列模擬 API 回應和查回，區分產品結果與報告差異。
+
+[4C 測資記憶基準](memory/README.md)用合成帳號和排程驗證 Windows 本機加密、跨程序查回及狀態改變後的失效。
+
+[4D 反例轉回歸基準](regression/README.md)用相同的 C# 對照列，比對完整、刪列及還原後的 Feature。弱契約另外送規格審查。
+
 ## 證明範圍
 
 以 [SC-01](../../skills/bdd-scenario-audit/evals/fixtures/schedule/01-rejected.feature) 和 [SC-02](../../skills/bdd-scenario-audit/evals/fixtures/schedule/02-accepted.feature) 建立獨立範例。[Schedule.HasConflict](src/Schedule.cs) 直接供 Release 執行測試與驗證器使用。舊時段為 `[a,b)`，新時段為 `[c,d)`，端點為同一時間軸的 C# `int` 分鐘，兩段都必須有正長度。呼叫端已算好是否同場地。

@@ -1,0 +1,41 @@
+{
+  "schema": "product-pilot/v1",
+  "project": "zokmi/bdd-skills",
+  "commit": "23605fc53d4c5bd4cd632c666fe563f288491f50",
+  "tree": "a0c0762e82fd7f89292e2c8b95dc7d496dcac154",
+  "workflowBlob": "6195a1eb72cd8e8f4eb331e781416f0ebf3e6b8b",
+  "fingerprint": "733afe9f1e46256ae4a1816820f0d29f92686f1eefe1124670f770125afb0d48",
+  "engineeringId": "MASK-AREA",
+  "assertionId": "MASK-AREA-01",
+  "path": "skills/bdd-local-test/scripts/lib/mask-rectangles.cs",
+  "caller": "MaskRectangles.Render",
+  "target": "MaskRectangles.HasArea",
+  "expected": "裁切後寬、高皆為正才允許繪製",
+  "domain": "四個 Int32 裁切端點，右、下界不包含",
+  "assumptions": [
+    "畫布尺寸為正，左上取與零的最大值，右下取與畫布邊界的最小值。",
+    "本斷言為繪圖必要條件，顏色不透明等檢查仍適用。"
+  ],
+  "exclusions": [
+    "像素遮蔽完整性",
+    "機密完全遮蔽",
+    "其他繪圖途徑"
+  ],
+  "tool": "PDD Kit 0.0.14 / pulse-csharp / Linux x64 / .NET 10.0.405 / Release",
+  "minimum": {
+    "spec": 4,
+    "code": 3,
+    "domain": 4
+  },
+  "required": true,
+  "approval": "本輪使用者在實作前已核准唯一斷言與獨立唯讀代理審核，限試點分支與兩版產品變更。此文件是事後彙整，非事前簽章。",
+  "branch": "codex/pdd-mask-3c2",
+  "workflow": ".github/workflows/pdd-mask.yml",
+  "repositoryId": 1394331569,
+  "workflowId": 462269772,
+  "independentReviewer": "/root/code_review",
+  "scopeReviewer": "/root/case_review",
+  "implementation": "/root",
+  "execution": "GitHub Actions",
+  "grantsProof": false
+}

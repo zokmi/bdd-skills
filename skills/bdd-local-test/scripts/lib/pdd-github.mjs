@@ -99,7 +99,7 @@ function checkTree(result, selection, tree, files, inputs) {
 }
 
 /** 將受信任的 workflow 所記錄的乾淨 checkout 綁定到指定工作與提交。 */
-function checkCheckout(selection, files) {
+function checkCheckout(selection, files, mask) {
   const s = selection;
   const receipt = readCanonicalJson(files.get('checkout.json'));
   const ref = 'refs/heads/' + s.branch;
@@ -111,8 +111,10 @@ function checkCheckout(selection, files) {
     clean: true, expectedConfiguration: 'Release', platform: 'linux-x64', runner: 'github-hosted',
   }), 'ci-checkout');
   // 取證發生在建置前。另以已核對的 CI 原件確認實際比對的組建及來源檔。
-  const comparison = 'compared   src/CommonMinute.cs src/Schedule.cs src/ScheduleSpots.cs  as palcs reads them and as the ' +
-    receipt.expectedConfiguration + ' build of src/Schedule.csproj compiles them, with .NET SDK 10.0.405 ';
+  const sources = mask ? 'src/AreaDomain.cs src/AreaSpots.cs src/MaskRectangles.cs' :
+    'src/CommonMinute.cs src/Schedule.cs src/ScheduleSpots.cs';
+  const comparison = 'compared   ' + sources + '  as palcs reads them and as the Release build of src/' +
+    (mask ? 'Mask' : 'Schedule') + '.csproj compiles them, with .NET SDK 10.0.405 ';
   check(files.get('logs/ci.log').split('\n').some(line => line.startsWith(comparison)), 'ci-build');
   return tree;
 }
@@ -137,8 +139,17 @@ function checkArtifact(artifact, selection, archive, attempt, files) {
 
 /** 只在選用模式取得 GitHub 現行資料。最後再比對最新 attempt，拒絕沿用重跑前的結果。 */
 export async function verifyGitHub(selection, files, archive, inputs) {
-  const s = selection;
-  const tree = checkCheckout(s, files);
+  return verifyRun(selection, files, archive, inputs, false);
+}
+
+/** 遮罩試點另核對 Release 專案並保留 GitHub 建立時間，供事前授權核對。 */
+export async function verifyMaskGitHub(selection, files, archive, inputs) {
+  return verifyRun(selection, files, archive, inputs, true);
+}
+
+/** 兩個試點共用相同的來源、原件、時間及最新輪次查核。 */
+async function verifyRun(s, files, archive, inputs, mask) {
+  const tree = checkCheckout(s, files, mask);
   const endpoint = 'actions/runs/' + s.runId;
   const attempt = await github(s.repository, endpoint + '/attempts/' + s.attempt);
   checkRun(attempt, s, tree);
@@ -148,6 +159,12 @@ export async function verifyGitHub(selection, files, archive, inputs) {
   const current = await github(s.repository, endpoint);
   checkRun(current, s, tree);
   check(current.run_started_at === attempt.run_started_at, 'stale-attempt');
+  if (mask) {
+    check(Date.parse(current.created_at) <= Date.parse(current.run_started_at) &&
+      current.updated_at === attempt.updated_at, 'github-time');
+    return { tree, created: current.created_at, started: current.run_started_at, finished: current.updated_at,
+      expires: artifact.expires_at };
+  }
   return { repository: s.repository, repositoryId: s.repositoryId, workflowId: s.workflowId,
     workflowPath: s.workflowPath, workflowBlob: s.workflowBlob, branch: s.branch, runId: s.runId,
     attempt: s.attempt, artifactId: s.artifactId, artifactDigest: archive.digest, tree };

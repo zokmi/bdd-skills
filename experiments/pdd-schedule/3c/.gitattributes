@@ -1,0 +1,6 @@
+*.json text eol=lf
+*.cs text eol=lf
+*.sh text eol=lf
+*.mjs text eol=lf
+*.yml text eol=lf
+*.zip binary

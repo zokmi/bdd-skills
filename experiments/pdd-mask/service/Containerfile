@@ -1,0 +1,5 @@
+FROM docker.io/library/node@sha256:6d0f2491e51b4048eed896495be5b492622e469ccfd8f232ca01304ad639c40c
+WORKDIR /app
+COPY registry.mjs daemon.mjs rpc.mjs ./
+USER node
+ENTRYPOINT ["node", "daemon.mjs"]

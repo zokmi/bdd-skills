@@ -1,5 +1,6 @@
 import { isCliEntry } from './lib/cli-entry.mjs';
 
+/** 依子命令延遲載入對應功能。 */
 async function dispatch(command, args) {
   switch (command) {
     case 'review-check': {
@@ -13,6 +14,10 @@ async function dispatch(command, args) {
     case 'run': {
       const { runQuery } = await import('./lib/run-query.mjs');
       return runQuery(args);
+    }
+    case 'fixture-memory': {
+      const { fixtureMemoryCommand } = await import('./lib/fixture-memory.mjs');
+      return fixtureMemoryCommand(args);
     }
     case 'fixture-summary': {
       const { fixtureSummary } = await import('./lib/fixture-summary.mjs');
@@ -74,6 +79,14 @@ async function dispatch(command, args) {
       const { summaryCommand } = await import('./lib/summary-cli.mjs');
       return summaryCommand(args);
     }
+    case 'assess-assertions': {
+      const { assessmentCommand } = await import('./lib/assertion-assessment.mjs');
+      return assessmentCommand(args);
+    }
+    case 'scenario-gaps': {
+      const { scenarioGaps } = await import('./lib/scenario-gaps-cli.mjs');
+      return scenarioGaps(args);
+    }
     case 'modules': {
       const { modulesCommand } = await import('./lib/module-query.mjs');
       return modulesCommand(args);
@@ -117,10 +130,11 @@ async function dispatch(command, args) {
       return 0;
     }
     default:
-      throw new Error('Expected an internal BDD command: run, fixture-summary, modules, quality-plan, verification, verification-round, parallel-plan, parallel-summary, gitignore, loopback-slot, prepare-worktree-cli, stop-slot-services, cli-session, cli-probe, cli-screenshot, test-account, auth-state, archive, archive-index, recompress, prune, extract, mask-evidence, or review-check.');
+      throw new Error('Expected an internal BDD command: run, fixture-summary, fixture-memory, modules, scenario-gaps, assess-assertions, quality-plan, verification, verification-round, parallel-plan, parallel-summary, gitignore, loopback-slot, prepare-worktree-cli, stop-slot-services, cli-session, cli-probe, cli-screenshot, test-account, auth-state, archive, archive-index, recompress, prune, extract, mask-evidence, or review-check.');
   }
 }
 
+/** 執行共用 CLI，將輸入錯誤與分析結果分開。 */
 export async function runCli([command, ...args]) {
   try {
     process.exitCode = await dispatch(command, args);
@@ -128,7 +142,7 @@ export async function runCli([command, ...args]) {
     const output = command === 'gitignore' ? console.log : console.error;
     const payload = command === 'cli-session' ? { status: 'blocked', error: error.message } : { error: error.message };
     output(JSON.stringify(payload));
-    process.exitCode = ['run', 'fixture-summary', 'gitignore', 'modules', 'verification', 'verification-round', 'parallel-plan', 'parallel-summary', 'stop-slot-services'].includes(command) ? 2 : 1;
+    process.exitCode = ['run', 'fixture-summary', 'gitignore', 'modules', 'scenario-gaps', 'assess-assertions', 'verification', 'verification-round', 'parallel-plan', 'parallel-summary', 'stop-slot-services'].includes(command) ? 2 : 1;
   }
 }
 

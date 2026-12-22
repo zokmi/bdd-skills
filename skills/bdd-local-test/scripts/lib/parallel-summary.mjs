@@ -229,7 +229,8 @@ function historicalFeatureReader(submissions) {
   };
 }
 
-function recordedScenarios(round, submitted) {
+/** 依受測檔案、角色與情境 ID 將指定輪次對應至回報項目。 */
+export function recordedScenarios(round, submitted) {
   const recorded = new Map();
   if (!submitted.length) return recorded;
   const wanted = new Map();

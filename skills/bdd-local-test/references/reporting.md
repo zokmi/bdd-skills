@@ -20,6 +20,8 @@
 
 阻塞或未執行留空分類，記原因與解除條件。必要斷言缺證不得通過。舊報告缺分類不判錯也不推定 Tested。補測另開新輪。
 
+有結構化原件可用[逐斷言判讀](assertion-assessment.md)並列差異，保留獨立審核。
+
 ## 保存
 
 實測後切版或清理前在受測工作區[寫入](verification-record.md)。正式結案先提交全部受測異動再跑。[逐輪](verification-round.md)用 `verification-round --part result` 填 repo、分支、短 SHA、工作區狀態與四數，表頭列完整 SHA 及未提交檔案。按需用 `--part commit-subjects` 列短 SHA 與標題。[同步對照](verification-check.md)列來源 repo、兩端 commit 與比對方式，缺目標填「未找到」。

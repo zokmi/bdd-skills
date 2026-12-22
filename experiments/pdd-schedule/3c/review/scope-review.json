@@ -1,0 +1,21 @@
+{
+  "contractVersion": 1,
+  "runId": "sample-schedule-R1",
+  "attempt": 1,
+  "gate": "execution-scope",
+  "reviewer": "sample-owner",
+  "revision": {
+    "head": "a40b2dd836799cea38cbff9230935d346b7d25b9",
+    "dirtySha256": null
+  },
+  "subjectSha256": "a3a2983d855adee61a24230d64a9500ba8046cf80e89146c26a94d1dcc8a3e7d",
+  "verdict": "PASS",
+  "checks": [
+    {
+      "item": "PDD-SCHEDULE-01",
+      "status": "PASS",
+      "findingIds": []
+    }
+  ],
+  "reviewFailures": []
+}

@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import https from 'node:https';
-import { EventEmitter } from 'node:events';
-import { Readable } from 'node:stream';
+import { github } from './pdd-github-fixture.mjs';
 import { buffer } from 'node:stream/consumers';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -11,7 +10,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openZip, writeZip } from '../scripts/lib/zip-io.mjs';
+import { analyzeRegressions } from '../scripts/lib/pdd-regression.mjs';
 import { checkEvidence } from '../scripts/lib/pdd-evidence.mjs';
+import { qualify } from '../scripts/lib/pdd-qualification.mjs';
+import { reviewProof } from '../scripts/lib/pdd-review.mjs';
 
 const source = fileURLToPath(new URL('../../../experiments/pdd-schedule/', import.meta.url));
 const sample = path.join(source, '3b/sample.zip');
@@ -77,30 +79,198 @@ async function fixture(t, change = {}) {
   return { args, run, attempt: structuredClone(run), artifact, git: { sha: tree, truncated: false, tree: entries } };
 }
 
-/** 只攔截網路邊界，測試 CLI 使用的核對器沒有接受本機回應或改寫主機的參數。 */
-function github(t, f) {
-  const calls = [];
-  const base = '/repos/example/schedule/';
-  t.mock.method(https, 'get', (url, options, callback) => {
-    const key = String(url).replace('https://api.github.com' + base, '');
-    calls.push(key);
-    const replies = {
-      'actions/runs/12345678901': f.run,
-      'actions/runs/12345678901/attempts/2': f.attempt,
-      'actions/artifacts/9876543210': f.artifact,
-      ['git/trees/' + tree + '?recursive=1']: f.git,
-    };
-    const req = new EventEmitter();
-    queueMicrotask(() => {
-      const value = replies[key];
-      const res = Readable.from([Buffer.from(JSON.stringify(value ?? { detail: 'private-token' }))]);
-      res.statusCode = f.statusCode ?? (value ? 200 : 404);
-      callback(res);
-    });
-    return req;
-  });
-  return calls;
+/** 使用原始 ZIP 建立試點 GitHub 回應，避免離線測試連線。 */
+async function scheduleCi(t) {
+  const args = {
+    profile: '3c-1-ci', source, scope: path.join(source, '3c/ci/scope.json'),
+    scopeSha256: '1bbf1fc8c531bcf78bdedd3d8d96de9a0b8d079b1ea89e15ac7ad165063f7fbe',
+    ciPolicy: path.join(source, '3c/ci/policy.json'),
+    ciPolicySha256: 'ccc8562772d896583f7ad1ce85cc287d0308c3ae0679d763ab2553cdab015815',
+    evidence: path.join(source, '3c/ci/run-50758674050-1.zip'), run: 'run1',
+    manifestSha256: 'dff81b66b91dc707fe33bc1e0b91d8f9c3dfb2b56830d583a2d6693a020b1383',
+    commit: 'a40b2dd836799cea38cbff9230935d346b7d25b9',
+    ciRunId: '50758674050', ciAttempt: '1', ciArtifactId: '17420115265',
+  };
+  const approved = JSON.parse(await fs.readFile(args.ciPolicy, 'utf8'));
+  const revision = 'ed325dc4f82bab2f613d19307b70022b7ba3e941';
+  const repository = { id: approved.repositoryId, full_name: approved.repository };
+  const run = { id: Number(args.ciRunId), run_attempt: 1, workflow_id: approved.workflowId, path: approved.workflowPath,
+    event: 'push', status: 'completed', conclusion: 'success', head_branch: approved.branch, head_sha: args.commit,
+    repository, head_repository: repository, head_commit: { id: args.commit, tree_id: revision },
+    run_started_at: '2026-12-21T08:17:00Z', updated_at: '2026-12-21T08:21:00Z', referenced_workflows: [] };
+  const artifact = { id: Number(args.ciArtifactId), name: 'pdd-50758674050-1-run1', expired: false, size_in_bytes: 42652,
+    digest: 'sha256:33d82f1ca45a9bb307df45cf22f120a338dc508b156e66b7861e8a12970ee4b6',
+    created_at: '2026-12-21T08:20:06Z', expires_at: '2099-01-01T00:00:00Z',
+    workflow_run: { id: run.id, repository_id: repository.id, head_repository_id: repository.id,
+      head_branch: approved.branch, head_sha: args.commit } };
+  const entries = [{ path: approved.workflowPath, type: 'blob', mode: '100644', sha: approved.workflowBlob }];
+  const zip = await openZip(args.evidence);
+  try {
+    for (const entry of zip.entries.filter(e => e.name.startsWith('run1/sample/'))) {
+      const data = await buffer(await entry.open());
+      entries.push({ path: entry.name.slice(12), type: 'blob', mode: '100644',
+        sha: createHash('sha1').update('blob ' + data.length + '\0').update(data).digest('hex') });
+    }
+  } finally { await zip.close(); }
+  const f = { run, attempt: structuredClone(run), artifact, git: { sha: revision, truncated: false, tree: entries } };
+  const calls = github(t, f, approved.repository, args, revision);
+  return { args, calls, artifact, run, entries };
 }
+
+test('3C-1 固定原始 ZIP，模擬 GitHub 回應，身分與技術條件必須同時成立', async t => {
+  const { args, calls, artifact, run, entries } = await scheduleCi(t);
+  const result = await qualify(args);
+  assert.equal(result.verdict, 'PASS', result.reason);
+  assert.equal(result.mode, 'simulation');
+  assert.equal(result.ciIdentity, 'VERIFIED');
+  assert.equal(result.grantsProof, false);
+  assert.equal(result.files.length, 34);
+  assert.equal(result.ci.artifactDigest, artifact.digest);
+  assert.equal(calls.length, 4);
+  const mismatch = await qualify({ ...args, commit: '0'.repeat(40) });
+  assert.equal(mismatch.reason, 'commit');
+  assert.equal(mismatch.ciIdentity, 'UNVERIFIED');
+  assert.equal(calls.length, 4);
+  for (const [target, key, value, reason] of [
+    [artifact, 'expired', true, 'github-artifact-unavailable'],
+    [artifact, 'digest', 'sha256:' + '0'.repeat(64), 'github-zip'],
+    [entries.find(e => e.path === '3b/run-ci.sh'), 'sha', '0'.repeat(40), 'github-blob'],
+    [run, 'run_attempt', 2, 'github-run'],
+  ]) {
+    const saved = target[key];
+    target[key] = value;
+    const invalid = await qualify(args);
+    target[key] = saved;
+    assert.equal(invalid.reason, reason);
+    assert.equal(invalid.ciIdentity, 'UNVERIFIED');
+    assert.equal(invalid.grantsProof, false);
+    assert.equal(invalid.verdict, key === 'expired' ? 'BLOCKED' : 'REJECTED');
+  }
+});
+
+/** 在隔離副本中修改單一核准文件，另算摘要以測試語意檢查。 */
+async function editReview(root, name, change) {
+  const file = path.join(root, name + '.json');
+  const data = JSON.parse(await fs.readFile(file, 'utf8'));
+  change(data);
+  const text = JSON.stringify(data, null, 2) + '\n';
+  await fs.writeFile(file, text);
+  return createHash('sha256').update(text).digest('hex');
+}
+
+test('3C-2 重算同份原件、分離兩種審核及輪次，還原後仍禁止授予', async t => {
+  const { args, run } = await scheduleCi(t);
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'review-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const original = path.join(source, '3c/review');
+  const reviewDir = path.join(dir, 'review');
+  // 模擬外層證據封存。只還原本測試明列的固定檔名，不重建內層 ZIP。
+  const entries = [];
+  for (const name of ['applicability', 'approved-plan', 'dispatch', 'scope-review', 'result', 'proof-review']) {
+    entries.push({ name: name + '.json', data: await fs.readFile(path.join(original, name + '.json')) });
+  }
+  for (const key of ['evidence', 'scope', 'ciPolicy']) {
+    entries.push({ name: path.basename(args[key]), data: await fs.readFile(args[key]) });
+    args[key] = path.join(reviewDir, path.basename(args[key]));
+  }
+  const archive = path.join(dir, 'outer.zip');
+  await writeZip(archive, entries);
+  await fs.mkdir(reviewDir);
+  const zip = await openZip(archive);
+  try {
+    for (const { name, data } of entries) {
+      const restored = await buffer(await zip.entries.find(e => e.name === name).open());
+      assert.deepEqual(restored, data);
+      await fs.writeFile(path.join(reviewDir, name), restored);
+    }
+  } finally { await zip.close(); }
+  const request = { ...args, profile: undefined, reviewDir, stage: 'verify',
+    dispatchSha256: '9baeb7dab5dde1ca0b6e157ca848a7c603fec4eea3bbfed6c6bb9cdd641452fe',
+    proofSha256: '9f9ff46a9fff6cc9d8c5e270e8fbc71148959279edb9f37176719e93031f82b0' };
+  const pending = await reviewProof({ ...request, stage: 'prepare', proofSha256: undefined });
+  assert.equal(pending.verdict, 'PENDING', pending.reason);
+  assert.equal(pending.grantsProof, false);
+  const pass = await reviewProof(request);
+  assert.equal(pass.verdict, 'PASS', pass.reason);
+  assert.deepEqual(pass.result, pending.result);
+  assert.equal(pass.result.bddAttempt, 2);
+  assert.equal(pass.result.ci.attempt, 1);
+  assert.equal(pass.productApproved, false);
+  assert.equal(pass.grantsProof, false);
+  assert.equal(pass.ciIdentity, 'VERIFIED');
+  for (const [patch, reason] of [
+    [{ proofSha256: undefined }, 'missing-proof'], [{ dispatchSha256: undefined }, 'missing-dispatch'],
+    [{ proofSha256: '0'.repeat(64) }, 'proof-review.json'], [{ dispatchSha256: '0'.repeat(64) }, 'dispatch.json'],
+    [{ commit: '0'.repeat(40) }, 'commit'], [{ ciAttempt: '2' }, 'ci-checkout'],
+  ]) {
+    const rejected = await reviewProof({ ...request, ...patch });
+    assert.equal(rejected.reason, reason);
+    assert.equal(rejected.grantsProof, false);
+  }
+  run.run_attempt++;
+  assert.equal((await reviewProof(request)).reason, 'github-run');
+  run.run_attempt--;
+  for (const [name, change, reason] of [
+    ['dispatch', d => d.reviewer = d.author, 'independence'],
+    ['dispatch', d => d.reviewer = d.worker, 'independence'],
+    ['dispatch', d => d.owner = d.reviewer, 'independence'],
+    ['dispatch', d => d.active = false, 'authority'],
+    ['dispatch', d => d.approvedAt = '2026-12-21T09:00:00Z', 'approval-time'],
+    ['dispatch', d => d.assumptionsAccepted = false, 'authority'],
+    ['dispatch', d => d.bddAttempt++, 'result.json'],
+    ['dispatch', d => d.scopeAttempt++, 'execution-scope'],
+    ['applicability', a => a.excludes = [], 'applicability.json'],
+    ['approved-plan', p => p.groups[0].revision.head = '0'.repeat(40), 'approved-plan.json'],
+    ['scope-review', r => r.gate = 'pdd-proof', 'scope-review.json'],
+    ['result', r => r.ci.artifactId++, 'result.json'],
+    ['proof-review', r => r.reviewer = 'sample-author', 'reviewer'],
+    ['proof-review', r => r.gate = 'execution-scope', 'pdd-proof'],
+    ['proof-review', r => r.subjectSha256 = '0'.repeat(64), 'pdd-proof'],
+    ['proof-review', r => r.attempt++, 'pdd-proof'],
+    ['proof-review', r => r.checks.pop(), 'pdd-proof'],
+    ['proof-review', r => r.checks.push({ ...r.checks[0], item: 'extra' }), 'pdd-proof'],
+    ['proof-review', r => r.checks[1] = r.checks[0], 'pdd-proof'],
+    ['proof-review', r => r.checks[0].status = 'FAIL', 'pdd-proof'],
+  ]) {
+    const digest = await editReview(reviewDir, name, change);
+    const patch = name === 'dispatch' ? { dispatchSha256: digest } : name === 'proof-review' ? { proofSha256: digest } : {};
+    const result = await reviewProof({ ...request, ...patch });
+    assert.equal(result.reason, reason, String(change));
+    assert.equal(result.verdict, 'REJECTED');
+    assert.equal(result.grantsProof, false);
+    await fs.copyFile(path.join(original, name + '.json'), path.join(reviewDir, name + '.json'));
+  }
+  for (const status of ['FAIL', 'BLOCKED']) {
+    const proofSha256 = await editReview(reviewDir, 'proof-review', r => {
+      r.verdict = status;
+      r.checks[0].status = status;
+      r.checks[0].findingIds = ['F1'];
+      r.reviewFailures = [{ findingId: 'F1', gate: r.gate, item: r.checks[0].item, status, kind: 'artifact',
+        basis: '提交身分', expected: '核准提交', actual: '待確認', reason: '版本疑義', fix: '重新核對',
+        artifactEvidence: 'result.json', evidenceGap: '提交身分', codeEvidence: null }];
+    });
+    const denied = await reviewProof({ ...request, proofSha256 });
+    assert.equal(denied.verdict, status, denied.reason);
+    assert.equal(denied.grantsProof, false);
+  }
+  await fs.unlink(path.join(reviewDir, 'proof-review.json'));
+  assert.equal((await reviewProof(request)).verdict, 'BLOCKED');
+});
+
+test('4D 僅在本次完成 GitHub 核對時保留來源身分，不授權執行或證明', async t => {
+  const f = await fixture(t);
+  const calls = github(t, f);
+  const dir = fileURLToPath(new URL('../../bdd-scenario-audit/evals/fixtures/schedule/', import.meta.url));
+  const result = await analyzeRegressions([f.args], dir);
+  assert.equal(result.verdict, 'ANALYZED', result.reason);
+  assert.equal(result.sources[0].ciIdentity, 'VERIFIED');
+  assert.equal(result.sources[0].ci.artifactId, f.artifact.id);
+  assert.equal(result.sources[0].ciPolicySha256, f.args.ciPolicySha256);
+  assert.equal(result.grantsProof, false);
+  assert.equal(result.executionApproved, false);
+  assert.equal(result.findings.length, 3);
+  assert.ok(calls.includes('actions/artifacts/9876543210'));
+});
 
 test('選用 GitHub 核對需綁定工作、attempt、原始 ZIP 和受測樹，仍禁止提升等級', async t => {
   const f = await fixture(t);

@@ -18,10 +18,11 @@ function directory() {
   return path.join(process.env.LOCALAPPDATA, 'bdd-skills', 'auth');
 }
 
-function keyOperation(action, id, input) {
+/** 透過私有管線，以 Windows 目前使用者及指定用途保護或解開資料金鑰。 */
+export function keyOperation(action, id, input, purpose = 'bdd-state-v1') {
   const shell = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const script = fileURLToPath(new URL('./auth-state-key.ps1', import.meta.url));
-  const result = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-File', script, action, id], {
+  const result = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-File', script, action, id, purpose], {
     input: input.toString('base64'), windowsHide: true, timeout: 90000,
   });
   if (result.status !== 0 || !result.stdout.length) throw new Error('State key unavailable');

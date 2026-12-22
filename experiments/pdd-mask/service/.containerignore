@@ -1,0 +1,4 @@
+*
+!registry.mjs
+!daemon.mjs
+!rpc.mjs

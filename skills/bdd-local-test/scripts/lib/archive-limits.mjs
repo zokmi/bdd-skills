@@ -17,3 +17,9 @@ export function safePathComponent(name) {
   }
   return name;
 }
+/** 拒收誤放在任何封存層級的測資索引、鎖檔及寫入暫存。 */
+export function rejectFixtureCache(name) {
+  if (/(?:^|[\\/])bdd-skills-fixtures-v1(?:[\\/]|$)|\.bddfixture(?:[.\\/]|$)/i.test(name)) {
+    throw new Error('不可封存私有測資索引');
+  }
+}

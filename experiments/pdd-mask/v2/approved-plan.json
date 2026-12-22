@@ -1,0 +1,31 @@
+{
+  "contractVersion": 3,
+  "scope": "batch",
+  "runId": "MASK-PILOT-V2",
+  "selections": [
+    {
+      "path": "scope.json",
+      "sha256": "989224c13787f707e70b600f2167538dc2be282095c133789a3ccc6ce052343f"
+    }
+  ],
+  "groups": [
+    {
+      "groupId": "windows-mask",
+      "repo": "zokmi/bdd-skills",
+      "revision": {
+        "head": "8489c120f6013b9927f5797fb70fc735511afd38",
+        "dirtySha256": null
+      },
+      "scenarios": [],
+      "engineeringChecks": [
+        {
+          "id": "MASK-AREA",
+          "path": "skills/bdd-local-test/scripts/lib/mask-rectangles.cs",
+          "action": "核對 Render 裁切呼叫、HasArea、Windows 組件及三組變異",
+          "expected": "裁切後寬、高皆為正才允許繪製",
+          "evidence": "scope.json#sha256=989224c13787f707e70b600f2167538dc2be282095c133789a3ccc6ce052343f"
+        }
+      ]
+    }
+  ]
+}

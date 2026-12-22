@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { openReader, openBufferReader, ZipWriter, fallbackCrc32 } from './zip-runtime.mjs';
-import { entryLimit, sequentialReadOptions } from './archive-limits.mjs';
+import { entryLimit, rejectFixtureCache, sequentialReadOptions } from './archive-limits.mjs';
 
 const crc32 = zlib.crc32 ?? fallbackCrc32;
 
@@ -67,6 +67,8 @@ export async function writeZip(target, entries) {
     let bufferBudget = 1024 * 1024;
     let directDeflates = 4;
     for (const entry of entries) {
+      rejectFixtureCache(entry.name);
+      if (entry.path) rejectFixtureCache(entry.path);
       // addBuffer avoids the streaming transforms but starts deflate immediately.
       // Bound both queued bytes and simultaneous compressors for in-memory entries.
       if ((entry.compress === false || directDeflates > 0) && Buffer.isBuffer(entry.data) &&
@@ -76,8 +78,11 @@ export async function writeZip(target, entries) {
         if (entry.compress !== false) directDeflates--;
         continue;
       }
-      const stat = entry.data === undefined ? fs.statSync(entry.path) : undefined;
-      if (stat && !stat.isFile()) throw new Error('Expected a regular file: ' + entry.path);
+      const stat = entry.data === undefined ? fs.lstatSync(entry.path) : undefined;
+      if (stat) {
+        if (!stat.isFile() || stat.nlink !== 1) throw new Error('Expected a regular file: ' + entry.path);
+        rejectFixtureCache(fs.realpathSync.native(entry.path));
+      }
       const options = {
         compress: entry.compress ?? true,
         mtime: entry.mtime ?? stat?.mtime,

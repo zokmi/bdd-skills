@@ -1,0 +1,21 @@
+{
+  "contractVersion": 1,
+  "runId": "MASK-PILOT-V1",
+  "attempt": 1,
+  "gate": "execution-scope",
+  "reviewer": "/root/case_review",
+  "revision": {
+    "head": "23605fc53d4c5bd4cd632c666fe563f288491f50",
+    "dirtySha256": null
+  },
+  "subjectSha256": "75e24493a2819da42b55f9a1ee0c7d4987c3ce0c833d532c3afdae96e9b5f276",
+  "verdict": "PASS",
+  "checks": [
+    {
+      "item": "MASK-AREA",
+      "status": "PASS",
+      "findingIds": []
+    }
+  ],
+  "reviewFailures": []
+}

@@ -1,0 +1,19 @@
+{
+  "schema": "sample-dispatch/v1",
+  "runId": "sample-schedule-R1",
+  "groupId": "schedule",
+  "bddAttempt": 2,
+  "approvedPlanSha256": "a3a2983d855adee61a24230d64a9500ba8046cf80e89146c26a94d1dcc8a3e7d",
+  "applicabilitySha256": "038f8dfe7d18b71e0905985530fe055a4a0770387b1898f9de0bbb6ce9da411b",
+  "scopeReceiptSha256": "4c77ab8fc673e47cfa3eed3865af75d724b9e0fb096752b05e09c39fd1176ff7",
+  "author": "sample-author",
+  "worker": "sample-worker",
+  "owner": "sample-owner",
+  "reviewer": "sample-reviewer",
+  "scopeAttempt": 1,
+  "proofAttempt": 1,
+  "approvedAt": "2026-12-21T08:00:00Z",
+  "assumptionsAccepted": true,
+  "independenceChecked": true,
+  "active": true
+}

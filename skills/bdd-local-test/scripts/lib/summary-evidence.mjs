@@ -96,7 +96,8 @@ function sameEvidenceVersion(a, b) {
     a.ctimeNs === b.ctimeNs && a.mtimeNs === b.mtimeNs;
 }
 
-function readObserved({ file, stat }, read) {
+/** 從已檢查的普通檔案讀取，拒絕讀取前後身分或版本改變。 */
+export function readObserved({ file, stat }, read) {
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
   try {
     if (!sameEvidenceVersion(stat, fs.fstatSync(fd, { bigint: true }))) throw changedEvidence(file);

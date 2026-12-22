@@ -1,0 +1,52 @@
+{
+  "mode": "product-pilot",
+  "grantsProof": false,
+  "runId": "MASK-PILOT-V1",
+  "groupId": "windows-mask",
+  "revision": {
+    "head": "23605fc53d4c5bd4cd632c666fe563f288491f50",
+    "dirtySha256": null
+  },
+  "bddAttempt": 1,
+  "engineeringId": "MASK-AREA",
+  "assertionId": "MASK-AREA-01",
+  "approvedPlanSha256": "75e24493a2819da42b55f9a1ee0c7d4987c3ce0c833d532c3afdae96e9b5f276",
+  "scopeSha256": "6e231dec46eb3fdf05fa1feec575004edc7ade72034d18ad5cd50321a8ac5750",
+  "scopeReceiptSha256": "f76a2a237fba2abfe2d8712403671a31673e6e24926b7ab538a47cd2551c6694",
+  "ciIdentity": "VERIFIED",
+  "ci": {
+    "runId": 50767359890,
+    "attempt": 1,
+    "workflowId": 462269772,
+    "workflowBlob": "6195a1eb72cd8e8f4eb331e781416f0ebf3e6b8b",
+    "tree": "a0c0762e82fd7f89292e2c8b95dc7d496dcac154",
+    "artifactId": 17423302913,
+    "digest": "sha256:b2480a7814c978cc8ed760d517d23aec42cc36ea5845db40d4e007f57e7ebf01",
+    "manifestSha256": "c783c08db0b8e9c6f67d18b8c83447fff2a5709cda649d37acb3e1ce1dce9c27",
+    "started": "2026-12-21T09:12:27Z",
+    "finished": "2026-12-21T09:14:15Z",
+    "expires": "2027-01-20T09:14:12Z"
+  },
+  "methodSha256": "670a841132e93553314f156656eab3d5e20eb3f8a97bf9b33b6eb162f6b445a8",
+  "windows": "Windows Release cases=1296 source=28078A5B97315628FE3F2A4E57C84FBCF916AF25ACE2ACF2571DC366F2F8A4BE IL=BAIxBQUD/gIqFio=",
+  "gates": {
+    "spec": {
+      "generated": 4,
+      "killed": 4
+    },
+    "code": {
+      "generated": 3,
+      "killed": 3
+    },
+    "domain": {
+      "generated": 4,
+      "killed": 4
+    }
+  },
+  "technical": "PASS",
+  "limits": [
+    "像素遮蔽完整性",
+    "機密完全遮蔽",
+    "其他繪圖途徑"
+  ]
+}

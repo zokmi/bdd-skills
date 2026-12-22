@@ -2,7 +2,7 @@ import path from 'node:path';
 import { createReadStream } from 'node:fs';
 import { lstat, readFile } from 'node:fs/promises';
 import { buffer } from 'node:stream/consumers';
-import { hashBytes } from './archive-pack.mjs';
+import { archiveSourceStat, hashBytes } from './archive-pack.mjs';
 import { decodeArchiveText } from './archive-text.mjs';
 import { isEvidenceImage } from './mask-ledger.mjs';
 import { markdownAnchors, reportEvidence } from './report-anchors.mjs';
@@ -11,9 +11,9 @@ import { pathKey } from './summary-evidence.mjs';
 const coordination = /^(?:coordination\/attempt-([1-9]\d*)\/)?(assignment|result)\.json$/i;
 const scenarioKey = (feature, id, role) => JSON.stringify([pathKey(feature.replaceAll('\\', '/')), id.toLowerCase(), role]);
 
+/** 通過來源核對的小型報告才可讀入記憶體。 */
 export async function readSmallReport(file) {
-  const stat = await lstat(file.path, { bigint: true });
-  if (!stat.isFile()) throw new Error('來源不是一般檔案：' + file.path);
+  const stat = await archiveSourceStat(file.path, { bigint: true });
   if (stat.size > 64n * 1024n) return null;
   // Reading one extra byte detects growth while keeping the single report buffer bounded.
   const bytes = await buffer(createReadStream(file.path, { end: Number(stat.size) }));

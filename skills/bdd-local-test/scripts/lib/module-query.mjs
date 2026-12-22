@@ -61,6 +61,17 @@ function moduleChanges(repo, ref, head, pinnedBase) {
   }
 }
 
+/** 查漏與取號使用一致的模組定位、大小寫及 manifest 檢查。 */
+export function findModule(repo, moduleName) {
+  const { modules } = moduleIndex(repo, { moduleName });
+  const m = modules.length < 2 ? modules[0] : modules.find(item => item.name === moduleName.replaceAll('\\', '/'));
+  if (!m && modules.length > 1) throw new Error('模組名稱大小寫不明確，請使用完整名稱：' + modules.map(item => item.name).join('、'));
+  if (!m) throw new Error('找不到模組：' + moduleName);
+  if (m.error) throw new Error('模組的 MODULE.md 有錯誤：' + m.error);
+  return m;
+}
+
+/** 執行模組檢查、編號建議或影響範圍查詢。 */
 export function modulesCommand(args) {
   const { values: v } = parseArgs({ args, options: {
     repo: repoOption, lint: boolean, compact: boolean, 'focus-module': { type: 'string', multiple: true }, 'next-id': boolean, module: string,
@@ -89,11 +100,7 @@ export function modulesCommand(args) {
     return total ? 1 : 0;
   }
   if (v['next-id']) {
-    const { modules } = moduleIndex(repo, { moduleName: v.module });
-    const m = modules.length < 2 ? modules[0] : modules.find(item => item.name === v.module.replaceAll('\\', '/'));
-    if (!m && modules.length > 1) throw new Error('模組名稱大小寫不明確，請使用完整名稱：' + modules.map(item => item.name).join('、'));
-    if (!m) throw new Error('找不到模組：' + v.module);
-    if (m.error) throw new Error('模組的 MODULE.md 有錯誤：' + m.error);
+    const m = findModule(repo, v.module);
     console.log(JSON.stringify({ module: m.name, prefix: m.prefix, next: nextId(m) }));
   } else {
     const gitPaths = v.base ? moduleChanges(repo, v.base, checkout?.head, checkout?.base) : [];

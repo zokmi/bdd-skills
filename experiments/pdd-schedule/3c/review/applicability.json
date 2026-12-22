@@ -1,0 +1,35 @@
+{
+  "schema": "bdd-pdd-applicability/sample-v1",
+  "project": "zokmi/bdd-skills",
+  "commit": "a40b2dd836799cea38cbff9230935d346b7d25b9",
+  "tree": "ed325dc4f82bab2f613d19307b70022b7ba3e941",
+  "engineeringId": "PDD-SCHEDULE-01",
+  "assertionId": "SCHEDULE-OVERLAP-01",
+  "path": "src/Schedule.cs",
+  "target": "Schedule.HasConflict",
+  "claim": "同場地且有共同分鐘時且僅此時回傳衝突，端點相接不衝突。",
+  "requires": "a < b && c < d",
+  "ensures": "Result == (same && !(b <= c || d <= a))",
+  "domain": "同一時間軸上兩個正長度的左閉右開 Int32 分鐘區間",
+  "caller": "tests/Program.cs",
+  "assumptions": [
+    "呼叫端保證正長度與時間軸一致，否則區間判定不適用。",
+    "same 正確反映場地身分，否則可能誤報或漏報。"
+  ],
+  "excludes": [
+    "時區換算",
+    "查詢完整性",
+    "權限",
+    "資料寫入",
+    "併發"
+  ],
+  "required": true,
+  "tool": "pulse-csharp 0.0.14 Linux x64 Release",
+  "minimum": {
+    "spec": 9,
+    "code": 6,
+    "domain": 9
+  },
+  "scopeSha256": "1bbf1fc8c531bcf78bdedd3d8d96de9a0b8d079b1ea89e15ac7ad165063f7fbe",
+  "ciPolicySha256": "ccc8562772d896583f7ad1ce85cc287d0308c3ae0679d763ab2553cdab015815"
+}

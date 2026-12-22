@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { parseArgs } from 'node:util';
 import { lstat, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { buffer } from 'node:stream/consumers';
@@ -8,6 +9,18 @@ import { openZip } from './zip-io.mjs';
 // 3A 最大原件約 68 KiB。限制只適用於這個選用的試點。
 const maxBytes = 256 * 1024;
 const maxEntries = 512;
+
+/** 只接受明列且不重複的參數。試算專用欄位須由另一個入口啟用。 */
+export function parseEvidenceArgs(extra = []) {
+  const names = ['source', 'scope', 'scope-sha256', 'evidence', 'run', 'commit', 'manifest-sha256',
+    'ci-policy', 'ci-policy-sha256', 'ci-run-id', 'ci-attempt', 'ci-artifact-id', ...extra];
+  const options = Object.fromEntries(names.map(key => [key, { type: 'string', multiple: true }]));
+  try {
+    const { values } = parseArgs({ options });
+    if (Object.values(values).some(list => list.length !== 1)) return {};
+    return Object.fromEntries(names.map(key => [key.replace(/-([a-z])/g, (_, c) => c.toUpperCase()), values[key]?.[0]]));
+  } catch { return {}; }
+}
 
 /** 僅公開核對器自己的固定診斷，不洩露原件、命令或絕對路徑。 */
 export class EvidenceError extends Error {
@@ -79,18 +92,22 @@ async function withReader(location, run, requireZip, inspect) {
       const entry = entries.get(run + '/' + name);
       requireEvidence(entry, 'missing-file', 'BLOCKED');
       return buffer(await entry.open());
-    }, bytes && { size: bytes.length, digest: 'sha256:' + sha256(bytes) });
+    }, bytes && { size: bytes.length, digest: 'sha256:' + sha256(bytes) }, entries.size);
   } finally {
     await zip.close();
   }
 }
 
 /** 僅讀取固定清單內的核對目標。其他輪次及探索紀錄不參與判定。 */
-export async function readArtifacts({ evidence, run, manifestSha256 }, required, requireZip = false) {
-  return withReader(evidence, run, requireZip, async (read, archive) => {
+export async function readArtifacts({ evidence, run, manifestSha256 }, required, requireZip = false, exact = false) {
+  return withReader(evidence, run, requireZip, async (read, archive, fileCount) => {
     const sums = await read('SHA256SUMS');
     requireEvidence(sha256(sums) === manifestSha256, 'manifest-digest');
     const rows = sums.toString('utf8').replace(/\r?\n$/, '').split(/\r?\n/);
+    // 產品原件僅接受預審的完整檔案集合，歷史排程仍保留原契約。
+    if (exact) {
+      requireEvidence(rows.length === required.length && fileCount === required.length + 1, 'artifact-set');
+    }
     requireEvidence(rows.length <= maxEntries, 'manifest-limit');
     const names = new Set();
     const checksums = new Map();

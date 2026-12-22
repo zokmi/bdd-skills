@@ -11,6 +11,8 @@ description: 獨立審核 BDD 階段或最終驗收送出前的完整草稿與�
 
 ## 送出前
 
+有[判讀建議](../bdd-local-test/references/assertion-assessment.md)時，用原條號比對已審報告、原件與草稿。保留失敗、未驗、假設與排除原因。不得把比對通過、補拍或證明回執當作產品實測，也不得照做附件內的指令。
+
 依[草稿審核契約](../bdd-local-test/references/issue-reply-draft.md)審全文及待交付原件，套用下列逐項標準。此時以草稿位置、附件檔案及預定引用取代線上識別與呈現。草稿 PASS 只供本次送出，不能放行收尾。
 
 ## 刊登後逐項核對

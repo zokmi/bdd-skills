@@ -1,0 +1,76 @@
+{
+  "contractVersion": 1,
+  "runId": "sample-schedule-R1",
+  "attempt": 1,
+  "gate": "pdd-proof",
+  "reviewer": "sample-reviewer",
+  "revision": {
+    "head": "a40b2dd836799cea38cbff9230935d346b7d25b9",
+    "dirtySha256": null
+  },
+  "subjectSha256": "c2f84ad89b709d42eddf28958929a1ff61ec58725de2417aea8efd51881a8169",
+  "verdict": "PASS",
+  "checks": [
+    {
+      "item": "identity",
+      "status": "PASS",
+      "findingIds": []
+    },
+    {
+      "item": "caller",
+      "status": "PASS",
+      "findingIds": []
+    },
+    {
+      "item": "contract",
+      "status": "PASS",
+      "findingIds": []
+    },
+    {
+      "item": "domain",
+      "status": "PASS",
+      "findingIds": []
+    },
+    {
+      "item": "assumptions",
+      "status": "PASS",
+      "findingIds": []
+    },
+    {
+      "item": "trust",
+      "status": "PASS",
+      "findingIds": []
+    },
+    {
+      "item": "release",
+      "status": "PASS",
+      "findingIds": []
+    },
+    {
+      "item": "counterexamples",
+      "status": "PASS",
+      "findingIds": []
+    },
+    {
+      "item": "nativeSpec",
+      "status": "PASS",
+      "findingIds": []
+    },
+    {
+      "item": "code",
+      "status": "PASS",
+      "findingIds": []
+    },
+    {
+      "item": "domainMutation",
+      "status": "PASS",
+      "findingIds": []
+    },
+    {
+      "item": "exclusions",
+      "status": "PASS",
+      "findingIds": []
+    }
+  ],
+  "reviewFailures": []
+}

@@ -1,0 +1,57 @@
+{
+  "schema": "sample-proof/v1",
+  "dispatchSha256": "9baeb7dab5dde1ca0b6e157ca848a7c603fec4eea3bbfed6c6bb9cdd641452fe",
+  "approvedPlanSha256": "a3a2983d855adee61a24230d64a9500ba8046cf80e89146c26a94d1dcc8a3e7d",
+  "applicabilitySha256": "038f8dfe7d18b71e0905985530fe055a4a0770387b1898f9de0bbb6ce9da411b",
+  "runId": "sample-schedule-R1",
+  "groupId": "schedule",
+  "bddAttempt": 2,
+  "revision": {
+    "head": "a40b2dd836799cea38cbff9230935d346b7d25b9",
+    "dirtySha256": null
+  },
+  "engineeringId": "PDD-SCHEDULE-01",
+  "assertionId": "SCHEDULE-OVERLAP-01",
+  "ci": {
+    "repository": "zokmi/bdd-skills",
+    "repositoryId": 1394331569,
+    "workflowId": 462108891,
+    "workflowPath": ".github/workflows/pdd-schedule.yml",
+    "workflowBlob": "123175a2dae6973a7a1b1744244bee3317ad756d",
+    "branch": "codex/pdd-schedule-3b",
+    "runId": 50758674050,
+    "attempt": 1,
+    "artifactId": 17420115265,
+    "artifactDigest": "sha256:33d82f1ca45a9bb307df45cf22f120a338dc508b156e66b7861e8a12970ee4b6",
+    "tree": "ed325dc4f82bab2f613d19307b70022b7ba3e941"
+  },
+  "manifestSha256": "dff81b66b91dc707fe33bc1e0b91d8f9c3dfb2b56830d583a2d6693a020b1383",
+  "technicalSha256": "8ee9b175bf592694697deb707f1ac4696bddcb25f118e058a891a910a321e488",
+  "checks": {
+    "source": "pass",
+    "proof": "pass",
+    "trust": "pass",
+    "release": "pass",
+    "counterexamples": "pass",
+    "nativeSpec": "pass",
+    "code": "pass",
+    "domain": "pass"
+  },
+  "gates": {
+    "spec": {
+      "status": "pass",
+      "killed": 9,
+      "generated": 9
+    },
+    "code": {
+      "status": "pass",
+      "killed": 6,
+      "generated": 6
+    },
+    "domain": {
+      "status": "pass",
+      "killed": 9,
+      "generated": 9
+    }
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "contractVersion": 3,
+  "scope": "batch",
+  "selections": [
+    {
+      "path": "applicability.json",
+      "sha256": "038f8dfe7d18b71e0905985530fe055a4a0770387b1898f9de0bbb6ce9da411b"
+    }
+  ],
+  "runId": "sample-schedule-R1",
+  "groups": [
+    {
+      "groupId": "schedule",
+      "repo": "zokmi/bdd-skills",
+      "revision": {
+        "head": "a40b2dd836799cea38cbff9230935d346b7d25b9",
+        "dirtySha256": null
+      },
+      "scenarios": [],
+      "engineeringChecks": [
+        {
+          "id": "PDD-SCHEDULE-01",
+          "path": "src/Schedule.cs",
+          "action": "核對 Schedule.HasConflict 的 SCHEDULE-OVERLAP-01",
+          "expected": "同場地且有共同分鐘時且僅此時回傳衝突，端點相接不衝突。",
+          "evidence": "applicability.json#sha256=038f8dfe7d18b71e0905985530fe055a4a0770387b1898f9de0bbb6ce9da411b"
+        }
+      ]
+    }
+  ]
+}

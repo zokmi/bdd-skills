@@ -1,0 +1,10 @@
+{
+  "schema": "bdd-pdd-github/v1",
+  "repository": "zokmi/bdd-skills",
+  "repositoryId": 1394331569,
+  "branch": "codex/pdd-schedule-3b",
+  "workflowId": 462108891,
+  "workflowPath": ".github/workflows/pdd-schedule.yml",
+  "workflowBlob": "123175a2dae6973a7a1b1744244bee3317ad756d",
+  "scopeSha256": "1bbf1fc8c531bcf78bdedd3d8d96de9a0b8d079b1ea89e15ac7ad165063f7fbe"
+}

@@ -4,18 +4,20 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { loadBddOutputConfig } from './bdd-output-config.mjs';
 import { parseMaskLedger, isEvidenceImage, maskRecord } from './mask-ledger.mjs';
-import { addSnapshots, deduplicate, fileEntry, hashBytes, readArchiveEntries, sourceFiles } from './archive-pack.mjs';
+import { addSnapshots, archiveSourceStat, deduplicate, fileEntry, hashBytes, readArchiveEntries, sourceFiles } from './archive-pack.mjs';
 import { safePathComponent } from './archive-limits.mjs';
 import { archiveLocation, repository, storeArchive } from './archive-store.mjs';
 import { archiveIssue } from './archive-index.mjs';
 import { optimizeImages } from './archive-images.mjs';
 import { decodeArchiveText } from './archive-text.mjs';
 
+/** 盤點輸出後，逐一核對並讀取封存來源。 */
 async function readSource(source) {
   let files = await sourceFiles(source, ['REPORT.md', 'verification.json']);
   const flattened = [];
   const legacy = files.find(file => file.name.toLowerCase() === 'evidence.zip');
   if (legacy) {
+    await archiveSourceStat(legacy.path);
     const { expandArchive } = await import('./extract.mjs');
     const result = await expandArchive({ archive: legacy.path, to: source, evidenceZip: true, includeHashes: false });
     flattened.push(...result.writtenPaths.map(file => path.relative(source, file).split(path.sep).join('/')));
@@ -24,12 +26,14 @@ async function readSource(source) {
   const json = new Map();
   const reportValidation = files.some(file => /^evidence\//i.test(file.name)) ? null : await import('./archive-report.mjs');
   let smallReport;
+  /** JSON 與小型報告也必須在讀取前核對，避免略過串流路徑的防護。 */
   async function readEntry(file) {
     const key = process.platform === 'win32' ? file.name.toLowerCase() : file.name;
     if (key === 'verification.json' || key === 'masking.json') {
+      const { mtime } = await archiveSourceStat(file.path);
       const data = await readFile(file.path);
       json.set(key, decodeArchiveText(data));
-      return { name: file.name, data, sha256: hashBytes(data), size: data.length, mtime: (await lstat(file.path)).mtime, extra: {} };
+      return { name: file.name, data, sha256: hashBytes(data), size: data.length, mtime, extra: {} };
     } else if (reportValidation && /^report\.md$/i.test(file.name)) {
       smallReport = await reportValidation.readSmallReport(file);
       if (smallReport) return smallReport.entry;
