@@ -51,7 +51,8 @@ async function round(name) {
 
 /** 在不同程序間重放相同索引，只交接暫存位置，不把測資放入命令列或輸出。 */
 async function demo() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-venue-demo-'));
+  // Windows 暫存路徑可能是 8.3 短檔名。先解析測試根目錄，保留私有索引的實體路徑核對。
+  const root = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'bdd-venue-demo-'));
   try {
     const outcomes = [];
     for (const [name, expected] of [['save', 'saved'], ['same', 'reused'], ['different', 'miss'],

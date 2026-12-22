@@ -17,7 +17,8 @@ const folder = 'bdd-skills-fixtures-v1';
 /** 每案使用獨立的合成使用者目錄，不接觸實際帳號或產品服務。 */
 function setup(t) {
   const previous = process.env.LOCALAPPDATA;
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-fixtures-'));
+  // Windows 暫存路徑可能是 8.3 短檔名。先解析測試根目錄，保留私有索引的實體路徑核對。
+  const root = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'bdd-fixtures-'));
   process.env.LOCALAPPDATA = root;
   t.after(() => {
     if (previous === undefined) delete process.env.LOCALAPPDATA;
