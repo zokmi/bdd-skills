@@ -79,6 +79,10 @@ async function dispatch(command, args) {
       const { summaryCommand } = await import('./lib/summary-cli.mjs');
       return summaryCommand(args);
     }
+    case 'record-observations': {
+      const { recordObservations } = await import('./lib/record-observations.mjs');
+      return recordObservations(args);
+    }
     case 'assess-assertions': {
       const { assessmentCommand } = await import('./lib/assertion-assessment.mjs');
       return assessmentCommand(args);
@@ -130,7 +134,7 @@ async function dispatch(command, args) {
       return 0;
     }
     default:
-      throw new Error('Expected an internal BDD command: run, fixture-summary, fixture-memory, modules, scenario-gaps, assess-assertions, quality-plan, verification, verification-round, parallel-plan, parallel-summary, gitignore, loopback-slot, prepare-worktree-cli, stop-slot-services, cli-session, cli-probe, cli-screenshot, test-account, auth-state, archive, archive-index, recompress, prune, extract, mask-evidence, or review-check.');
+      throw new Error('Expected an internal BDD command: run, fixture-summary, fixture-memory, modules, scenario-gaps, record-observations, assess-assertions, quality-plan, verification, verification-round, parallel-plan, parallel-summary, gitignore, loopback-slot, prepare-worktree-cli, stop-slot-services, cli-session, cli-probe, cli-screenshot, test-account, auth-state, archive, archive-index, recompress, prune, extract, mask-evidence, or review-check.');
   }
 }
 
@@ -142,7 +146,7 @@ export async function runCli([command, ...args]) {
     const output = command === 'gitignore' ? console.log : console.error;
     const payload = command === 'cli-session' ? { status: 'blocked', error: error.message } : { error: error.message };
     output(JSON.stringify(payload));
-    process.exitCode = ['run', 'fixture-summary', 'gitignore', 'modules', 'scenario-gaps', 'assess-assertions', 'verification', 'verification-round', 'parallel-plan', 'parallel-summary', 'stop-slot-services'].includes(command) ? 2 : 1;
+    process.exitCode = ['run', 'fixture-summary', 'gitignore', 'modules', 'scenario-gaps', 'record-observations', 'assess-assertions', 'verification', 'verification-round', 'parallel-plan', 'parallel-summary', 'stop-slot-services'].includes(command) ? 2 : 1;
   }
 }
 

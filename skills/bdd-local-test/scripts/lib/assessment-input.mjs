@@ -11,6 +11,12 @@ const byteLimit = 8 * 1024 * 1024;
 const roundDocument = Symbol('輪次單獨核對');
 const digest = /^[0-9a-f]{64}$/;
 
+/** 只接受去敏單行摘要，常見驗證資訊拒寫，不能代替來源端遮罩。 */
+export function safeText(value) {
+  return typeof value === 'string' && value.trim().length > 0 && value.length <= 4096 &&
+    !/[\x00-\x1f]|bearer\s|-----BEGIN [A-Z ]*PRIVATE KEY|eyJ[\w-]+\.[\w-]+\.[\w-]+|(?:authorization|cookie|password|passwd|token|secret|api[_-]?key|密碼)["']?\s*[:=]|[\w.+-]+@[\w.-]+\.\w+/i.test(value);
+}
+
 /** 交接資料只接受輸出目錄內的直接相對路徑。 */
 function relative(file) {
   if (typeof file !== 'string' || /[\\:#\x00-\x1f]/.test(file) ||
@@ -28,7 +34,12 @@ function read(root, name, expected, json = true) {
   if (expected !== roundDocument && (typeof expected !== 'string' || !digest.test(expected) ||
       createHash('sha256').update(bytes).digest('hex') !== expected)) throw new Error('原件摘要不符');
   if (!json) return;
-  const data = parseContractJson(bytes, name);
+  return parseEvidence(bytes);
+}
+
+/** 實測串流與交接檔共用嚴格 JSON 解析，拒絕重複鍵。 */
+export function parseEvidence(bytes) {
+  const data = parseContractJson(bytes, 'evidence');
   // 每個 JSON 物件鍵恰有一個字串外的冒號，拒絕解析時覆蓋的重複鍵。
   const separators = bytes.toString('utf8').replace(/"(?:[^"\\]|\\.)*"/g, '').split(':').length - 1;
   let keys = 0;
@@ -40,14 +51,21 @@ function read(root, name, expected, json = true) {
   return data;
 }
 
+/** 實測端以獨立提供的摘要核對核准 v3 清單。 */
+export function readPlan(root, sha256) {
+  const plan = read(root, 'approved-plan.json', sha256);
+  if (!approvedPlan(plan) || plan.contractVersion !== 3) throw new Error('核准清單無效');
+  return plan;
+}
+
 /** 檢查交接摘要與 v3 原清單，禁止從原件指定的 repo 啟動外部工具。 */
 export function loadAssessment(root, sha256) {
   try {
     if (typeof sha256 !== 'string' || !digest.test(sha256)) throw new Error();
     const handoff = read(root, 'assessment.json', sha256);
     if (handoff.contractVersion !== 1 || typeof handoff.approvedPlanSha256 !== 'string') throw new Error();
-    const plan = read(root, 'approved-plan.json', handoff.approvedPlanSha256);
-    if (!approvedPlan(plan) || plan.contractVersion !== 3 || handoff.runId !== plan.runId ||
+    const plan = readPlan(root, handoff.approvedPlanSha256);
+    if (handoff.runId !== plan.runId ||
         !Array.isArray(handoff.groups) || plan.groups.length !== handoff.groups.length) throw new Error();
     const ids = new Map(handoff.groups.map(g => [g.groupId, g]));
     const owners = new Set(), engineering = new Set();

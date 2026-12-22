@@ -329,3 +329,124 @@ test('索引不能透過異名硬連結或 junction 進入封存', windows, asyn
   fs.renameSync(original, path.join(dir, 'item.dat'));
   await assert.rejects(writeZip(path.join(root, 'alias.zip'), [{ name: 'item.dat', path: path.join(junction, 'item.dat') }]));
 });
+
+/** 同輪兩個主檔，服務端刻意反序回傳。 */
+function batchExample() {
+  const { options, session, item, record, query } = example();
+  const items = [item, { ...item, alias: 'BDD-乙', resourceId: 'venue-b', id: 'other' }];
+  const queries = [query, { ...query, alias: 'BDD-乙', resourceId: 'venue-b' }];
+  const records = [{ ...record, resourceId: 'venue-b', id: 'other' }, record];
+  const calls = { sessions: 0, reads: 0 };
+  options.session = async () => { calls.sessions++; return { ...session }; };
+  options.readMany = async keys => {
+    calls.reads++;
+    assert.deepEqual(keys.map(k => k.id), [sentinel, 'other']);
+    return records;
+  };
+  return { options, session, items, queries, records, calls };
+}
+
+test('成本選用須有顯式授權及正節省，停用不觸碰環境', async () => {
+  const { options, queries, calls } = batchExample();
+  for (const cost of [null, {}, { directMs: 1, memoryMs: 1 }, { directMs: 2, memoryMs: -1 },
+    { directMs: 5, memoryMs: 6 }, { directMs: Infinity, memoryMs: 2 }]) {
+    assert.equal((await fixtureMemory({ ...options, cost }).reuse(queries[0])).status, 'disabled');
+  }
+  const off = fixtureMemory({ ...options, enabled: false, cost: { directMs: 100, memoryMs: 10 } });
+  assert.equal((await off.reuseMany(queries)).status, 'disabled');
+  assert.equal(calls.sessions, 0);
+});
+
+test('批次同輪共用權限與單次反序查回，逐輪重驗，漂移不部分交付', windows, async t => {
+  setup(t);
+  const { options, items, queries, records, calls } = batchExample();
+  const memory = fixtureMemory({ ...options, cost: { directMs: 20, memoryMs: 5 } });
+  assert.equal((await memory.rememberMany(items)).status, 'saved');
+  const received = [];
+  for (let i = 0; i < 2; i++) {
+    const result = await memory.reuseMany(queries, ids => received.push(ids));
+    assert.deepEqual(result, { status: 'reused', grantsProof: false, productApproved: false });
+    assert.deepEqual(received[i], [sentinel, 'other']);
+  }
+  assert.deepEqual(calls, { sessions: 9, reads: 3 });
+  records[0].state = 'changed';
+  assert.equal((await memory.reuseMany(queries, ids => received.push(ids))).status, 'invalidated');
+  assert.equal(received.length, 2);
+  assert.equal((await memory.reuseMany(queries, assert.fail)).status, 'miss');
+});
+
+test('批次缺列、重複、跨界、查回後換人均不得交付', windows, async t => {
+  setup(t);
+  const { options, items, queries, records, session } = batchExample();
+  const memory = fixtureMemory(options);
+  let delivered = 0;
+  for (const rows of [[records[0]], [records[0], records[0]], [...records, records[0]],
+    [records[0], { ...records[1], subject: 'wrong' }], [records[1], { ...records[0], owner: 'other' }]]) {
+    const testMemory = fixtureMemory({ ...options, readMany: async () => rows });
+    assert.equal((await testMemory.rememberMany(items)).status, 'invalidated');
+  }
+  assert.equal((await memory.rememberMany(items)).status, 'saved');
+  const changed = fixtureMemory({ ...options, readMany: async () => { session.subject = 'other'; return records; } });
+  assert.notEqual((await changed.reuseMany(queries, () => delivered++)).status, 'reused');
+  assert.equal(delivered, 0);
+  assert.equal((await memory.reuseMany([queries[0], queries[0]], assert.fail)).status, 'unavailable');
+  assert.equal((await memory.reuseMany([], assert.fail)).status, 'unavailable');
+});
+
+test('僅明確撤權清除原分區，暫時拒絕不刪，成本停用仍可清理', windows, async t => {
+  const { dir } = setup(t);
+  const { options, items, session, queries } = batchExample();
+  const memory = fixtureMemory(options);
+  assert.equal((await memory.rememberMany(items)).status, 'saved');
+  session.authorized = false;
+  assert.equal((await memory.reuseMany(queries, assert.fail)).status, 'unavailable');
+  assert.equal(fs.readdirSync(dir).length, 1);
+  session.revoked = true;
+  const low = fixtureMemory({ ...options, cost: { directMs: 1, memoryMs: 5 } });
+  assert.equal((await low.clearRevoked()).status, 'revoked');
+  assert.deepEqual(fs.readdirSync(dir), []);
+  Object.assign(session, { authorized: true, revoked: false });
+  assert.equal((await memory.reuse(queries[0], assert.fail)).status, 'miss');
+  assert.equal((await memory.rememberMany(items)).status, 'saved');
+  const revoked = fixtureMemory({ ...options, readMany: async () => {
+    Object.assign(session, { authorized: false, revoked: true });
+    return [];
+  } });
+  assert.equal((await revoked.reuseMany(queries, assert.fail)).status, 'revoked');
+  assert.deepEqual(fs.readdirSync(dir), []);
+});
+
+test('短期限未命中不淘汰同分區其他仍有效主檔', windows, async t => {
+  setup(t);
+  const { options, items, queries } = batchExample();
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const memory = fixtureMemory(options);
+  assert.equal((await memory.rememberMany(items)).status, 'saved');
+  now += 100;
+  const short = fixtureMemory({ ...options, ttlMs: 50 });
+  assert.equal((await short.reuse(queries[1], assert.fail)).status, 'miss');
+  assert.equal((await memory.reuse(queries[0], () => {})).status, 'reused');
+});
+
+test('查回後換成另一位已撤權主體時不得刪除任一分區或交付', windows, async t => {
+  const { dir } = setup(t);
+  const { options, items, queries, records, session } = batchExample();
+  const memory = fixtureMemory(options);
+  const original = session.subject;
+  assert.equal((await memory.rememberMany(items)).status, 'saved');
+  session.subject = 'second';
+  const second = fixtureMemory({ ...options, readMany: async () => records.map(r => ({ ...r, subject: 'second' })) });
+  assert.equal((await second.rememberMany(items)).status, 'saved');
+  session.subject = original;
+  const files = fs.readdirSync(dir).sort();
+  assert.equal(files.length, 2);
+  const switched = fixtureMemory({ ...options, readMany: async () => {
+    Object.assign(session, { subject: 'second', authorized: false, revoked: true });
+    return records;
+  } });
+  let deliveries = 0;
+  assert.equal((await switched.reuseMany(queries, () => deliveries++)).status, 'unavailable');
+  assert.equal(deliveries, 0);
+  assert.deepEqual(fs.readdirSync(dir).sort(), files);
+});

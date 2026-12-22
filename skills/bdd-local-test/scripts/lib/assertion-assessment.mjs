@@ -1,18 +1,18 @@
 import path from 'node:path';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
-import { loadAssessment, loadGroup } from './assessment-input.mjs';
+import { loadAssessment, loadGroup, safeText } from './assessment-input.mjs';
 import { recordedScenarios } from './parallel-summary.mjs';
 import { hasEngineeringCoverage } from './engineering-checks.mjs';
 import { statusFields } from './summary-cli.mjs';
 import { requireUniqueReceiptOptions } from './receipt-options.mjs';
 
 /** 情境依檔案、編號、角色定位，工程 ID 只在當組內使用。 */
-function key({ feature, id, kind }) {
+export function key({ feature, id, kind }) {
   return JSON.stringify([feature ?? null, id, kind ?? null]);
 }
 
 /** 逐一對照核准的項目，不可由回報的列數決定分母。 */
-function planned(group) {
+export function planned(group) {
   return [...group.scenarios, ...(group.engineeringChecks ?? []).map(check => ({
     id: check.id, path: check.path, assertions: [{ ...check, method: '工程' }],
   }))];
@@ -90,8 +90,8 @@ function assessOne(spec, entry, reference) {
   const base = { expected, action, method, actual: null, classification: null,
     location: entry ? reference + '#/readings/' + entry.index : null, difference: null };
   /** 已知未驗與暫時無法查證的狀態分開處理。 */
-  function gap(unverified, next, uncertain = true, status = 'blocked') {
-    return { ...base, status, unverified, next, uncertain };
+  function gap(unverified, next, uncertain = true, status = 'blocked', diagnosis = 'insufficient-evidence') {
+    return { ...base, status, diagnosis, unverified, next, uncertain };
   }
   const reading = entry?.reading;
   if (!reading || reading.method !== method || reading.action !== action || reading.source === 'unreadable') {
@@ -100,17 +100,46 @@ function assessOne(spec, entry, reference) {
   const { source, actual, reason } = reading;
   if (source === 'blocked' || source === 'not-run') {
     if (typeof reason !== 'string' || !reason.trim()) return gap('缺少未驗原因', '確認執行狀態與解除條件');
-    return gap(reason, '解除限制後補測此操作', false, source);
+    const summary = safeText(reason) ? reason : '原因已隱藏，請於受控環境核對';
+    return source === 'blocked'
+      ? gap(summary, '解除環境限制後補測此操作', false, source, 'environment-blocked')
+      : gap(summary, '安排執行此操作', false, source, 'not-run');
   }
   if (typeof source !== 'string' || !source.trim()) return gap('無法確認觀察來源', '補原始來源');
   if (source !== 'execution') return gap('此來源缺少必要實測', '補測此操作並保留結果', false);
-  if (!['API', 'DB', '工程'].includes(method) || typeof actual !== 'string' || !actual.trim()) {
-    return gap('無可直接比較的觀察值', '依核准手段讀原件，UI 須目視審核');
+  if (typeof actual !== 'string' || !actual.trim()) return gap('缺少觀察值', '取回原件，確認缺件再補測');
+  if (/^UI(?:$|[，,\s])/i.test(method)) {
+    return { ...gap('畫面須獨立目視', '核對同版遮罩圖與操作', true, 'blocked', 'visual-review'), actual: safeText(actual) ? actual : null };
   }
+  if (!['API', 'DB', '工程'].includes(method)) return gap('無法直接比較', '依核准手段讀原件');
   const equal = actual === expected;
-  return { ...base, actual, classification: 'Tested', status: equal ? 'passed' : 'failed',
+  return { ...base, actual: safeText(actual) ? actual : null, classification: 'Tested', status: equal ? 'passed' : 'failed', diagnosis: equal ? 'passed' : 'failed',
     difference: equal ? null : '觀察值與核准預期不符', unverified: null, uncertain: false,
     next: equal ? null : '保留失敗原件，修正後重跑此操作' };
+}
+
+/** 依核准順序分輪，只合併連續的相同操作，保留各斷言的獨立判讀。 */
+function operationTable(assertions) {
+  const followUp = [];
+  let operation = 0;
+  for (const [index, row] of assertions.entries()) {
+    if (row.action !== assertions[index - 1]?.action) operation++;
+    Object.assign(row, { operation, assertion: index });
+    if (row.status === 'passed') continue;
+    const task = taskFor(row);
+    let entry = followUp.at(-1);
+    if (entry?.operation !== operation) {
+      entry = { operation, action: row.action, assertions: [], tasks: [], task, restoreThrough: 0 };
+      followUp.push(entry);
+    }
+    entry.assertions.push(index);
+    if (!entry.tasks.includes(task)) entry.tasks.push(task);
+    if (task === 'retest') {
+      entry.task = task;
+      entry.restoreThrough = operation - 1;
+    } else if (task === 'retrieve' && entry.task === 'review') entry.task = task;
+  }
+  return { assertions, followUp };
 }
 
 /** 一項可含多列，任何明確失敗均優先，部分未驗不得進入通過數。 */
@@ -126,9 +155,10 @@ function assessItem(item, reported, entries, links, reference, incomplete) {
   const invalid = wrongLabel || reported.status !== status && (!uncertain || status === 'failed' ||
     (reported.status === 'passed' && assertions.some(a => !a.uncertain && a.status !== 'passed')));
   const comparison = invalid ? 'FAIL' : incomplete || !links || uncertain ? 'BLOCKED' : 'PASS';
-  return { ...identity, reported: reported.status, anchors: links ?? [], assertions, comparison,
+  return { ...identity, reported: reported.status, anchors: links ?? [], ...operationTable(assertions), comparison,
     status: (!links || incomplete) && status === 'passed' ? 'blocked' : status,
-    issue: wrongLabel ? '實測分類不符或誤用 Proven' : !links ? '缺報告錨點或原始觀察引用' : invalid ? '回報狀態與逐項觀察不符' : null };
+    issue: wrongLabel ? '實測分類不符或誤用 Proven' : !links ? '缺報告錨點或原始觀察引用' : invalid ? '回報狀態與逐項觀察不符' :
+      incomplete ? '核對未完成派工及尚未解除的阻礙' : null };
 }
 
 /** 假設與排除只供呈現限制，必須和必要斷言分開。 */
@@ -183,13 +213,37 @@ export function assessReport(directory, sha256) {
       return assessAssertions({ runId, approvedPlanSha256, group, pin, result, anchors }, round, observations);
     } catch {
       const items = planned(group).map(({ assertions, ...identity }) => ({ ...identity, status: 'blocked',
-        assertions: assertions.map(spec => assessOne(spec)), comparison: 'BLOCKED' }));
+        ...operationTable(assertions.map(spec => assessOne(spec))), comparison: 'BLOCKED' }));
       return { groupId: group.groupId, items, counts: totals(items), comparison: 'BLOCKED',
         issues: ['交接版本、原件或斷言無法唯一對齊，請查回該組原件'] };
     }
   });
   return { contractVersion: 1, runId, approvedPlanSha256, groups, counts: totals(groups.flatMap(g => g.items)),
-    comparison: verdict(groups), grantsProof: false, productApproved: false, independentReviewRequired: true };
+    comparison: verdict(groups), nextSteps: collectSteps(groups), grantsProof: false, productApproved: false, independentReviewRequired: true };
+}
+
+/** 依單一未通過斷言決定處置，與整輪優先任務分開。 */
+function taskFor(row) {
+  return row.diagnosis === 'visual-review' ? 'review' : row.uncertain ? 'retrieve' : 'retest';
+}
+
+/** 以報告內索引串接各組待辦，保留操作順序，不複製觀察原文或推定已有補測授權。 */
+function collectSteps(groups) {
+  const steps = [];
+  groups.forEach((entry, group) => {
+    if (entry.issues.length || entry.comparison === 'FAIL' || entry.items.some(item => item.issue)) {
+      steps.push({ group, task: 'reconcile' });
+    }
+    entry.items.forEach((row, item) => {
+      for (const { operation, tasks, assertions, restoreThrough } of row.followUp) {
+        for (const task of tasks) {
+          const selected = assertions.filter(i => taskFor(row.assertions[i]) === task);
+          steps.push({ group, item, operation, task, assertions: selected, restoreThrough: task === 'retest' ? restoreThrough : 0 });
+        }
+      }
+    });
+  });
+  return steps;
 }
 
 /** 退出碼僅表示是否完成判讀，審核結論與四數須分開讀取。 */

@@ -318,3 +318,179 @@ test('附加的 .markdown 錨點受相同讀取上限保護', t => {
   assert.equal(f.read().comparison, 'BLOCKED');
   assert.equal(f.read().counts.passed, 1);
 });
+
+/** 三輪 UI 開頁、查詢、重置，以獨立核准順序定位。 */
+function threeSteps(s) {
+  const row = s.plan.groups[0].scenarios[0];
+  const actions = ['開啟列表', '輸入代碼查詢', '重置'];
+  const values = ['顯示獨立欄位', '符合一筆', '欄位清空且恢復完整總數'];
+  row.assertions = actions.map((action, i) => ({ ...row.assertions[i], action, expected: values[i], method: 'UI' }));
+  s.readings.splice(0, 4, ...actions.map((action, i) => ({ ...s.readings[i], action, actual: values[i], method: 'UI' })));
+}
+
+test('三輪 UI 尚待目視，缺重置只追查末輪，補拍或快取不能補驗', t => {
+  for (const source of ['execution', 'capture', 'missing', 'cache', 'absent', 'unreadable']) {
+    const f = fixture(t, s => {
+      threeSteps(s);
+      if (source === 'absent') s.readings.splice(2, 1);
+      else s.readings[2].source = source;
+    });
+    const report = f.read();
+    const item = report.groups[0].items[0];
+    assert.equal(item.status, 'blocked');
+    assert.deepEqual(item.assertions.map(a => a.operation), [1, 2, 3]);
+    assert.equal(item.assertions[0].actual, '顯示獨立欄位');
+    assert.ok(item.assertions.every(a => a.classification === null));
+    assert.equal(item.assertions[2].diagnosis, source === 'execution' ? 'visual-review' : 'insufficient-evidence');
+    assert.deepEqual(item.followUp.map(r => [r.operation, r.task]), [[1, 'review'], [2, 'review'],
+      [3, source === 'execution' ? 'review' : ['absent', 'unreadable'].includes(source) ? 'retrieve' : 'retest']]);
+    assert.equal(report.grantsProof, false);
+  }
+});
+
+test('同操作多斷言合併補測，保留環境、缺證及未跑，失敗優先', t => {
+  const f = fixture(t, s => {
+    s.readings[0].actual = '錯誤';
+    s.plan.groups[0].scenarios[0].assertions[1].action = s.readings[1].action = s.readings[0].action;
+    s.readings[1].source = 'missing';
+    Object.assign(s.readings[2], { source: 'blocked', reason: '服務未啟動' });
+    Object.assign(s.readings[3], { source: 'not-run', reason: '未排入本輪' });
+  });
+  const item = f.read().groups[0].items[0];
+  assert.equal(item.status, 'failed');
+  assert.deepEqual(item.assertions.map(a => a.diagnosis), ['failed','insufficient-evidence','environment-blocked','not-run']);
+  assert.deepEqual(item.followUp.map(r => r.assertions), [[0, 1], [2], [3]]);
+  assert.equal(item.followUp[2].restoreThrough, 2);
+  const other = f.read().groups[0].items[1];
+  assert.deepEqual(other.followUp, []);
+  assert.equal(fixture(t, s => s.observationIdentity = { attempt: 2 }).read().groups[0].items[0].followUp[0].task, 'retrieve');
+});
+
+/** 實測端先傳版本，再逐行傳入觀察，命令列不帶測資。 */
+function capture(root, sha, lines) {
+  return spawnSync(process.execPath, [cli, 'record-observations', '--root', root, '--sha256', sha],
+    { input: lines.map(line => typeof line === 'string' ? line : JSON.stringify(line)).join('\n') + '\n', encoding: 'utf8' });
+}
+
+test('原生留證可交給唯讀判讀，來源順序不影響輪次，不得覆寫或以 UI 文字判通過', t => {
+  const f = fixture(t, threeSteps);
+  const file = path.join(f.root, 'evidence/readings.json');
+  const { readings, ...header } = JSON.parse(fs.readFileSync(file));
+  fs.unlinkSync(file);
+  const lines = [header, ...readings.reverse()];
+  const result = capture(f.root, header.approvedPlanSha256, lines);
+  assert.equal(result.status, 0, result.stderr);
+  const receipt = JSON.parse(result.stdout);
+  const bytes = fs.readFileSync(file);
+  assert.equal(receipt.observationsSha256, createHash('sha256').update(bytes).digest('hex'));
+  assert.equal(receipt.grantsProof, false);
+  assert.ok(!result.stdout.includes('完整總數'));
+  assert.equal(capture(f.root, header.approvedPlanSha256, lines).status, 2);
+  assert.deepEqual(fs.readFileSync(file), bytes);
+  const handoff = JSON.parse(fs.readFileSync(path.join(f.root, 'assessment.json')));
+  Object.assign(handoff.groups[0], { observationsSha256: receipt.observationsSha256 });
+  const data = JSON.stringify(handoff);
+  fs.writeFileSync(path.join(f.root, 'assessment.json'), data);
+  const report = assessReport(f.root, createHash('sha256').update(data).digest('hex'));
+  assert.equal(report.groups[0].items[0].assertions[2].diagnosis, 'visual-review');
+  assert.equal(report.counts.passed, 1);
+});
+
+test('原生留證拒絕錯版、越界、重複鍵、重複觀察、機密與自授證明', t => {
+  for (const mode of ['version','extra','index','key','duplicate','secret','action','method','empty']) {
+    const f = fixture(t);
+    const file = path.join(f.root, 'evidence/readings.json');
+    const { readings, ...header } = JSON.parse(fs.readFileSync(file));
+    fs.unlinkSync(file);
+    const row = readings[0];
+    const lines = [header, row];
+    if (mode === 'version') header.revision.head = '2'.repeat(40);
+    if (mode === 'extra') row.classification = 'Proven';
+    if (mode === 'index') row.assertion = 999;
+    if (mode === 'key') lines[1] = JSON.stringify(row).replace('{', '{"action":"假",');
+    if (mode === 'duplicate') lines.push(row);
+    if (mode === 'secret') row.actual = 'Authorization: Bearer SYNTHETIC_TOKEN';
+    if (mode === 'action') row.action = '另一操作';
+    if (mode === 'method') row.method = 'UI';
+    if (mode === 'empty') lines.pop();
+    const result = capture(f.root, header.approvedPlanSha256, lines);
+    assert.equal(result.status, 2, mode);
+    assert.ok(!JSON.stringify([result.stderr, result.stdout]).includes('SYNTHETIC_TOKEN'));
+    if (fs.existsSync(file)) assert.throws(() => JSON.parse(fs.readFileSync(file)));
+  }
+});
+
+test('核准手段有說明的 UI 仍需目視，無原件與無理由不能推測環境阻塞', t => {
+  const f = fixture(t, s => {
+    threeSteps(s);
+    s.plan.groups[0].scenarios[0].assertions[0].method = s.readings[0].method = 'UI，核對畫面';
+    s.readings[1].source = 'blocked';
+    s.readings[2].source = 'not-run';
+  });
+  const item = f.read().groups[0].items[0];
+  assert.deepEqual(item.assertions.map(a => a.diagnosis),
+    ['visual-review', 'insufficient-evidence', 'insufficient-evidence']);
+  assert.ok(item.followUp.every(o => !o.tasks.includes('retest')));
+});
+
+test('拒絕經由連結寫入觀察，錯誤核准摘要不建立輸出', t => {
+  const f = fixture(t);
+  const file = path.join(f.root, 'evidence/readings.json');
+  const { readings, ...header } = JSON.parse(fs.readFileSync(file));
+  const lines = [header, ...readings];
+  fs.unlinkSync(file);
+  assert.equal(capture(f.root, 'a'.repeat(64), lines).status, 2);
+  assert.ok(!fs.existsSync(file));
+  fs.rmdirSync(path.dirname(file));
+  const target = path.join(f.root, 'other');
+  fs.mkdirSync(target);
+  fs.symlinkSync(target, path.dirname(file), process.platform === 'win32' ? 'junction' : 'dir');
+  assert.equal(capture(f.root, header.approvedPlanSha256, lines).status, 2);
+  assert.deepEqual(fs.readdirSync(target), []);
+});
+
+test('舊版交接含敏感 UI 摘要或阻塞原因時保留位置，不回顯內容', t => {
+  const f = fixture(t, s => {
+    threeSteps(s);
+    s.readings[0].actual = 'Authorization: Bearer SYNTHETIC_UI';
+    Object.assign(s.readings[1], { source: 'blocked', reason: 'password=SYNTHETIC_REASON' });
+  });
+  const out = run(f.root, f.sha256);
+  assert.equal(out.status, 0);
+  assert.ok(!out.stdout.includes('SYNTHETIC'));
+  const item = JSON.parse(out.stdout).groups[0].items[0];
+  assert.equal(item.assertions[0].actual, null);
+  assert.equal(item.assertions[0].diagnosis, 'visual-review');
+  assert.ok(item.assertions[0].location);
+  assert.equal(item.assertions[1].diagnosis, 'environment-blocked');
+  assert.equal(item.status, 'blocked');
+});
+
+test('5E 接續清單區分報告不符、實際失敗、查回與獨立審核', t => {
+  const good = fixture(t).read();
+  assert.deepEqual(good.nextSteps, []);
+  assert.equal(good.independentReviewRequired, true);
+  const wrong = fixture(t, sample => { sample.readings[3].actual = '甲多一筆'; }).read();
+  assert.equal(wrong.comparison, 'FAIL');
+  assert.deepEqual(wrong.nextSteps.map(s => s.task), ['reconcile', 'retest']);
+  assert.deepEqual(wrong.nextSteps[1], { group: 0, item: 0, operation: 4, task: 'retest', assertions: [3], restoreThrough: 3 });
+  const missing = fixture(t);
+  fs.unlinkSync(path.join(missing.root, 'evidence/readings.json'));
+  const report = missing.read();
+  assert.equal(report.comparison, 'BLOCKED');
+  assert.ok(report.nextSteps.some(s => s.task === 'retrieve'));
+  assert.ok(report.nextSteps.every(s => s.group === 0 && s.task !== 'retest'));
+  assert.equal(report.grantsProof, false);
+});
+
+test('5E 同一操作的目視、查回與補測分開定位，避免整輪重做', t => {
+  const report = fixture(t, sample => {
+    threeSteps(sample);
+    const specs = sample.plan.groups[0].scenarios[0].assertions;
+    for (const i of [1, 2]) specs[i].action = sample.readings[i].action = specs[0].action;
+    sample.readings[1].source = 'unreadable';
+    sample.readings[2].source = 'capture';
+  }).read();
+  assert.deepEqual(report.nextSteps.filter(step => step.item === 0).map(s => [s.operation, s.task, s.assertions]),
+    [[1, 'review', [0]], [1, 'retrieve', [1]], [1, 'retest', [2]]]);
+});

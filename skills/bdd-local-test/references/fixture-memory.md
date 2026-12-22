@@ -36,3 +36,23 @@ status 只報索引分區數，不保證資料有效。prune 僅清理驗證過�
 Windows 使用者私有目錄位於 `%LOCALAPPDATA%/bdd-skills-fixtures-v1`，設為本人專用 ACL。依 Git common directory、前端 origin、完整 API 基底、環境、DB、租戶、角色、帳號別名、實際主體及 dataScope 分區。網址須使用 HTTPS 或本機回圈 HTTP。每次寫入新 AES-256-GCM 金鑰，用 [DPAPI CurrentUser](https://learn.microsoft.com/en-us/dotnet/api/system.security.cryptography.dataprotectionscope) 保護，分開登入狀態與測資用途。索引只保存定位摘要、必要 ID、歸屬與預期狀態摘要、來源及查證與到期時間。ttlMs 上限 86400000 毫秒，預設 24 小時。
 
 同一 Windows 使用者下的工具和專案介面仍須受信任。無法確認保護、權限或登入範圍時不持久化，回原當輪準備流程。不得複製快取、金鑰、解密值或原始回應至 Git、對話、日誌、報告、附件及封存。只交付脫敏狀態，正式證據依本輪實測另外取得。
+
+## 同輪批次與成本選擇
+
+同一個專案登入、同一分區與同一保留決定的主檔可合併查回。先由專案核對本輪登入，提供 session 讀取當前身分及權限。不要把第一次結果固定成之後的授權。以下的時間由專案量測，使用相同資料量、輪數與環境。
+
+```js
+const memory = fixtureMemory({
+  ...verifiedScope, enabled: policy.fixtureMemory === true,
+  session: currentProjectSession, read: readAuthorizedFixture,
+  readMany: readAuthorizedFixtures,
+  cost: { directMs: measuredDirectTotal, memoryMs: measuredMemoryTotal },
+});
+const { status } = await memory.reuseMany(queries, useVerifiedIds);
+```
+
+- cost 選填。未提供沿用 enabled。提供時只有兩者皆為非負有限數且 memoryMs 小於 directMs 才啟用查回及保存，否則回 disabled，走原查補。記憶總成本須含初次搜索與保存、每輪授權、解密與查回、最後清除及程序開銷。工作量或環境改變要重測。沒有可信成本時先關閉。成本不會授權讀寫或阻止已啟用專案的明確清理。
+- 每次呼叫 1 至 256 筆，別名鍵不可重複。readMany 接收與 read 相同欄位的陣列，依當輪權限一次查回全部明細，可反序。每個 type、resourceId、id 組合必須唯一。每筆均要有本人、角色、租戶、歸屬、目標、可見性、授權與狀態。不得用快取值填回缺欄。
+- 每批共用專案鎖、私有目錄檢查、分區解密及登入環境。鎖前、持鎖與查回後核對當前身分，交付前複驗期限。不跨批保留登入判定或解密金鑰。reuseMany 全部符合才依 queries 順序一次交給受控回呼。缺少任一索引回 miss；查回不全、重複、額外列、狀態不符或查回失敗，整批不交付並淘汰本批別名。不得將未命中視為新增授權。
+- 確認保留後以 await memory.rememberMany(items) 一次查回與保存，items 逐筆提供 remember 所需欄位。單筆 API 保持可用。不同保留決定要拆批，撤回保留仍須 invalidate。
+- 已核實撤權時，session 回傳 authorized=false、revoked=true 和完整原分區身分，含原 dataScope。於查回或保存偵測到撤權時，僅清除核實的分區，回 revoked。亦可在專案權限變動事件呼叫 await memory.clearRevoked()，包括成本停用時。使用本輪服務端撤權依據，不能從快取推測、補造原身分或把逾時當撤權。身分不明、只回 authorized=false 或主體中途改變，拒用並回 unavailable，不擴大清除。沒有事件也沒有後續查回時不會背景清除；整個專案關閉前先確認清理結果。

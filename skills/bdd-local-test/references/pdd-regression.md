@@ -24,3 +24,9 @@ node "<skill 目錄>/scripts/pdd-regression.mjs" --dir "<情境目錄>" --source
 | clarify | 先釐清矛盾、不完整規格或不唯一的補列目標 |
 
 交給 [bdd-scenario-authoring](../../bdd-scenario-authoring/SKILL.md) 核對原文與 unchecked，修改後交 [bdd-scenario-audit](../../bdd-scenario-audit/SKILL.md) 獨立審查。只有本輪範圍核准後才可實測。修復前後分輪留存，交 [bdd-result-audit](../../bdd-result-audit/SKILL.md) 逐項查證，不能用對照組結果代驗產品。
+
+### 多輪重匯
+
+第一組參數指定一次 `--dir`。接著用 `--next` 分隔各輪，每組都要完整指定自己的 source、scope、scope-sha256、evidence、run、commit、manifest-sha256 與適用的 CI 參數。最多 16 組，任一組核對失敗時不交付部分候選。
+
+同一功能重跑時一併提供仍需追溯的原件，以 key 比對候選並更新位置。工具不保存跨次狀態，也不接受舊報告作為核對依據。重複來源只保留一份，來源索引只在當份報告有效。repairs 的 members 指向 findings，可經 references 回查 sources。只合併相同輪次與相同文字的共用斷言，具體展開文字不同時仍分列。rerun、newScenario 和 clarify 仍查閱 findings。工具不會修改 Feature 或建立工單。

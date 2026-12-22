@@ -11,12 +11,12 @@ const maxBytes = 256 * 1024;
 const maxEntries = 512;
 
 /** 只接受明列且不重複的參數。試算專用欄位須由另一個入口啟用。 */
-export function parseEvidenceArgs(extra = []) {
+export function parseEvidenceArgs(extra = [], args = process.argv.slice(2)) {
   const names = ['source', 'scope', 'scope-sha256', 'evidence', 'run', 'commit', 'manifest-sha256',
     'ci-policy', 'ci-policy-sha256', 'ci-run-id', 'ci-attempt', 'ci-artifact-id', ...extra];
   const options = Object.fromEntries(names.map(key => [key, { type: 'string', multiple: true }]));
   try {
-    const { values } = parseArgs({ options });
+    const { values } = parseArgs({ options, args });
     if (Object.values(values).some(list => list.length !== 1)) return {};
     return Object.fromEntries(names.map(key => [key.replace(/-([a-z])/g, (_, c) => c.toUpperCase()), values[key]?.[0]]));
   } catch { return {}; }

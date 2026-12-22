@@ -2,7 +2,7 @@ import { checkEvidence } from './pdd-evidence.mjs';
 import { localBytes, sha256 } from './pdd-input.mjs';
 import { scheduleCases } from './pdd-schedule.mjs';
 import { readExamples } from './scenario-gaps-cli.mjs';
-import { compareCoverage } from './scenario-gaps.mjs';
+import { compareCoverage, groupRepairs } from './scenario-gaps.mjs';
 
 const scope = 'fbc1f8aca1d055fabf8449902630a2af30aad0bdc93e2a2df2bb95427c08cac3';
 const programHash = '8e261615b3c860caa022e01564177faa8fe2b908794b2369b0cb1823f572a307';
@@ -24,7 +24,7 @@ const boundary = { contractVersion: 1, mode: 'analysis', grantsProof: false, pro
 
 /** 工程核對不完整時不交付部分草稿，也不回顯原件內容。 */
 function stop(verdict, reason) {
-  return { ...boundary, verdict, reason, sources: [], findings: [], diagnostics: [{ action: 'engineering', reason }] };
+  return { ...boundary, verdict, reason, sources: [], findings: [], repairs: [], diagnostics: [{ action: 'engineering', reason }] };
 }
 
 /**
@@ -128,6 +128,7 @@ export async function analyzeRegressions(requests, dir) {
     });
     const diagnostics = [{ variant: 'weak', action: 'reviewSpec', reason: 'no-runtime-difference',
       references: references(sources, 'weak') }];
-    return { ...boundary, verdict: 'ANALYZED', sources, findings, diagnostics, unchecked: comparison.unchecked };
+    return { ...boundary, verdict: 'ANALYZED', sources, findings, repairs: groupRepairs(findings),
+      diagnostics, unchecked: comparison.unchecked };
   } catch { return stop('BLOCKED', 'feature-scope'); }
 }

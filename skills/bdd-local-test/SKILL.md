@@ -5,16 +5,16 @@ description: 以 Playwright CLI、API 或 DB 執行及複測本機 BDD 驗收，
 
 # BDD 本機實測與複測
 
-先讀受測專案的 `AGENTS.md`／`CLAUDE.md` 與 README。交接附輪次 ID 與原件、證據位置，不可讀才附必要內容。每節交[審核結果](references/review-result.md)，[失敗](references/review-failure.md)缺證退補。
+先讀受測專案的 `AGENTS.md`／`CLAUDE.md` 與 README。交接附輪次 ID、原件與證據位置，無法讀取才摘錄。每節交[審核結果](references/review-result.md)，[失敗](references/review-failure.md)缺證退補。
 
-單獨準備[環境](../bdd-environment-prepare/SKILL.md)或[測資](../bdd-fixture-prepare/SKILL.md)直接進入該技能。其他非實測任務按[交付類型](references/task-routing.md)分流。實測先固定基準、候選版本和本 worktree 的 `.bdd/config.json`。需補情境先完成[撰寫及審核](../bdd-scenario-authoring/SKILL.md)。
+單獨準備[環境](../bdd-environment-prepare/SKILL.md)或[測資](../bdd-fixture-prepare/SKILL.md)用對應技能。非實測按[交付類型](references/task-routing.md)分流。實測先固定基準、候選版本和本 worktree 的 `.bdd/config.json`。需補情境先完成[撰寫及審核](../bdd-scenario-authoring/SKILL.md)。
 
 ## 選取本輪範圍
 
-初測定[階段](references/execution-workflow.md)，續測先查[原輪進度](references/resume-run.md)，勿重派。
+依[本輪流程](references/daily-workflow.md)查漏、留證與判讀。初測定[階段](references/execution-workflow.md)，續測先查[原輪進度](references/resume-run.md)，勿重派。
 
 - 有設計稿的 UI 實作或驗收，先依[UI 規範](../bdd-ui-design-spec/SKILL.md)建立可驗收項目，實作後按同版 ID 核對。
-- 核對候選、需求、範圍與斷言。沿用相符原件與清單 SHA，變動或缺項才做[選測規劃](../bdd-test-plan/SKILL.md)。同單新回饋按[本批選測](references/quality-gate-batch.md)比對前輪。
+- 核對候選、需求、範圍與斷言。沿用相符原件及清單 SHA，變動或缺項才做[選測規劃](../bdd-test-plan/SKILL.md)。同單新回饋按[本批選測](references/quality-gate-batch.md)比對前輪。
 
 ## 執行與複測
 
@@ -27,6 +27,6 @@ description: 以 Playwright CLI、API 或 DB 執行及複測本機 BDD 驗收，
 
 最後複測或實測存證後，主代理只問一次[是否保留本次新增測資](references/fixture-retention.md)。無新增、已回滾或已有指示就不問。未指定的分支與交付操作保持原狀。
 
-用檔案編輯工具寫 Feature 與 [REPORT.md](references/reporting.md)。每輪依[紀錄指引](references/verification-record.md)執行 `verification --record --brief`。報告、紀錄與證據留在本機 `.bdd/<單號>-<主題>/`，已追蹤輸出依授權[遷移](references/version-control.md)。
+以檔案工具寫 Feature 與 [REPORT.md](references/reporting.md)。每輪依[紀錄指引](references/verification-record.md)執行 `verification --record --brief`。報告、紀錄與證據留在本機 `.bdd/<單號>-<主題>/`，已追蹤輸出依授權[遷移](references/version-control.md)。
 
 本批或指定整單的失敗、阻塞、未執行皆零且證據齊備，才記全過並派獨立子代理[審核結果報告](../bdd-result-audit/SKILL.md)。授權回寫時再做[一致性審核](references/closeout.md)，兩審 PASS 後專責子代理擬稿。[獨立草稿審核](references/issue-reply.md) PASS 才可上傳、寫入並回讀。每次回寫或更正須由獨立於寫入者的子代理[核對線上回覆](../bdd-issue-reply-audit/SKILL.md)，PASS 後依條件處理服務與分支。

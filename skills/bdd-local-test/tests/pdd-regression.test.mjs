@@ -212,3 +212,21 @@ test('獨立 CLI 使用既有核對參數，不接受重複或自訂輸入欄位
     stopped(JSON.parse(result.stdout), 'BLOCKED');
   }
 });
+
+test('5D-1 CLI 逐輪重驗，重匯不重複，缺件不回傳部分建議', t => {
+  const root = copy(t, original.replace(/ +而且 .+/, ''));
+  const args = input => Object.entries(input).flatMap(([k, v]) => ['--' + k.replace(/[A-Z]/g, c => '-' + c.toLowerCase()), v]);
+  const run = extra => JSON.parse(spawnSync(process.execPath,
+    [cli, '--dir', root, ...args(base), '--next', ...extra], { encoding: 'utf8' }).stdout);
+  const report = run([...args(second), '--next', ...args(base)]);
+  assert.equal(report.verdict, 'ANALYZED');
+  assert.equal(report.sources.length, 2);
+  assert.equal(report.findings.length, 3);
+  assert.ok(report.findings.every(f => f.references.length === 2));
+  assert.equal(report.grantsProof, false);
+  assert.deepEqual(report.repairs.map(r => r.members), [[1], [2]]);
+  for (const extra of [[], ['--dir', dir, ...args(second)], [...args(second), '--run', 'run1']]) {
+    stopped(run(extra), 'BLOCKED');
+  }
+  stopped(run(args({ ...second, commit: base.commit })), 'REJECTED');
+});

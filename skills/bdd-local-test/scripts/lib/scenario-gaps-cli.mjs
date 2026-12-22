@@ -1,3 +1,4 @@
+import { compareHistory, reviewHints } from './scenario-review.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -94,18 +95,34 @@ export function readExamples(root, modules, directory) {
   return { features: [...files.values()], examples };
 }
 
+/** 無外部規則只盤點可解析的情境與展開列，不推論需求覆蓋或實測結論。 */
+function inventory(examples) {
+  const rows = examples.filter(row => !row.reason);
+  const scenarios = new Set(rows.map(row => JSON.stringify([row.feature, row.line])));
+  return { contractVersion: 1, grantsProof: false, productApproved: false,
+    inventory: { scenarios: scenarios.size, examples: rows.length, observations: rows.filter(row => !row.when.length).length },
+    unchecked: examples.filter(row => row.reason) };
+}
+
 /** 執行唯讀查漏，退出碼僅表示能否完成分析。 */
 export async function scenarioGaps(args) {
   const string = { type: 'string' };
-  const { values } = parseArgs({ args, options: {
-    rules: string, dir: string, repo: string, module: { ...string, multiple: true },
+  const { values, tokens } = parseArgs({ args, tokens: true, options: {
+    inventory: { type: 'boolean' }, rules: string, 'baseline-dir': string, dir: string, repo: string, module: { ...string, multiple: true },
   } });
-  if (!values.rules || !!values.module === !!values.dir || (values.dir && values.repo !== undefined)) {
-    throw new Error('需要 --rules <JSON 檔或 ->，並擇一使用 --dir 或 --module [--repo]');
+  const single = tokens.filter(t => t.kind === 'option' && t.name !== 'module').map(t => t.name);
+  if (single.length !== new Set(single).size || !!values.inventory === (values.rules !== undefined) ||
+      values.rules === '' || values.dir === '' || values.repo === '' ||
+      !!values.module === !!values.dir || (values.dir && values.repo !== undefined)) {
+    throw new Error('需要 --inventory 或 --rules <JSON 檔或 ->，並擇一使用 --dir 或 --module [--repo]');
   }
-  const rules = await readRules(values.rules);
+  const rules = values.inventory ? null : await readRules(values.rules);
   const { features, examples } = readExamples(path.resolve(values.repo ?? '.'), values.module, values.dir);
-  const result = compareCoverage(rules, examples);
-  console.log(JSON.stringify({ ...result, features }));
+  const result = rules ? compareCoverage(rules, examples) : inventory(examples);
+  const baseline = values['baseline-dir'];
+  if (baseline === '') throw new Error('須指定歷史快照目錄');
+  const history = baseline === undefined ? undefined :
+    compareHistory(readExamples(null, null, baseline).examples, examples);
+  console.log(JSON.stringify({ ...result, features, hints: reviewHints(examples), history }));
   return 0;
 }

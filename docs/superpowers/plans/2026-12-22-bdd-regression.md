@@ -4,6 +4,8 @@
 
 4A 已實作[唯讀查漏 CLI](../../../skills/bdd-local-test/references/scenario-gaps.md)與[查漏基準](../../../experiments/pdd-schedule/coverage/README.md)。4B 已加入[逐斷言判讀](../../../skills/bdd-local-test/references/assertion-assessment.md)與[判讀基準](../../../experiments/pdd-schedule/assessment/README.md)。4C 已加入[專案測資記憶](../../../skills/bdd-local-test/references/fixture-memory.md)與[跨程序基準](../../../experiments/pdd-schedule/memory/README.md)。4D 已加入[反例轉回歸](../../../skills/bdd-local-test/references/pdd-regression.md)與[排程驗收基準](../../../experiments/pdd-schedule/regression/README.md)。下文以 `skills/bdd-local-test` 為相對路徑基準，其他技能以名稱標示。
 
+第四階段完成後，請依[真實專案試點計畫](2026-12-22-bdd-project-pilot.md)選擇適用機制與量測方式。
+
 ## 可行性與順序
 
 | 工作 | 可以沿用 | 必須補的能力 | 建議順序 |

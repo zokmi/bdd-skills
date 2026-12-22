@@ -39,8 +39,18 @@ function addStep(block, match, line) {
   const keyword = match[1].toLowerCase();
   const phase = ['假設', '假如', '假定', 'given'].includes(keyword) ? 0 :
     ['當', 'when'].includes(keyword) ? 1 : ['那麼', '那麼就', 'then'].includes(keyword) ? 2 : block.phase;
-  if (phase < 0 || phase < block.phase || (block.background && phase !== 0) || block.table) {
+  if (phase < 0 || (phase < block.phase && !(phase === 1 && block.phase === 2)) || (block.background && phase !== 0) || block.table) {
     throw new Error('步驟順序或所屬區段不明');
+  }
+
+  if (phase === 1 && block.phase !== 1) block.rounds.push({ whenLines: [], assertionLines: [] });
+  if (phase === 1) block.rounds.at(-1).whenLines.push(line);
+  if (phase === 2) {
+    if (!block.rounds.length) {
+      if (!block.steps.given.length) throw new Error('斷言前缺少操作或觀察前提');
+      block.rounds.push({ whenLines: [], assertionLines: [] });
+    }
+    block.rounds.at(-1).assertionLines.push(line);
   }
   block.phase = phase;
   block.steps[keys[phase]].push(match[2]);
@@ -50,7 +60,7 @@ function addStep(block, match, line) {
 /** 解析單一背景或情境。無法安全還原的語法交由人工審閱原檔。 */
 function readBlock(lines, start, end, background, given) {
   const block = { background, steps: { given: [...given], when: [], then: [] }, phase: -1,
-    assertionLines: [], table: null, rows: [] };
+    rounds: [], assertionLines: [], table: null, rows: [] };
   const isOutline = outline.test(lines[start - 1]);
   for (let i = start; i < end; i++) {
     const line = lines[i];
@@ -77,7 +87,7 @@ function readBlock(lines, start, end, background, given) {
     }
   }
   if (background) return block;
-  if (!block.steps.when.length) throw new Error('沒有可定位的操作');
+  if (!block.rounds.length) throw new Error('沒有可定位的操作或觀察');
   if (isOutline && (!block.rows.length || block.table.empty)) throw new Error('場景大綱缺少例表資料');
   if (!isOutline) block.rows.push({ rowLine: null, values: {} });
   return block;
@@ -108,14 +118,14 @@ export function parseExamples(bytes, feature) {
     if (ids.length !== 1) return [issue(line, '缺少唯一情境編號')];
     try {
       const end = (index.scenarios[n + 1]?.line ?? lines.length + 1) - 1;
-      const { steps, rows, assertionLines } = readBlock(lines, line, end, false, given);
+      const { steps, rows, assertionLines, rounds } = readBlock(lines, line, end, false, given);
       const fields = new Set(keys.flatMap(key => steps[key].flatMap(s => [...s.matchAll(/<([^<>]+)>/g)].map(m => m[1]))));
       return rows.map(({ rowLine, values }) => {
         if (rowLine && Object.keys(values).some(k => !fields.has(k))) throw new Error('例表有未用於步驟的欄位');
         const concrete = rowLine ? expandSteps(steps, values) : steps;
         for (const key of keys) for (const text of concrete[key]) remaining -= text.length + 1;
         if (remaining < 0) throw new Error('例表展開過大');
-        return { feature, id: ids[0], line, methods, rowLine, values, ...concrete, assertionLines,
+        return { feature, id: ids[0], line, methods, rowLine, values, ...concrete, assertionLines, roundLines: rounds,
           template: rowLine ? steps : null };
       });
     } catch (error) {
