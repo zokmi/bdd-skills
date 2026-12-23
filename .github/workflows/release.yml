@@ -84,7 +84,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           # 子程序的 cwd 會解析 /var 連結，讓建立測試目錄的父程序使用同一路徑。
-          physical_tmp=$(cd "${TMPDIR:?}" && pwd -P)
+          physical_tmp=$(cd "${RUNNER_TEMP:?}" && mktemp -d "$(pwd -P)/bdd.XXXXXX")
           [[ -d "$physical_tmp" && -w "$physical_tmp" ]]
           printf 'TMPDIR=%s\n' "$physical_tmp" >> "$GITHUB_ENV"
       - name: Install pinned development dependencies
@@ -104,7 +104,24 @@ jobs:
           python -m pip install --only-binary=:all: --require-hashes -r .github/requirements-webp.txt
           node -e "const {execFileSync} = require('node:child_process'); if (!JSON.parse(execFileSync('python', ['skills/bdd-local-test/scripts/lib/bdd_webp.py', 'check'])).ok) throw Error('Pillow WebP encoder is unavailable')"
       - name: Verify internal Node.js CLI and loopback routing
+        if: runner.os != 'macOS'
         run: npm test
+      - name: Run the same CLI suites serially on macOS
+        if: runner.os == 'macOS'
+        run: |
+          node <<'NODE'
+          const { execFileSync } = require('node:child_process');
+          const { scripts } = require('./package.json');
+          // 保留原本的測試檔與批次順序，避免多組檔案監看測試同時執行。
+          for (const command of scripts.test.split(' && ')) {
+            const [bin, flag, ...files] = command.split(' ');
+            if (bin !== 'node' || flag !== '--test' || !files.length ||
+                !files.every(file => /^[a-zA-Z0-9_][a-zA-Z0-9_./-]*\.mjs$/.test(file))) {
+              throw Error('Unexpected test script format');
+            }
+            execFileSync(process.execPath, ['--test', '--test-concurrency=1', ...files], { stdio: 'inherit' });
+          }
+          NODE
       - name: Set up the minimum supported routing runtime
         if: runner.os == 'Linux'
         uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
