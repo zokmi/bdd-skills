@@ -56,6 +56,8 @@ function fixture(t, mode = 'ok') {
       assert.equal(command, 'run-code');
       log.push('run');
       const value = await vm.runInNewContext('(' + source + ')')(page);
+      if (mode==='receipt' && value?.receipt) value.receipt.token='wrong';
+      if (mode==='steps' && value?.steps) value.steps.pop();
       return { result: JSON.stringify(value) };
     },
     close() { log.push('close'); },
@@ -73,6 +75,32 @@ function fixture(t, mode = 'ok') {
   };
   return { options, log };
 }
+
+test('合併唯讀斷言與取證，每案各一命令且重載另核對，點擊仍分開', async t=>{
+  for(const click of [true,false]){
+    const {options,log}=fixture(t);
+    options.evidence.combine=true;
+    if(!click)for(const s of options.scenarios)s.batches[0].steps.shift();
+    const result=await runUiScenarios(options);
+    assert.equal(log.filter(x=>x==='run').length,click?5:3);
+    assert.equal(log.filter(x=>x==='image').length,2);
+    for(const row of result){
+      assert.equal(row.steps.length,click?2:1);
+      assert.ok(row.evidence.timing.shotMs>=0 && row.evidence.timing.commandMs>=0);
+    }
+  }
+});
+
+test('合併命令缺步驟、錯置取證回執或宿主漂移不得發布或重送',async t=>{
+  for(const fault of ['receipt','steps','host']){
+    const {options,log}=fixture(t,fault);
+    options.evidence.combine=true;
+    for(const s of options.scenarios)s.batches[0].steps.shift();
+    await assert.rejects(runUiScenarios(options),e=>e.completed.length===0);
+    assert.equal(log.filter(x=>x==='run').length,1);
+    assert.deepEqual(fs.readdirSync(path.join(options.evidence.root,'.bdd/run/evidence')),[]);
+  }
+});
 
 test('案內多段只在換案重設', async t => {
   const { options, log } = fixture(t);

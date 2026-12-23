@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { isSafePathComponent } from './archive-limits.mjs';
 import { readJson } from './kit-config.mjs';
@@ -31,8 +32,9 @@ export async function assertUiPage(page, guard) {
 }
 
 /** 在同一命令內核對頁面、套用遮罩並取證，頁面漂移時不發布。 */
-function screenshotCode(settings) {
+function screenshotCode(settings, token) {
   return `async page => {
+    ${token ? 'const started=Date.now();' : ''}
     const { selectors, target, fullPage, guard, ...options } = ${JSON.stringify(settings)};
     const css = selector => 'css=' + selector;
     const check = () => (${assertUiPage.toString()})(page, guard);
@@ -41,14 +43,19 @@ function screenshotCode(settings) {
     const visible = options.mask.reduce((previous, locator) => previous.or(locator)).filter({ visible: true });
     if (!await visible.first().isVisible()) throw new Error('No configured screenshot mask is visible');
     options.maskColor = '#000000';
+    ${token ? 'const before=Date.now();' : ''}
     if (target) await page.locator(css(target)).screenshot(options);
     else await page.screenshot({ ...options, fullPage });
+    ${token ? 'const after=Date.now();' : ''}
     await check();
+    ${token ? 'return {token:'+JSON.stringify(token)+',shotMs:after-before,checkMs:before-started+Date.now()-after};' : ''}
   }`;
 }
 
 /** 取得遮罩截圖。選用合併核對時，宿主須在取證前及發布前核實實際服務。 */
 async function captureEvidence(session, root, args, guard) {
+  const start=performance.now();
+  const token=guard?.timed===true ? randomUUID() : undefined;
   const { filename, type, target, fullPage, scale } = validateOptions(args);
   if (guard !== undefined && (!guard || typeof guard.verifyHost !== 'function' ||
       ![guard.url, guard.visible, guard.absent].every(v => typeof v === 'string' && v.trim()))) throw Error('取證核對條件不完整');
@@ -81,7 +88,28 @@ async function captureEvidence(session, root, args, guard) {
       settings.guard = { url: guard.url, visible: guard.visible, absent: guard.absent };
       await guard.verifyHost();
     }
-    await session.run('run-code', screenshotCode(settings));
+    const source=screenshotCode(settings,token);
+    const sent=performance.now();
+    const reply=await session.run('run-code', source);
+    const received=performance.now();
+    let timing;
+    if (token) {
+      let row;
+      try { row=JSON.parse(reply.result); } catch { throw Error('取證回執無效'); }
+      if (row?.token!==token || ![row.shotMs,row.checkMs].every(n=>Number.isSafeInteger(n) && n>=0)) {
+        throw Error('取證回執不符');
+      }
+      timing={
+        /** 遮罩設定、暫存與宿主前置核對。 */
+        prepareMs:sent-start,
+        /** 含本段操作、截圖與可選關閉的命令往返。 */
+        commandMs:received-sent,
+        /** 瀏覽器端遮罩截圖呼叫。 */
+        shotMs:row.shotMs,
+        /** 取證前後頁面核對與遮罩組裝。 */
+        checkMs:row.checkMs,
+      };
+    }
     if (guard) await guard.verifyHost();
     try {
       const handle = await fs.open(image, 'r');
@@ -102,6 +130,11 @@ async function captureEvidence(session, root, args, guard) {
       if (error.code === 'ENOENT') throw new Error('Playwright CLI did not save the screenshot to the worktree');
       if (error.code === 'EEXIST') throw new Error('Screenshot evidence already exists');
       throw error;
+    }
+    if (timing) {
+      /** 宿主回執核對、驗檔與發布，不含暫存清理。 */
+      timing.publishMs=performance.now()-received;
+      return {filename,type,timing};
     }
     return { filename, type };
   } finally {

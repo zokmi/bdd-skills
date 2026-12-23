@@ -158,15 +158,45 @@ export async function runUiScenarios({ scenarios, reset, evidence, inlineChecks,
     return batches;
   });
   if (evidence !== undefined) {
-    if (!evidence || options.capture !== undefined || typeof evidence.verifyHost !== 'function' ||
+    if (!evidence || (evidence.combine!==undefined && typeof evidence.combine!=='boolean') ||
+        options.capture !== undefined || typeof evidence.verifyHost !== 'function' ||
         typeof evidence.options !== 'function' || ![evidence.root, evidence.visible, evidence.absent]
           .every(v => typeof v === 'string' && v.trim())) throw Error('合併取證設定不符');
-    const { root, visible, absent, verifyHost, options: settings } = evidence;
-    options.capture = (session, id, target) => captureEvidence(session, root, settings(id), {
-      url: target.url, visible, absent, verifyHost: () => checkTarget(verifyHost, session, target),
-    });
+    const { root, visible, absent, verifyHost, options: settings, combine } = evidence;
+    if (inline) inline.combine=combine;
+    options.capture = (session, id, target) => {
+      const final = inline && id===batches.at(-1).id && typeof session.finish==='function';
+      const runner = final ? {run:session.finish.bind(session)} : session;
+      return captureEvidence(runner, root, settings(id), {
+        url: target.url, visible, absent, timed:combine, verifyHost: () => checkTarget(verifyHost, session, target),
+      });
+    };
   }
   const toggle = local ? togglePlan(localToggle, evidence, scenarios) : undefined;
+  if (inline?.combine) {
+    /** 宿主保留原工作階段身分，只合併同一段唯讀斷言與取證。 */
+    inline.capture=async (session,batch,target,action,last)=>{
+      let steps;
+      const runner={
+        async run(command,shot) {
+          const source='async page=>{const steps=await ('+action+')(page);'+
+            'if(steps.some(s=>!s.passed))return {steps};return {steps,receipt:await ('+shot+')(page)}}';
+          if (source.length>14000) throw Error('合併操作命令過長');
+          const reply=last && typeof session.finish==='function'
+            ? await session.finish(command,source) : await session.run(command,source);
+          let row;
+          try { row=JSON.parse(reply.result); } catch { throw Error('唯讀取證回執無效'); }
+          steps=checkReceipt(JSON.stringify(row?.steps),batch);
+          return {result:JSON.stringify(row.receipt)};
+        },
+      };
+      const image=await captureEvidence(runner,evidence.root,evidence.options(batch.id),{
+        url:target.url,visible:evidence.visible,absent:evidence.absent,timed:true,
+        verifyHost:()=>checkTarget(evidence.verifyHost,session,target),
+      });
+      return {steps,evidence:image};
+    };
+  }
   if (toggle) options.verify = toggle.verifyHost;
   return execute({ ...options, batches }, { owners, reset, inline, toggle, combined: Boolean(evidence) });
 }
@@ -236,6 +266,11 @@ async function execute({ sessionName, preparation, preparationSignal, timeoutMs,
         if (clean !== true) throw Error('未確認情境初始狀態');
       }
       await checkTarget(verify, session, target);
+      if (group?.inline?.capture && batch.steps.every(step=>step.action!=='click')) {
+        const row=await measureWorker('uiAction',()=>group.inline.capture(session,batch,target,scripts[i],i===plan.length-1));
+        results.push({id:batch.id,scenarioId,...row});
+        continue;
+      }
       const steps = await measureWorker('uiAction', async () => {
         const reply = await session.run('run-code', scripts[i]);
         return checkReceipt(reply.result, batch);

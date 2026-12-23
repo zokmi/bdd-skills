@@ -1,6 +1,7 @@
 import { runUiScenarios, validateUiBatches } from './ui-batch.mjs';
 import { claimUiSession, waitForUiPreparation } from './ui-preparation.mjs';
 import { measureSession } from './ui-lifecycle.mjs';
+import { captureEvidence } from './evidence-screenshot.mjs';
 
 const binding = ['url', 'version', 'tenant', 'isolationId'];
 const idPattern = /^[a-zA-Z0-9_.-]{1,96}$/;
@@ -123,8 +124,15 @@ function verifyTarget(actual, s, name, url = s.url) {
 
 /** 跨頁或高隔離案各自取得工作階段，執行端由宿主按策略提供，不移交給下一案。 */
 async function dedicated(host, strategy, s, signal) {
-  const { preparation, sessionName, ready, openBlank, connect, verify } = host;
+  const { preparation, sessionName, ready, openBlank, connect, verify, finalEvidence } = host;
   const perform = host[strategy];
+  const combined=finalEvidence!==undefined;
+  if (combined && (s.role!=='anonymous' || !['draft','loginView','navigate'].includes(s.kind) ||
+      !selector(finalEvidence?.visible) || !selector(finalEvidence.absent) ||
+      typeof finalEvidence.root!=='string' || !finalEvidence.root.trim() ||
+      typeof finalEvidence.options!=='function' || typeof finalEvidence.verifyHost!=='function')) {
+    throw Error('專屬取證設定不符');
+  }
   if (![ready,openBlank,connect,verify,perform].every(fn => typeof fn === 'function')) throw Error('缺少專屬 UI 執行端');
   claimUiSession(preparation);
   await waitForUiPreparation(preparation, host.timeoutMs, signal, true);
@@ -139,7 +147,19 @@ async function dedicated(host, strategy, s, signal) {
     verifyTarget(await verify(session), s, sessionName);
     result = await perform(session, structuredClone(s));
     const end = { ...s, role:s.endRole ?? s.role, tenant:s.endTenant ?? s.tenant };
-    verifyTarget(await verify(session), end, sessionName, s.endUrl ?? s.url);
+    if (combined) {
+      if (result?.passed!==true || result.evidence!==undefined) throw Error('專屬操作未通過或重複取證');
+      const url=s.endUrl ?? s.url;
+      const runner=typeof session.finish==='function' ? {run:session.finish.bind(session)} : session;
+      const evidence=await captureEvidence(runner,finalEvidence.root,finalEvidence.options(s.id),{
+        url,visible:finalEvidence.visible,absent:finalEvidence.absent,timed:true,
+        async verifyHost(){
+          verifyTarget(await finalEvidence.verifyHost(session),end,sessionName,url);
+          if (session.name!==sessionName) throw Error('專屬 UI 工作階段不符');
+        },
+      });
+      result={passed:true,evidence};
+    } else verifyTarget(await verify(session,{final:true}), end, sessionName, s.endUrl ?? s.url);
     if (session.name !== sessionName || result?.passed !== true || !result.evidence) throw Error('專屬 UI 案未通過或缺證據');
   } catch (error) { failure = error instanceof Error ? error : Error('專屬 UI 案中斷'); }
   try { await session.close(); }

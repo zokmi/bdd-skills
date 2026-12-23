@@ -11,7 +11,7 @@ export function togglePlan(localToggle, evidence, scenarios) {
         steps[0].action === 'click') throw Error('局部重設限單段、先斷言再切換一次');
   }
   const { visible, absent, root, options, verifyHost } = evidence;
-  return { scope, initialAbsent, visible, absent, root, options, verifyHost };
+  return { scope, initialAbsent, visible, absent, root, options, verifyHost, timed:evidence.combine===true };
 }
 
 /** 在同一個 run-code 內確認初始狀態、執行斷言、遮罩取證並使用同一按鈕還原。 */
@@ -50,7 +50,7 @@ async function togglePage(page, config, check, act, capture) {
     if (steps.some(step => !step.passed)) return { steps };
     await clean();
     if (await answer.count() !== 1 || !await answer.isVisible()) throw Error('展開狀態不符');
-    await capture(page);
+    const receipt=await capture(page);
     await clean();
     if (await answer.count() !== 1 || !await answer.isVisible()) throw Error('取證期間展開狀態改變');
     const same = await original.evaluate((node, css) => {
@@ -65,7 +65,7 @@ async function togglePage(page, config, check, act, capture) {
       if (window.scrollX !== left || window.scrollY !== top) throw Error('捲動位置未還原');
     }, position);
     if (await snapshot() !== before) throw Error('局部重設指紋不符');
-    return { steps, baseline: before, restored: true };
+    return { steps, baseline: before, restored: true, receipt };
   } finally { await original.dispose(); }
 }
 
@@ -90,7 +90,8 @@ export function createToggleRunner(plan, session, target, verifyHost, checkRecei
         const source = 'async page => (' + togglePage.toString() + ')(page,' + JSON.stringify(config) +
           ',' + assertUiPage.toString() + ',' + action + ',' + capture + ')';
         if (source.length > 14000) throw Error('合併操作命令過長');
-        const reply = await session.run(command, source);
+        const reply = !next && typeof session.finish==='function'
+          ? await session.finish(command,source) : await session.run(command,source);
         let row;
         try { row = JSON.parse(reply.result); } catch { throw Error('局部重設回執無效'); }
         steps = checkReceipt(JSON.stringify(row?.steps), batch);
@@ -98,9 +99,10 @@ export function createToggleRunner(plan, session, target, verifyHost, checkRecei
             (baseline && row.baseline !== baseline)) throw Error('局部重設回執不符');
         baseline = row.baseline;
         if (next) prepared = prepare(options, next.id);
+        return {result:JSON.stringify(row.receipt)};
       },
     };
-    const evidence = await captureEvidence(combined, root, settings.value, { ...guard, verifyHost });
+    const evidence = await captureEvidence(combined, root, settings.value, { ...guard, verifyHost, timed:plan.timed });
     return { steps, evidence, restored: true, baseline };
   };
 }

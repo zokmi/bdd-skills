@@ -19,12 +19,15 @@ export function measureSession(host, group, lifecycle, startNext, previous) {
   /** 具名瀏覽器各自持有原執行端，命令計時包含導覽及核對內的呼叫。 */
   async function openBlank(name) {
     const session = await timed('openMs', () => host.openBlank(name));
+    /** 合併關閉與一般命令各計一次，不重複累計。 */
+    function command(method,args) {
+      record.commands++;
+      return timed('commandMs', () => session[method](...args));
+    }
     return {
       get name() { return session.name; },
-      run(...args) {
-        record.commands++;
-        return timed('commandMs', () => session.run(...args));
-      },
+      run:(...args)=>command('run',args),
+      ...(typeof session.finish==='function'?{finish:(...args)=>command('finish',args)}:{}),
       async close() {
         await timed('closeMs', () => session.close());
         record.closed = true;

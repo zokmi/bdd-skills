@@ -15,7 +15,12 @@ function fixture(fault) {
     contexts.push(context);
     return context;
   }
-  const browser={contexts:()=>[...contexts],newContext(){events.push('new');if(fault==='init')throw Error('init');return add();}};
+  const browser={contexts:()=>[...contexts],newContext(){
+    if(fault==='reserve' && events.length)throw Error('reserve');
+    events.push('new');
+    if(fault==='init')throw Error('init');
+    return add();
+  }};
   const anchor=add().pages()[0];
   const openBrowser=async()=>({name:'owner',async run(cmd,src){
     const value=await vm.runInNewContext('('+src+')(anchor)',{anchor});
@@ -31,6 +36,154 @@ function input(id,kind='draft',change={}) {
   const s={kind,id,role:'anonymous',version:'v1',url:'http://127.0.0.1:5000/support',tenant:'a',isolationId:'slot',...change};
   return [planUiStrategies({scenarios:[s]})[0],{groupId:id,session:id,version:s.version,runId:'run'}];
 }
+
+test('首案準備與空白控制頁並行，雙方就緒才可派送，首組仍核對能力',async()=>{
+  const {opts,events,fallback}=fixture();
+  let release,verify;
+  const launch=new Promise(resolve=>{release=resolve;});
+  const ready=new Promise(resolve=>{verify=resolve;});
+  const task=withBrowserContexts({...opts,openBrowser:async()=>{
+    events.push('launch');
+    await launch;
+    return opts.openBrowser();
+  },prepareFirst:async()=>{
+    events.push('prepare');
+    return ready;
+  }},async(pool,value,timing)=>{
+    assert.equal(value,'verified');
+    assert.ok(timing.waitMs>=0 && timing.overlapMs>=0 && timing.openMs>=timing.overlapMs);
+    const a=await pool.open(...input('a'),fallback);
+    await a.close();
+  });
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(events,['launch','prepare']);
+  verify('verified');
+  release();
+  await task;
+  assert.deepEqual(events,['launch','prepare','new','release','stop']);
+});
+
+test('控制頁先就緒也不能提早執行，準備成功後即使未借用也會關閉',async()=>{
+  const {opts,events}=fixture();
+  await withBrowserContexts({...opts,prepareFirst:async()=>{
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(events,[]);
+  }},(_pool,_prepared,timing)=>{
+    assert.equal(timing.waitMs,0);
+    events.push('use');
+  });
+  assert.deepEqual(events,['use','stop']);
+});
+
+test('準備失敗等候預熱回收，雙重錯誤皆保留且不派送',async()=>{
+  for(const fault of ['prepare','launch','both','cleanup']){
+    const {opts,events}=fixture(fault);
+    const task=withBrowserContexts({...opts,openBrowser:async()=>{
+      await new Promise(resolve=>setImmediate(resolve));
+      if(fault==='launch'||fault==='both')throw Error('launch');
+      return opts.openBrowser();
+    },prepareFirst(){
+      if(fault!=='launch')throw Error('prepare');
+    }},()=>events.push('use'));
+    await assert.rejects(task,e=>fault==='both'||fault==='cleanup'
+      ? e instanceof AggregateError && e.errors.length===2 : e.message===fault);
+    assert.deepEqual(events,fault==='launch'||fault==='both'?[]:['stop']);
+  }
+});
+
+test('預熱後首組不相容先關閉再回退，無效設定不啟動',async()=>{
+  const {opts,events,fallback}=fixture();
+  await assert.rejects(withBrowserContexts({...opts,prepareFirst:true},()=>{}),/設定/);
+  await withBrowserContexts({...opts,prepareFirst:()=>true},async pool=>{
+    const s=await pool.open(...input('a','login'),fallback);
+    await s.close();
+  });
+  assert.deepEqual(events,['stop','fallback','done']);
+});
+
+test('最後命令回傳原結果，先關閉再預建，交接前重新檢查空白狀態',async()=>{
+  const {opts,events,fallback,contexts}=fixture();
+  await withBrowserContexts({...opts,combineClose:true},async pool=>{
+    const a=await pool.open(...input('a'),fallback,true);
+    const reply=await a.finish('run-code','async page=>{page.dirty=true;return [1,true]}');
+    assert.equal(reply.result,'[1,true]');
+    assert.deepEqual(events,['new','release','new']);
+    await assert.rejects(a.run('run-code','async page=>true'));
+    await a.close();
+    const b=await pool.open(...input('b'),fallback);
+    assert.equal(b.prepared,true);
+    assert.equal((await b.finish('run-code','async page=>!!page.dirty')).result,'false');
+    await b.close();
+    assert.equal(contexts.length,1);
+  });
+  assert.deepEqual(events,['new','release','new','release','stop']);
+});
+
+test('最後操作污染控制頁時不得交接、回退或回報成功',async()=>{
+  for(const reserve of [false,true]){
+    const {opts,events,fallback}=fixture();
+    await assert.rejects(withBrowserContexts({...opts,combineClose:true},async pool=>{
+      const a=await pool.open(...input('a'),fallback,reserve);
+      try {
+        await assert.rejects(a.finish('run-code','async page=>{page.context().browser().contexts()[0].cookies=()=>[{}]}'),/控制頁變動/);
+      }
+      finally { await a.close(); }
+    }),/未正常完成/);
+    assert.deepEqual(events,['new','stop']);
+  }
+});
+
+test('預建頁被污染或關閉失敗均中止，不移交操作',async()=>{
+  for(const fault of ['dirty','leak']){
+    const {opts,events,fallback,contexts}=fixture(fault);
+    await assert.rejects(withBrowserContexts({...opts,combineClose:true},async pool=>{
+      const a=await pool.open(...input('a'),fallback,true);
+      await a.finish('run-code','async page=>true');
+      await a.close();
+      contexts[1].cookies=()=>[{}];
+      const b=await pool.open(...input('b'),fallback);
+      await b.finish('run-code','async page=>{page.executed=true}');
+      await b.close();
+    }));
+    assert.ok(!events.includes('fallback'));
+    assert.ok(!contexts[1].pages()[0].executed);
+  }
+});
+
+test('預建不可用先確認回收，再將後續組交給專屬程序，不重送前案',async()=>{
+  const {opts,events,fallback}=fixture('reserve');
+  await withBrowserContexts({...opts,combineClose:true},async pool=>{
+    const a=await pool.open(...input('a'),fallback,true);
+    assert.equal((await a.finish('run-code','async page=>42')).result,'42');
+    assert.deepEqual(events,['new','release','stop']);
+    await a.close();
+    const b=await pool.open(...input('b'),fallback);
+    assert.equal(b.mode,'standalone');
+    await b.close();
+  });
+  assert.deepEqual(events,['new','release','stop','fallback','done']);
+});
+
+test('末次回執被替換時拒絕重送與下組借用',async()=>{
+  const {opts,events,fallback}=fixture();
+  const launch=opts.openBrowser;
+  opts.openBrowser=async()=>{
+    const host=await launch();
+    let calls=0;
+    return {...host,async run(...args){
+      const value=await host.run(...args);
+      return ++calls===2?{result:'{}'}:value;
+    }};
+  };
+  await assert.rejects(withBrowserContexts({...opts,combineClose:true},async pool=>{
+    const a=await pool.open(...input('a'),fallback,true);
+    await assert.rejects(a.finish('run-code','async page=>true'),/結束回執/);
+    await assert.rejects(a.run('run-code','async page=>true'));
+    await a.close();
+    await assert.rejects(pool.open(...input('b'),fallback));
+  }),/未正常完成/);
+  assert.deepEqual(events,['new','release','new','stop']);
+});
 
 test('同一程序循序開獨立 Context，舊控制代碼與並行借用均拒絕',async()=>{
   const {opts,events,fallback}=fixture();

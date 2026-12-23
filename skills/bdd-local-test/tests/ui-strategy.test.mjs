@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
+import vm from 'node:vm';
 import path from 'node:path';
 import { planUiStrategies, runUiStrategies } from '../scripts/lib/ui-strategy.mjs';
 import { createUiPreparation, finishUiPreparation, acknowledgeUiAgent } from '../scripts/lib/ui-preparation.mjs';
@@ -99,6 +100,50 @@ function fixture(t, fault) {
   }
   return { opts:{ scenarios, profiles:[], prepare }, log };
 }
+
+test('匿名專屬末次取證核對頁面與宿主，錯組及狀態漂移不發布，不容許登入操作',async t=>{
+  for(const mode of ['ok','drift','host','token','login']){
+    const {opts,log}=fixture(t);
+    opts.scenarios=[{...scope,id:'a',role:'anonymous',kind:mode==='login'?'login':'draft'}];
+    const root=fs.mkdtempSync(path.join(os.tmpdir(),'final-shot-'));
+    t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+    fs.mkdirSync(path.join(root,'.bdd/run/evidence'),{recursive:true});
+    fs.writeFileSync(path.join(root,'.bdd/config.json'),JSON.stringify({mask:{selectors:['.mask']}}));
+    const prepare=opts.prepare;
+    let taken=false;
+    const page={
+      url:()=>taken && mode==='drift'? support:url,
+      context:()=>({pages:()=>[page]}),
+      locator:()=>({isVisible:()=>true,count:()=>0,first(){return this;},filter(){return this;}}),
+      screenshot({path:file}){
+        taken=true;
+        fs.writeFileSync(file,Buffer.from('89504e470d0a1a0a00000000','hex'));
+      },
+    };
+    opts.prepare=group=>{
+      const host=prepare(group);
+      return {...host,
+        isolated:()=>({passed:true}),
+        openBlank(){
+          return {...host.openBlank(),async finish(command,source){
+            log.push('finish');
+            const receipt=await vm.runInNewContext('('+source+')')(page);
+            if(mode==='token')receipt.token='wrong';
+            return {result:JSON.stringify(receipt)};
+          }};
+        },
+        finalEvidence:{root,visible:'h1',absent:'.member',options:()=>({filename:'.bdd/run/evidence/a.png'}),
+          verifyHost:()=>({...host.ready(),version:mode==='host'&&taken?'v2':'v1'})},
+      };
+    };
+    if(mode==='ok'){
+      const rows=await runUiStrategies(opts);
+      assert.ok(rows[0].evidence.timing.publishMs>=0);
+    }else await assert.rejects(runUiStrategies(opts),e=>e.completed.length===0);
+    assert.deepEqual(log,mode==='login'?[]:['open','finish','close']);
+    assert.equal(fs.existsSync(path.join(root,'.bdd/run/evidence/a.png')),mode==='ok');
+  }
+});
 
 test('跨頁、表單與登入分別關閉，不共用工作階段', async t => {
   const {opts,log}=fixture(t);

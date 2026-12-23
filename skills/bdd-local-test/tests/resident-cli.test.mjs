@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import vm from 'node:vm';
-import { residentSession, openResidentSession } from '../scripts/lib/resident-cli.mjs';
+import { residentSession, openResidentSession, residentLaunchOptions } from '../scripts/lib/resident-cli.mjs';
 import { captureEvidence } from '../scripts/lib/evidence-screenshot.mjs';
 
 /** 用隔離的 CLI 替身檢查程序重用、工作目錄及命令失敗，不啟動瀏覽器。 */
@@ -24,6 +24,8 @@ function fixture(t) {
       if(args[1]==='open') return console.log(JSON.stringify({session,pid:process.pid}));
       if(args[1]==='close') return console.log(JSON.stringify({session,status:session==='wrong'?'not-open':'closed'}));
       const value = args[2];
+      if (value === 'settle') return console.log(JSON.stringify({result:process.env.PLAYWRIGHT_MCP_TIMEOUT_SETTLE??'default'}));
+      if (value === 'stale') return process.send({ok:true,id:0,value:{result:'old'}});
       if (value === 'exit') process.exit(2);
       if (value === 'wait') return new Promise(() => {});
       if (value === 'bad') return console.log('invalid');
@@ -38,6 +40,160 @@ function fixture(t) {
   return { cwd, cliPath, session, events, configPath };
 }
 
+test('輕量 Chrome 僅供明確選用的 Windows x64 功能測試，排除衝突與未知 CLI', t=>{
+  const {cliPath}=fixture(t);
+  const opt={lightweightChrome:true};
+  const chrome={channel:'chrome',headless:true};
+  assert.throws(()=>residentLaunchOptions(cliPath,{lightweightChrome:1}),/選項/);
+  assert.throws(()=>residentLaunchOptions(cliPath,{...opt,allowHeadlessShell:true}),/選項/);
+  assert.deepEqual(residentLaunchOptions(undefined,opt),chrome);
+  assert.deepEqual(residentLaunchOptions(cliPath),chrome);
+  if (process.platform!=='win32' || process.arch!=='x64') {
+    assert.deepEqual(residentLaunchOptions(cliPath,opt),chrome);
+    return;
+  }
+  assert.deepEqual(residentLaunchOptions(cliPath,opt),{...chrome,
+    args:['--disable-background-mode','--disable-gpu','--disable-gpu-shader-disk-cache']});
+  const prior=process.env.PLAYWRIGHT_MCP_BROWSER;
+  try {
+    process.env.PLAYWRIGHT_MCP_BROWSER='firefox';
+    assert.throws(()=>residentLaunchOptions(cliPath,opt),/衝突/);
+  } finally {
+    if (prior===undefined) delete process.env.PLAYWRIGHT_MCP_BROWSER;
+    else process.env.PLAYWRIGHT_MCP_BROWSER=prior;
+  }
+});
+
+test('僅明確選用且同版 Shell 可用時改走隔離 Chromium，否則保留 Chrome', t=>{
+  const {cliPath,cwd}=fixture(t);
+  const chrome={channel:'chrome',headless:true};
+  const opt={allowHeadlessShell:true};
+  assert.throws(()=>residentLaunchOptions(cliPath,{allowHeadlessShell:1}));
+  assert.deepEqual(residentLaunchOptions(undefined,opt),chrome);
+  assert.deepEqual(residentLaunchOptions(cliPath,opt),chrome);
+  const priorCache=process.env.PLAYWRIGHT_BROWSERS_PATH;
+  t.after(()=>{
+    if(priorCache===undefined)delete process.env.PLAYWRIGHT_BROWSERS_PATH;
+    else process.env.PLAYWRIGHT_BROWSERS_PATH=priorCache;
+  });
+  process.env.PLAYWRIGHT_BROWSERS_PATH=cwd;
+  const dir=path.join(cwd,'chromium_headless_shell-1255');
+  const exe=path.join(dir,'chrome-headless-shell-win64','chrome-headless-shell.exe');
+  fs.mkdirSync(path.dirname(exe),{recursive:true});
+  const manifest=path.join(cwd,'node_modules/playwright-core/browsers.json');
+  fs.writeFileSync(manifest,JSON.stringify({browsers:[{name:'chromium-headless-shell',revision:'1255'}]}));
+  fs.writeFileSync(exe,'fixture');
+  assert.deepEqual(residentLaunchOptions(cliPath,opt),chrome);
+  fs.writeFileSync(path.join(dir,'INSTALLATION_COMPLETE'),'');
+  fs.writeFileSync(exe,'');
+  assert.deepEqual(residentLaunchOptions(cliPath,opt),chrome);
+  fs.writeFileSync(exe,'fixture');
+  assert.deepEqual(residentLaunchOptions(cliPath),chrome);
+  assert.deepEqual(residentLaunchOptions(cliPath,opt),chrome);
+  const pe=Buffer.alloc(64+94);
+  pe.write('MZ');
+  pe.writeUInt32LE(64,60);
+  pe.write('PE',64);
+  pe.writeUInt16LE(0x8664,68);
+  pe.writeUInt16LE(70,84);
+  pe.writeUInt16LE(0x20b,88);
+  pe.writeUInt16LE(3,156);
+  fs.writeFileSync(exe,pe);
+  assert.deepEqual(residentLaunchOptions(cliPath,opt),chrome);
+  pe.writeUInt16LE(2,156);
+  fs.writeFileSync(exe,pe.subarray(0,157));
+  assert.deepEqual(residentLaunchOptions(cliPath,opt),chrome);
+  fs.writeFileSync(exe,pe);
+  assert.deepEqual(residentLaunchOptions(cliPath,opt),
+    process.platform==='win32' && process.arch==='x64'?{headless:true,chromiumSandbox:true,executablePath:exe}:chrome);
+  if(process.platform==='win32' && process.arch==='x64'){
+    const prior=process.env.PLAYWRIGHT_MCP_EXECUTABLE_PATH;
+    try {
+      process.env.PLAYWRIGHT_MCP_EXECUTABLE_PATH='override';
+      assert.throws(()=>residentLaunchOptions(cliPath,opt),/衝突/);
+      assert.deepEqual(residentLaunchOptions(cliPath),chrome);
+    } finally {
+      if(prior===undefined)delete process.env.PLAYWRIGHT_MCP_EXECUTABLE_PATH;
+      else process.env.PLAYWRIGHT_MCP_EXECUTABLE_PATH=prior;
+    }
+  }
+});
+
+/** 測試只在自己的暫存目錄載入全域設定，並於結束後還原環境。 */
+function pipelineFixture(t){
+  const f=fixture(t);
+  for(const key of ['PWTEST_CLI_GLOBAL_CONFIG','PLAYWRIGHT_MCP_TIMEOUT_SETTLE']){
+    const prior=process.env[key];
+    t.after(()=>{
+      if(prior===undefined)delete process.env[key];
+      else process.env[key]=prior;
+    });
+  }
+  process.env.PWTEST_CLI_GLOBAL_CONFIG=f.cwd;
+  delete process.env.PLAYWRIGHT_MCP_TIMEOUT_SETTLE;
+  return f;
+}
+
+test('管線尊重環境及全域等待，無法驗證設定也不啟動',async t=>{
+  const f=pipelineFixture(t);
+  const open=()=>openResidentSession(f.session,{...f,contextPipeline:true}).then(s=>s.close());
+  process.env.PLAYWRIGHT_MCP_TIMEOUT_SETTLE='0';
+  await assert.rejects(open(),/等待/);
+  delete process.env.PLAYWRIGHT_MCP_TIMEOUT_SETTLE;
+  const dir=path.join(f.cwd,'.playwright');
+  fs.mkdirSync(dir);
+  for(const source of ['{"timeouts":{"settle":200}}','{']){
+    fs.writeFileSync(path.join(dir,'cli.config.json'),source);
+    await assert.rejects(open(),/全域等待/);
+  }
+  assert.deepEqual(f.events,[]);
+});
+
+test('管線只設定專用子程序並逐次核對回執，計時不含命令內容',async t=>{
+  const f=pipelineFixture(t);
+  const prior=process.env.PLAYWRIGHT_MCP_TIMEOUT_SETTLE;
+  const s=await openResidentSession(f.session,{...f,contextPipeline:true});
+  try {
+    assert.equal((await s.run('run-code','settle')).result,'0');
+    assert.equal(process.env.PLAYWRIGHT_MCP_TIMEOUT_SETTLE,prior);
+    await s.run('run-code','private');
+    const m=s.metrics;
+    assert.equal(m.runCodeCount,2);
+    assert.ok(m.ipcMs>=0 && m.parseMs>=0 && m.cliMs>=0 && m.roundTripMs>=m.cliMs);
+    assert.ok(!JSON.stringify(m).includes('private'));
+  } finally { await s.close(); }
+  assert.deepEqual(f.events,[]);
+});
+
+test('管線拒絕舊回執且只備援清理一次，既有 session 與自訂等待不得套用',async t=>{
+  const f=pipelineFixture(t);
+  const opt={...f,contextPipeline:true};
+  assert.throws(()=>residentSession(f.session,opt));
+  await assert.rejects(openResidentSession(f.session,{...f,contextPipeline:1}).then(s=>s.close()));
+  const s=await openResidentSession(f.session,opt);
+  t.after(()=>s.close());
+  await assert.rejects(s.run('run-code','stale'));
+  await assert.rejects(s.run('run-code','a'));
+  await Promise.all([s.close(),s.close()]);
+  assert.deepEqual(f.events,['close']);
+  fs.writeFileSync(f.configPath,JSON.stringify({browser:{isolated:true},timeouts:{settle:100}}));
+  await assert.rejects(openResidentSession(f.session,opt).then(s=>s.close()),/等待/);
+});
+
+test('管線回執無效、CLI 回報錯誤及工作端中斷都不累計、不得重播',async t=>{
+  const f=pipelineFixture(t);
+  for(const fault of ['bad','error','exit']){
+    f.events.length=0;
+    const s=await openResidentSession(f.session,{...f,contextPipeline:true});
+    try {
+      await assert.rejects(s.run('run-code',fault),e=>!e.message.includes('private'));
+      await assert.rejects(s.run('run-code','after'));
+      assert.equal(s.metrics.runCodeCount,0);
+    } finally { await s.close(); }
+    assert.deepEqual(f.events,['close']);
+  }
+});
+
 test('同一客戶端開啟、執行及關閉，兩組程序互異且清理可重入', async t => {
   const f=fixture(t);
   const clients=[];
@@ -48,6 +204,8 @@ test('同一客戶端開啟、執行及關閉，兩組程序互異且清理可�
     const {result}=await s.run('run-code','a');
     assert.equal(result[0],s.metrics.clientPid);
     assert.equal(result[0],s.metrics.serverPid);
+    assert.ok(s.metrics.openCommandMs>=0 && s.metrics.workerOverheadMs>=0);
+    assert.ok(s.metrics.openMs>=s.metrics.openCommandMs);
     assert.equal(result[2],'-s='+name);
   }
   assert.notEqual(clients[0].metrics.clientPid,clients[1].metrics.clientPid);

@@ -77,6 +77,25 @@ const results = await runUiBatches({
 
 ## 常駐 CLI 與合併取證
 
+### Windows x64 匿名流程的選用啟動方式
+
+v5.34 在 Windows x64 可用 `residentLaunchOptions(cliPath, { lightweightChrome: true })` 建立專屬的無頭 Chrome 設定，停用背景常駐、硬體加速及 GPU 著色器磁碟快取。僅限匿名、無圖形加速依賴的 DOM 功能測試。登入、影片、WebGL、擴充功能及視覺驗收沿用原設定。不可與 Shell 選項、其他啟動參數或指定執行檔混用。未知 CLI 版本回到標準 Chrome 設定。保留原有隔離、逐案核對、證據、關閉回執與異常清理。按實測決定是否採用，量測啟動、關閉及清理排空時間時應分開列出。
+
+v5.30 僅限允許以 Chromium Headless Shell 替代 Chrome 的匿名功能測試。指定品牌、登入、擴充功能、視覺比對或需要完整瀏覽器的案例仍沿用原設定。從 resident-cli.mjs 匯入 residentLaunchOptions，建立全新的隔離設定時使用下列方式，保留原有 contextOptions。
+
+```js
+const launchOptions = residentLaunchOptions(cliPath, { allowHeadlessShell: true });
+const browser = { browserName: 'chromium', isolated: true, launchOptions, contextOptions };
+```
+
+v5.33 在 Windows x64 先檢查配套 Shell 的 PE 子系統。主控台版（含 1255）或無法判讀的檔案會在派送前改用無頭 Chrome，避免每次啟動都開啟終端視窗。請先安裝 Chrome。
+
+僅供可信的本機 CLI 安裝，使用同一組環境變數探測及啟動。未選用、平台或版本不符、找不到配套執行檔時回傳無頭 Chrome 設定。以配套 browsers.json 版號及安裝完成標記核對標準快取或絕對路徑快取，選用成功時固定配套 Shell 的執行檔並啟用沙箱。環境指定其他瀏覽器或執行檔時中止選用。不得再合併其他 channel、executablePath 或啟動參數。啟動後出錯依原有流程清理並中止，禁止換瀏覽器重播。量測時核對實際瀏覽器，將探測也計入整輪時間。
+
+session.metrics 的 openMs 是發起開啟至收到回執的毫秒數，openCommandMs 是工作程序內執行 CLI open 的耗時，workerOverheadMs 包含啟動工作程序、載入模組與 IPC 等額外耗時。這些分段已包含在開啟總時間內。關閉仍等待 CLI 回執及工作程序退出，應另外記錄程序樹清空時間。
+
+### 具名工作階段
+
 同組多案且只需 run-code 時，宿主在 openBlank 開好獨占具名工作階段後，可用 scripts/lib/resident-cli.mjs 的 residentSession 包裝回傳值。原工作階段須有 name、run、close。只用可信的 Microsoft CLI 安裝絕對路徑及原工作目錄，不接受專案資料或網頁提供的程式與路徑。
 
 ```js

@@ -65,6 +65,53 @@ openBrowser 用 [openResidentSession](ui-batch.md) 建立新的具名隔離 Chro
 
 首次在空白頁建立 Context 並驗證能力。建立失敗只有在原程序確認關閉後才回退。控制程序本身啟動失敗、清理失敗、已放行的操作或回執異常都中止，禁止回放。後續組第一次命令內才建立新 Context，故建立成本記在首次命令。每次命令核對借用識別與唯一頁面，關閉時等待 Context 消失。每輪計時必須含最終控制瀏覽器關閉。不可沿用上輪 Context、Cookie 或 storageState。
 
+### 隔離控制頁的命令管線
+
+v5.33 可在 withBrowserContexts 的 openBrowser 回呼呼叫 `openResidentSession(original, { cliPath, cwd, configPath, contextPipeline: true })`。僅供已核准的匿名本機測試，且控制頁須全程空白。不得用於情境本身所在的頁面、登入、寫入、既有工作階段或獨立回退瀏覽器。原設定有自訂 settle 或環境另指定等待時不得啟用。
+
+鎖定版本的 CLI 預設在每次 run-code 完成後等待控制頁 500 毫秒。管線只在本次專屬子程序設定 PLAYWRIGHT_MCP_TIMEOUT_SETTLE 為 0。情境操作在另一個 Context，須自行明確等候導覽、可見元素與業務狀態，逐案核對身分、遮罩、還原與回執。若依賴固定等待或未核實操作完成，應保持原設定。
+
+管線循序傳遞識別碼與 CLI 原始 JSON，宿主只接收當次回執。命令失敗不可重送。session.metrics 的 runCodeCount 僅計成功的 run-code。roundTripMs 包含工作端 cliMs、宿主外層核對解析 parseMs、工作端其他處理與 ipcMs。ipcMs 由往返扣除工作端時間及解析時間估算，含排程，不能當成純網路時間。這些累計毫秒數不含 open 與 close，亦不記載命令、頁面或回執原文。
+
+### 逐案合併核對與取證
+
+v5.32 的匿名共用組可於宿主設定 `evidence.combine: true`。重載組僅在該段不含點擊時把斷言及截圖放入同一條命令，回執按原順序逐步核對。含點擊時仍分開執行。重載回執及換案檢查照舊。局部重設組保留單案獨立命令及還原指紋。合併後若超出命令長度限制，請事前拆段或關閉選項，執行失敗不可重播。
+
+專屬組僅限匿名 draft、loginView、navigate。原 verify 的末次頁面核對若完全等同於固定終點 URL、單頁、可見標題與無登入標記，可在宿主另提供 `finalEvidence: { root, visible, absent, options, verifyHost }`。visible 與 absent 指定終點的 CSS，options 依情境 ID 回傳取證設定。此時操作回呼自行核對業務斷言，只回傳 `{ passed: true }`。執行器保留操作前 verify，改由最後取證命令在截圖前後檢查頁面，宿主 verifyHost 在命令前與發布前核對實際服務及身分。它須能在 Context 已關閉後執行。有額外核對要求時沿用原流程。登入、寫入及角色切換不得使用此選項。
+
+選用時 evidence.timing 記錄毫秒數。prepareMs 是設定、暫存與前置核對，commandMs 包含往返和同命令的操作、還原或關閉，publishMs 是回執與檔案核對至發布。shotMs 為遮罩截圖呼叫，checkMs 為截圖前後頁面檢查與遮罩準備，兩者已在 commandMs 內。比較兩版請固定相同工作範圍，不將合併命令時間全算為截圖。取證回執的隨機識別、步驟或宿主核對不符，一律中止且不發布該案。
+
+### 首案準備與 CLI 預熱
+
+v5.31 可在已核准的匿名流程以選用參數並行啟動。宿主須先確認本輪範圍、唯一控制名稱、可信設定和瀏覽器類型。openBrowser 只開啟全新隔離的空白控制頁，啟動失敗需自行收尾。prepareFirst 獨立核對版本、建置產物與本機服務，失敗要拋錯，回傳值僅供宿主使用。兩者都要有期限，不得相互等待或操作情境頁面。
+
+```js
+await withBrowserContexts({ openBrowser, viewport, combineClose: true, prepareFirst },
+  async (pool, verified, timing) => {
+    recordWarmup(timing);
+    return runVerifiedGroups(pool, verified);
+  });
+```
+
+兩邊皆成功才會呼叫宿主。每組仍須核對票據、範圍與 Context 能力，不能略過首案檢查。準備失敗時等候控制端就緒後回收，預熱失敗中止，禁止重送。未傳 prepareFirst 時維持首次借用才開啟。timing 的 openMs 與 prepareMs 分別記錄控制頁啟動與準備耗時，overlapMs 是重疊時間，waitMs 是準備完成後等待控制頁的時間，單位皆為毫秒。首組 lifecycle.openMs 不含提前預熱時間，整輪應從預熱前計到最終關閉。
+
+### 合併最後命令與預建空白 Context
+
+v5.29 可明確指定 `withBrowserContexts({openBrowser,viewport,combineClose:true},use)`。保留前述核准條件與 `preopen:false`。已確認下一組也適用同範圍的匿名模式時，呼叫 `pool.open(group,ticket,fallback,true)`。第四參數只准備一個未綁定的空白頁，不得載入下一組資料、送出請求或代簽票據。最後一組省略第四參數。借用時仍會核對票據與範圍，收到 prepared 為 true 的執行端會在首次命令前再次驗證空白頁與 Cookie。
+
+啟用後 Context 執行端另提供 `finish('run-code', source)`。它在同一條命令內完成最後操作、驗證並關閉本組 Context、按需建立下一個空白 Context，再回傳操作結果。每次借用最多一次，完成後仍須依約呼叫 close 釋放借用權。若宿主包裝 session，須一併轉送 finish。local 與 reload 最後一段自動整併取證，限 verifyHost 只核實宿主資訊且不需再操作已關閉頁面。專屬組可在 verify 的最後一個命令使用下列方式。
+
+```js
+async function verify(session, { final = false } = {}) {
+  const reply = final && session.finish
+    ? await session.finish('run-code', approvedCheck)
+    : await session.run('run-code', approvedCheck);
+  return verifyReceipt(reply);
+}
+```
+
+只有確認上一組已關閉、預建失敗且沒有殘留 Context 才會先回收程序，後續改用獨立工作階段。其他操作或回執異常中止且不回放。若宿主不使用 finish，沿用逐次關閉。計時時 finish 包含釋放及預建成本，closeMs 不能單獨表示實際關閉耗時。總耗時須涵蓋最終控制瀏覽器回收。
+
 ### 獨立瀏覽器預開
 
 預設循序執行。需要觀察耗時時傳入可寫入的空陣列 lifecycle。只有已核准相鄰工作可獨立準備、資源允許兩個具名瀏覽器同時存在，且宿主可保證前案結束前完全不接觸受測服務時，才可指定 preopen 為 true。
