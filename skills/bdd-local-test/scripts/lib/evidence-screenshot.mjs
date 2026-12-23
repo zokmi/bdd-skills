@@ -21,21 +21,37 @@ function validateOptions({ filename, target, fullPage = false, scale = 'css' } =
   return { filename, type, target, fullPage, scale };
 }
 
+/** 注入可信 CLI 命令內共用的匿名頁面檢查，不讀取頁面文字。 */
+export async function assertUiPage(page, guard) {
+  if (guard && (page.url() !== guard.url || page.context().pages().length !== 1 ||
+      !await page.locator('css=' + guard.visible).isVisible() || await page.locator('css=' + guard.absent).count() !== 0)) {
+    throw Error('UI 取證目標已改變');
+  }
+  if (guard?.initialAbsent && await page.locator('css=' + guard.initialAbsent).count() !== 0) throw Error('UI 初始狀態不符');
+}
+
+/** 在同一命令內核對頁面、套用遮罩並取證，頁面漂移時不發布。 */
 function screenshotCode(settings) {
   return `async page => {
-    const { selectors, target, fullPage, ...options } = ${JSON.stringify(settings)};
+    const { selectors, target, fullPage, guard, ...options } = ${JSON.stringify(settings)};
     const css = selector => 'css=' + selector;
+    const check = () => (${assertUiPage.toString()})(page, guard);
+    await check();
     options.mask = selectors.map(selector => page.locator(css(selector)));
     const visible = options.mask.reduce((previous, locator) => previous.or(locator)).filter({ visible: true });
     if (!await visible.first().isVisible()) throw new Error('No configured screenshot mask is visible');
     options.maskColor = '#000000';
     if (target) await page.locator(css(target)).screenshot(options);
     else await page.screenshot({ ...options, fullPage });
+    await check();
   }`;
 }
 
-async function captureEvidence(session, root, args) {
+/** 取得遮罩截圖。選用合併核對時，宿主須在取證前及發布前核實實際服務。 */
+async function captureEvidence(session, root, args, guard) {
   const { filename, type, target, fullPage, scale } = validateOptions(args);
+  if (guard !== undefined && (!guard || typeof guard.verifyHost !== 'function' ||
+      ![guard.url, guard.visible, guard.absent].every(v => typeof v === 'string' && v.trim()))) throw Error('取證核對條件不完整');
   const worktree = await fs.realpath(root);
   const destination = path.join(worktree, filename);
   const parent = path.dirname(destination);
@@ -61,7 +77,12 @@ async function captureEvidence(session, root, args) {
     const settings = { selectors: [...new Set(selectors.map(selector => selector.trim()))],
       target, fullPage, path: image, type, scale, timeout: 15000 };
     if (type === 'webp') settings.quality = 100;
+    if (guard) {
+      settings.guard = { url: guard.url, visible: guard.visible, absent: guard.absent };
+      await guard.verifyHost();
+    }
     await session.run('run-code', screenshotCode(settings));
+    if (guard) await guard.verifyHost();
     try {
       const handle = await fs.open(image, 'r');
       try {

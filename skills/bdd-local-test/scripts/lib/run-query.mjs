@@ -1,3 +1,5 @@
+import { handoffCommand } from './run-handoff.mjs';
+import { profileCommand } from './run-profile.mjs';
 import { scopeChecker, prepareResources } from './run-receipts.mjs';
 import { readRegistry, checkRegistryCursor } from './run-registry.mjs';
 import { timestamp, claimTiming, TimingError, priorityWindow, dispatchOverview, readyReceipt, summarize, timings, reportLine } from './run-insights.mjs';
@@ -347,7 +349,10 @@ export function inspectRun(dir, runId) {
   return inspectContext(dir, runId).report;
 }
 
+/** 分流本機耗時、交接、派工狀態與執行權操作。 */
 export function runQuery([action, ...args]) {
+  if (action === 'handoff') return handoffCommand(args);
+  if (action === 'profile') return profileCommand(args);
   if (!['status', 'next', 'resume', 'timing', 'summary', 'report'].includes(action)) return coordinate(action, args, loadRun);
   const string = { type: 'string' };
   const options = {

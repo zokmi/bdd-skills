@@ -4,6 +4,6 @@
 
 1. 依核准清單確認截圖要求。需圖或已授權 issue 回寫時，操作前讀[附圖](execution-screenshots.md)。診斷圖擷取時遮罩個資，判讀後即刪。
 2. 在受測工作區以同一 `playwright-cli -s=<名稱>` 執行 `goto <受測網址>`、`snapshot`，按最新 ref 執行 `fill`、`click` 等真實操作。共用 session 依序操作。
-3. 用新 snapshot 或 run-code 的 locator 逐一驗文字與狀態。同情境相容操作可合併 run-code，保留各斷言及失敗位置。在 `REPORT.md#<情境編號>` 記操作、預期、觀察。
+3. 用新 snapshot 或 run-code 的 locator 逐一驗文字與狀態。同頁唯讀操作可[分批執行](ui-batch.md)，保留各斷言及失敗位置。在 `REPORT.md#<情境編號>` 記操作、預期、觀察。
 
 localhost 導覽失敗先驗服務、有效埠、HTTPS、CLI 主機、session 與 configPath 再探測。仍失敗記錯誤、排查及解除條件。

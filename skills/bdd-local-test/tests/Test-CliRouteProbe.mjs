@@ -9,6 +9,7 @@ import readline from 'node:readline';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { openWorktreeCli } from '../scripts/lib/worktree-cli.mjs';
+import { handoffCommand } from '../scripts/lib/run-handoff.mjs';
 
 test('invalid isolation manifest fails before starting the CLI', async () => {
   await assert.rejects(openWorktreeCli({ preflight: { isolated: false } }), /isolated prepare-worktree-cli manifest/);
@@ -73,9 +74,22 @@ test('one named CLI session probes before restoring state and reports command er
   assert.equal(fs.readFileSync(startLock, 'utf8'), 'another startup');
   fs.unlinkSync(startLock);
   assert.equal(fs.existsSync(path.join(root, 'calls.jsonl')), false);
+  const argv = ['--dir', root, '--run-id', 'probe'];
+  const log = t.mock.method(console, 'log', () => {});
+  handoffCommand([...argv, '--dispatch', '--group', 'browser', '--attempt', '1']);
+  const previous = process.env.BDD_HANDOFF_DIR;
+  process.env.BDD_HANDOFF_DIR = JSON.parse(log.mock.calls.at(-1).arguments[0]).workerDir;
+  t.after(() => {
+    if (previous === undefined) delete process.env.BDD_HANDOFF_DIR;
+    else process.env.BDD_HANDOFF_DIR = previous;
+  });
   const stat = t.mock.method(fs, 'statSync');
   const session = await openWorktreeCli(manifest);
   try {
+    handoffCommand(argv);
+    const { steps } = JSON.parse(log.mock.calls.at(-1).arguments[0]).groups[0];
+    for (const kind of ['browserStart', 'route', 'restore']) assert.equal(steps[kind].count, 1);
+    assert.equal(steps.login, undefined);
     assert.equal(session.probe.matched.ip, ip);
     assert.equal(session.probe.matched.isolationId, isolationId);
     await assert.rejects(session.run('click', 'e1'), /missing ref/);

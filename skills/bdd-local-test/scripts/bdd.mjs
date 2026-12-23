@@ -138,10 +138,16 @@ async function dispatch(command, args) {
   }
 }
 
-/** 執行共用 CLI，將輸入錯誤與分析結果分開。 */
+/** 執行共用 CLI，啟用交接記錄時只量測操作，不保留命令參數。 */
 export async function runCli([command, ...args]) {
   try {
-    process.exitCode = await dispatch(command, args);
+    if (process.env.BDD_HANDOFF_DIR && !(command === 'run' && ['handoff', 'profile'].includes(args[0]))) {
+      const from = new Date().toISOString();
+      const { workerCommand } = await import('./lib/run-handoff.mjs');
+      process.exitCode = await workerCommand(command, args, () => dispatch(command, args), from);
+    } else {
+      process.exitCode = await dispatch(command, args);
+    }
   } catch (error) {
     const output = command === 'gitignore' ? console.log : console.error;
     const payload = command === 'cli-session' ? { status: 'blocked', error: error.message } : { error: error.message };

@@ -1,0 +1,215 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { createBuildHost, watchInstallation } from '../scripts/lib/build-host.mjs';
+
+/** 私有來源、快取與可替換的服務探測。 */
+function fixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'build-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const source = path.join(root, 'src');
+  const cache = path.join(root, 'cache');
+  fs.mkdirSync(source);
+  fs.mkdirSync(cache);
+  const file = path.join(source, 'main.ts');
+  fs.writeFileSync(file, 'one');
+  const counts = { builds: 0, starts: 0, closes: 0 };
+  const request = { revision: 'a', recipe: 'dev', isolationId: 'faq' };
+  const options = {
+    source, cache, inputs: ['main.ts'], dependencies: () => 'installed',
+    build(dir) {
+      counts.builds++;
+      fs.copyFileSync(file, path.join(dir, 'index.html'));
+    },
+    start({ version }) {
+      counts.starts++;
+      return { url: 'http://127.0.0.1:3900/', version, close() { counts.closes++; } };
+    },
+    probe(service, challenge) { return { version: service.version, challenge }; },
+  };
+  return { source, file, cache, options, counts, request };
+}
+
+test('冷建置、服務重用、重開宿主讀取產物與隔離切換', async t => {
+  const { options, request, counts } = fixture(t);
+  const host = createBuildHost(options);
+  const read = value => value;
+  const first = await host.run(request, read);
+  assert.equal(first.buildHit, false);
+  assert.equal((await host.run(request, read)).serviceHit, true);
+  const other = await host.run({ ...request, isolationId: 'other' }, read);
+  assert.equal(other.serviceHit, false);
+  assert.equal(other.buildHit, true);
+  await host.close();
+  const next = createBuildHost(options);
+  assert.equal((await next.run(request, read)).version, first.version);
+  await next.close();
+  assert.deepEqual(counts, { builds: 1, starts: 3, closes: 3 });
+});
+
+test('未提交來源、設定、版本與安裝相依變更使快取失效，破損產物重建', async t => {
+  const { options, request, counts, file } = fixture(t);
+  let installed = 'v1';
+  options.dependencies = () => installed;
+  const host = createBuildHost(options);
+  const run = () => host.run(request, v => v);
+  const first = await run();
+  fs.writeFileSync(path.join(first.dir, 'index.html'), 'bad');
+  assert.equal((await run()).buildHit, false);
+  fs.writeFileSync(file, 'two');
+  assert.notEqual((await run()).version, first.version);
+  request.recipe = 'prod';
+  await run();
+  request.revision = 'b';
+  await run();
+  installed = 'v2';
+  await run();
+  assert.equal(counts.builds, 6);
+  await host.close();
+});
+
+test('重用前探測失敗改開自有服務，新服務回執不符不得交付', async t => {
+  const { options, request, counts } = fixture(t);
+  let health = true;
+  const probe = options.probe;
+  options.probe = (...args) => health ? probe(...args) : { challenge: 'old' };
+  const host = createBuildHost(options);
+  await host.run(request, () => {});
+  health = false;
+  await assert.rejects(host.run(request, () => assert.fail()), /探測/);
+  assert.equal(counts.closes, 2);
+  await host.close();
+});
+
+test('建置中來源漂移、空輸出及失敗不得發布', async t => {
+  const { options, request, file, cache } = fixture(t);
+  for (const build of [() => {}, () => { throw Error('build'); }, dir => {
+    fs.writeFileSync(path.join(dir, 'a'), 'a');
+    fs.writeFileSync(file, 'updated');
+  }]) {
+    const host = createBuildHost({ ...options, build });
+    await assert.rejects(host.run(request, () => {}));
+    assert.ok(!fs.readdirSync(cache).some(name => name.endsWith('.json')));
+  }
+});
+
+test('排除越界輸入、符號連結及非本機端點', async t => {
+  const { options, request, source, cache } = fixture(t);
+  fs.symlinkSync(cache, path.join(source, 'link'), 'junction');
+  for (const inputs of [[], ['../cache'], ['link'], ['link/missing']]) {
+    await assert.rejects(async () => createBuildHost({ ...options, inputs }).run(request, () => {}));
+  }
+  const host = createBuildHost({ ...options, start: () => ({ url: 'https://example.com/', close() {} }) });
+  await assert.rejects(host.run(request, () => {}), /本機/);
+});
+
+test('只允許序列借用，實測失敗關閉服務，後續可再次使用快取', async t => {
+  const { options, request, counts } = fixture(t);
+  const host = createBuildHost(options);
+  await assert.rejects(host.run(request, async () => {
+    await assert.rejects(host.run(request, () => {}), /使用中/);
+    await assert.rejects(host.close(), /使用中/);
+    throw Error('test failed');
+  }), /test failed/);
+  assert.equal(counts.closes, 1);
+  assert.equal((await host.run(request, v => v)).buildHit, true);
+  await host.close();
+});
+
+test('監看識別碼不跨安裝，套件異動或關閉後停止重用', async t => {
+  const { source, file } = fixture(t);
+  const installation = watchInstallation(source);
+  const other = watchInstallation(source);
+  try {
+    assert.notEqual(await installation.dependencies(), await other.dependencies());
+    other.close();
+    await assert.rejects(other.dependencies(), /監看失效/);
+    fs.writeFileSync(file, 'changed');
+    await assert.rejects(async () => {
+      for (let i = 0; i < 100; i++) {
+        await new Promise(resolve => setTimeout(resolve, 20));
+        await installation.dependencies();
+      }
+    }, /相依安裝/);
+  } finally {
+    installation.close();
+    other.close();
+  }
+});
+
+test('破損索引與錯誤目錄不得借用，探測逾時可替換舊端點', async t => {
+  const { options, request, counts, cache } = fixture(t);
+  let stale = false;
+  const probe = options.probe;
+  options.probe = (...args) => {
+    if (stale) { stale = false; throw Error('timeout'); }
+    return probe(...args);
+  };
+  const host = createBuildHost(options);
+  const run = () => host.run(request, v => v);
+  const { key, version } = await run();
+  stale = true;
+  const replaced = await run();
+  assert.equal(replaced.serviceHit, false);
+  assert.equal(replaced.buildHit, true);
+  for (const value of ['{', JSON.stringify({ key, version, name: '../src' })]) {
+    fs.writeFileSync(path.join(cache, key + '.json'), value);
+    assert.equal((await run()).buildHit, false);
+  }
+  await host.close();
+  assert.deepEqual(counts, { starts: 4, closes: 4, builds: 3 });
+});
+
+test('服務啟動期間來源改變即關閉，清理失敗保留兩種錯誤', async t => {
+  const { options, request, file } = fixture(t);
+  const start = options.start;
+  const host = createBuildHost({ ...options, start(data) {
+    fs.writeFileSync(file, 'changed');
+    return { ...start(data), close() { throw Error('cleanup'); } };
+  } });
+  await assert.rejects(host.run(request, () => assert.fail()), e =>
+    e instanceof AggregateError && /來源變動/.test(e.errors[0].message) && e.errors[1].message === 'cleanup');
+});
+
+test('清理失敗的服務不得再借用，釋放成功後只能另開', async t => {
+  const { options, request, counts } = fixture(t);
+  let blocked = true;
+  const start = options.start;
+  const host = createBuildHost({ ...options, start(data) {
+    const service = start(data);
+    return { ...service, close() {
+      if (blocked) throw Error('cleanup');
+      service.close();
+    } };
+  } });
+  await assert.rejects(host.run(request, () => { throw Error('test'); }), AggregateError);
+  let used = false;
+  await assert.rejects(host.run(request, () => { used = true; }));
+  assert.equal(used, false);
+  blocked = false;
+  assert.equal((await host.run(request, value => value)).serviceHit, false);
+  assert.equal(counts.starts, 2);
+  await host.close();
+});
+
+test('禁止沿用漂移的端點，探測期間目標變動也不交付', async t => {
+  const { options, request, counts } = fixture(t);
+  let service;
+  let change = false;
+  const host = createBuildHost({ ...options,
+    start(data) { service = options.start(data); return service; },
+    probe(s, challenge) {
+      if (change) s.url = 'http://127.0.0.1:9999/';
+      return options.probe(s, challenge);
+    },
+  });
+  await host.run(request, () => {});
+  service.url = 'https://example.com/';
+  assert.equal((await host.run(request, v => v)).serviceHit, false);
+  assert.equal(counts.starts, 2);
+  change = true;
+  await assert.rejects(host.run(request, () => assert.fail()), /探測/);
+  assert.equal(counts.closes, 3);
+});

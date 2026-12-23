@@ -1,3 +1,4 @@
+import { recordTransition } from './run-handoff.mjs';
 import { timestamp } from './run-insights.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -268,6 +269,7 @@ function resolveWrite(claim) {
   return { operation: claim.pending, outcome: proof.outcome, proofHash };
 }
 
+/** 驗證並登記狀態轉移，只有成功發布的時刻可以納入交接分析。 */
 function transition(action, values, loadRun) {
   const { dir, group, 'run-id': runId, 'claim-id': id } = values;
   if (action === 'claim' && !digest.test(values['assignment-sha256'])) throw Error('Invalid assignment SHA-256');
@@ -338,6 +340,7 @@ function transition(action, values, loadRun) {
   }
   if (!fullCheck && !bytes.equals(readStateBytes(stateFile))) throw Error('Run changed during transition');
   if (!appendEvent(registry, event)) throw Error('Registry changed. Recheck run status before continuing.');
+  if (['claim', 'start', 'first-operation'].includes(action)) recordTransition(registry.claims.get(event.claimId));
   return { action, runId, groupId: group, attempt: event.attempt ?? claim.attempt, claimId: event.claimId,
     sequence: registry.sequence, outcome: event.outcome };
 }

@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { measureWorker } from './run-handoff.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -63,6 +64,7 @@ async function executePlaywright(command, prefix, sessionName, cwd, args) {
   return result;
 }
 
+/** 啟動隔離工作階段，分別量測啟動、探測與身分還原。 */
 export async function openWorktreeCli(manifest, { cliPath = manifest?.cliPath } = {}) {
   validateIsolation(manifest);
   const { configPath, isolationId, preflight, storageState } = manifest;
@@ -110,14 +112,17 @@ export async function openWorktreeCli(manifest, { cliPath = manifest?.cliPath } 
     const probe = await startProbe(manifest, cliTimeoutMs);
     try {
       // Use the first navigation for the challenge, before loading any private state.
-      await run('open', probe.ready.url, '--config=' + configPath);
-      const matched = await probe.matched;
-      if (!matched) throw new Error('Playwright CLI did not reach the allocated localhost IP');
+      await measureWorker('browserStart', () => run('open', probe.ready.url, '--config=' + configPath));
+      const matched = await measureWorker('route', async () => {
+        const result = await probe.matched;
+        if (!result) throw new Error('Playwright CLI did not reach the allocated localhost IP');
+        return result;
+      });
       if (storageState && /\.bddstate$/i.test(storageState)) {
         const { loadState } = await import('./auth-state.mjs');
-        await loadState(path.resolve(preflight.root, storageState), run);
+        await measureWorker('restore', () => loadState(path.resolve(preflight.root, storageState), run));
       } else if (storageState) {
-        await run('state-load', storageState);
+        await measureWorker('restore', () => run('state-load', storageState));
       }
       return { run: sessionRun, close: async () => { await close(); }, closed: () => closed, probe: { ready: probe.ready, matched } };
     } catch (error) {

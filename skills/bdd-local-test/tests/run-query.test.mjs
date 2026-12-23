@@ -533,6 +533,29 @@ test('M2 changes to shared targets and damage to the latest event stop handoff',
   assert.throws(f.inspect, /checksum/);
 });
 
+test('handoff 自動沿用成功的 claim、start 與首次操作，拒絕的操作不入帳', t => {
+  const f = coordinated(t);
+  f.state.groups[0].prerequisites = [{ id: 'api', at: f.state.observedAt }];
+  f.save();
+  const sent = f.query('handoff', '--dispatch', '--group', 'product', '--attempt', '1');
+  const previous = process.env.BDD_HANDOFF_DIR;
+  process.env.BDD_HANDOFF_DIR = sent.workerDir;
+  t.after(() => {
+    if (previous === undefined) delete process.env.BDD_HANDOFF_DIR;
+    else process.env.BDD_HANDOFF_DIR = previous;
+  });
+  const { claimId } = f.call('claim', 0);
+  const flags = ['--claim-id', claimId];
+  f.call('start', 0, ...flags);
+  assert.throws(() => f.call('first-operation', 0, ...flags, '--at', 'invalid'));
+  assert.equal(f.query('handoff').groups[0].startToFirstMs, null);
+  f.call('first-operation', 0, ...flags, '--at', new Date().toISOString());
+  const row = f.query('handoff').groups[0];
+  assert.equal(row.firstSource, 'registry');
+  for (const ms of [row.readyToClaimMs, row.claimToStartMs, row.startToFirstMs]) assert.ok(Number.isFinite(ms));
+  assert.equal(row.readyToClaimMs + row.claimToStartMs + row.startToFirstMs, f.query('timing').first.waitMs);
+});
+
 test('M3 measures actual operations, independent waits, frozen observations and report output', t => {
   const f = coordinated(t);
   const base = Date.parse(f.state.observedAt);
