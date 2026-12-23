@@ -1,6 +1,12 @@
 name: Verify and Release
 
 on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag on main (vX.Y.Z)
+        type: string
+        required: true
   pull_request:
   push:
     tags:
@@ -14,20 +20,62 @@ defaults:
     shell: bash
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
   cancel-in-progress: false
 
 jobs:
+  revision:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      tag_object: ${{ steps.resolve.outputs.tag_object }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: github.event_name != 'pull_request'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Pin the revision for all checks
+        id: resolve
+        env:
+          REQUESTED_TAG: ${{ inputs.tag }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            [[ "$GITHUB_REF" == refs/heads/main ]]
+            tag="$REQUESTED_TAG"
+          else
+            tag="$GITHUB_REF_NAME"
+          fi
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          sha=$(git rev-parse --verify "refs/tags/$tag^{commit}")
+          object=$(git rev-parse --verify "refs/tags/$tag")
+          git merge-base --is-ancestor "$sha" refs/remotes/origin/main
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            [[ "$sha" == "$(git rev-parse --verify "$GITHUB_SHA^{commit}")" ]]
+          else
+            [[ "$tag" == "v$(node -p "require('./plugin.json').version")" ]]
+          fi
+          printf 'sha=%s\ntag=%s\ntag_object=%s\n' "$sha" "$tag" "$object" >> "$GITHUB_OUTPUT"
+
   verify-internal-cli:
+    needs: revision
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, macos-26-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
+          ref: ${{ needs.revision.outputs.sha }}
           persist-credentials: false
       - name: Configure isolated loopback address on macOS
         if: runner.os == 'macOS'
@@ -61,18 +109,22 @@ jobs:
         run: node --test skills/bdd-local-test/tests/Test-CliRouteProbe.mjs
 
   verify:
+    needs: revision
     runs-on: windows-latest
     steps:
       - name: Check out revision
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          ref: ${{ needs.revision.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
 
       - name: Check plugin manifests and release tag
+        env:
+          RELEASE_TAG: ${{ needs.revision.outputs.tag }}
         run: |
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            node tools/check-release.mjs --tag "$GITHUB_REF_NAME"
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            node tools/check-release.mjs --tag "$RELEASE_TAG"
           else
             node tools/check-release.mjs
           fi
@@ -86,8 +138,8 @@ jobs:
             --output-dir "$RUNNER_TEMP/bdd-live-results"
 
   release:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [verify, verify-internal-cli]
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    needs: [revision, verify, verify-internal-cli]
     permissions:
       contents: write
     runs-on: windows-latest
@@ -96,4 +148,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes
+          RELEASE_TAG: ${{ needs.revision.outputs.tag }}
+          TAG_OBJECT: ${{ needs.revision.outputs.tag_object }}
+        run: |
+          current=$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq '.object.sha')
+          [[ -n "$TAG_OBJECT" && "$current" == "$TAG_OBJECT" ]]
+          gh release create "$RELEASE_TAG" --verify-tag --generate-notes
