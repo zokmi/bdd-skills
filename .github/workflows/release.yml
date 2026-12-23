@@ -80,6 +80,13 @@ jobs:
       - name: Configure isolated loopback address on macOS
         if: runner.os == 'macOS'
         run: sudo ifconfig lo0 alias 127.0.0.4 netmask 255.255.255.255
+      - name: Use the physical temporary directory on macOS
+        if: runner.os == 'macOS'
+        run: |
+          # 子程序的 cwd 會解析 /var 連結，讓建立測試目錄的父程序使用同一路徑。
+          physical_tmp=$(cd "${TMPDIR:?}" && pwd -P)
+          [[ -d "$physical_tmp" && -w "$physical_tmp" ]]
+          printf 'TMPDIR=%s\n' "$physical_tmp" >> "$GITHUB_ENV"
       - name: Install pinned development dependencies
         run: npm ci --ignore-scripts
       - name: Check generated configuration validator
