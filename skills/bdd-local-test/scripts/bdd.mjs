@@ -23,6 +23,10 @@ async function dispatch(command, args) {
       const { fixtureSummary } = await import('./lib/fixture-summary.mjs');
       return fixtureSummary(args);
     }
+    case 'project-ui': {
+      const { projectUiCommand } = await import('./lib/project-ui.mjs');
+      return projectUiCommand(args);
+    }
     case 'test-account': {
       const { testAccountCommand } = await import('./lib/test-account.mjs');
       return testAccountCommand(args);
@@ -134,7 +138,7 @@ async function dispatch(command, args) {
       return 0;
     }
     default:
-      throw new Error('Expected an internal BDD command: run, fixture-summary, fixture-memory, modules, scenario-gaps, record-observations, assess-assertions, quality-plan, verification, verification-round, parallel-plan, parallel-summary, gitignore, loopback-slot, prepare-worktree-cli, stop-slot-services, cli-session, cli-probe, cli-screenshot, test-account, auth-state, archive, archive-index, recompress, prune, extract, mask-evidence, or review-check.');
+      throw new Error('Expected an internal BDD command: run, fixture-summary, fixture-memory, modules, scenario-gaps, record-observations, assess-assertions, quality-plan, verification, verification-round, parallel-plan, parallel-summary, gitignore, loopback-slot, prepare-worktree-cli, stop-slot-services, cli-session, cli-probe, cli-screenshot, project-ui, test-account, auth-state, archive, archive-index, recompress, prune, extract, mask-evidence, or review-check.');
   }
 }
 

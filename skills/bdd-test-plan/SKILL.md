@@ -1,9 +1,11 @@
 ---
 name: bdd-test-plan
-description: 依候選 diff、issue 回饋或指定驗收範圍規劃 BDD 選測，交付情境與工程檢查、選入與略過理由、證據要求及待審缺口。
+description: 依 diff、issue 回饋或驗收範圍規劃 BDD 選測、工程檢查與證據。
 ---
 
 # 規劃本輪 BDD 選測
+
+同類 UI 先排[代表列](../bdd-local-test/references/ui-first-row.md)。
 
 交[審核結果](../bdd-local-test/references/review-result.md)及[失敗明細](../bdd-local-test/references/review-failure.md)。
 
