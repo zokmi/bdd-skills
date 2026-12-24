@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { residentJobScope } from './resident-job.mjs';
+import { guardedFallback, fallbackWorkers } from './resident-cli.mjs';
 
 /** 在具名 CLI 內固定空白控制頁，僅允許一個附屬 Context。 */
 async function dispatch(anchor, token, viewport, action, create, finish, next, checkBlank) {
@@ -68,12 +70,15 @@ function scopeOf(group, ticket) {
 }
 
 /** 在一輪內循序借用專屬 CLI。僅首次操作之前的建立失敗可在確認清理後回退。 */
-export async function withBrowserContexts({openBrowser,viewport,combineClose=false,prepareFirst},use) {
-  if (typeof combineClose!=='boolean' || typeof openBrowser!=='function' || typeof use!=='function' ||
+export async function withBrowserContexts({openBrowser,viewport,combineClose=false,prepareFirst,prewarmFallback=false},use) {
+  if (typeof prewarmFallback!=='boolean' || typeof combineClose!=='boolean' || typeof openBrowser!=='function' || typeof use!=='function' ||
       (prepareFirst!==undefined && typeof prepareFirst!=='function') ||
       ![viewport?.width,viewport?.height].every(n=>Number.isInteger(n)&&n>0&&n<=8192)) throw Error('瀏覽器設定不符');
   const dimensions=JSON.stringify({width:viewport.width,height:viewport.height});
   const names=new Set();
+  const jobs=residentJobScope();
+  const workers=prewarmFallback ? fallbackWorkers() : undefined;
+  let guardStandalone=false;
   let owner,scope,emergency,reserved,busy=false,disabled=false,ended=false,failed=false;
 
   /** 同時啟動空白控制頁及獨立準備，收齊兩邊結果後才放行或回收。 */
@@ -81,7 +86,7 @@ export async function withBrowserContexts({openBrowser,viewport,combineClose=fal
     const start=performance.now();
     let ready,begin,end;
     const [browser,preparation]=await Promise.allSettled([
-      Promise.resolve().then(openBrowser).finally(()=>{ready=performance.now();}),
+      Promise.resolve().then(()=>jobs.launch(openBrowser)).finally(()=>{ready=performance.now();}),
       Promise.resolve().then(()=>{
         begin=performance.now();
         return prepareFirst();
@@ -116,7 +121,11 @@ export async function withBrowserContexts({openBrowser,viewport,combineClose=fal
     if (!owner) return;
     const current=owner;
     owner=undefined;
-    try { await current.close(); }
+    try {
+      if (!ended) workers?.prepare(current);
+      await current.close();
+      guardStandalone=current.metrics?.jobDrained===true;
+    }
     catch (error) { failed=true; throw error; }
   }
 
@@ -148,7 +157,7 @@ export async function withBrowserContexts({openBrowser,viewport,combineClose=fal
     if (key && !disabled && (!scope || key===scope)) {
       const first=!scope;
       scope=key;
-      owner ??= await openBrowser();
+      owner ??= await jobs.launch(openBrowser);
       if (names.has(owner.name.toLowerCase())) throw Error('控制與操作名稱重複');
       if (first) {
         const receipt=JSON.parse((await send('null')).result);
@@ -159,7 +168,8 @@ export async function withBrowserContexts({openBrowser,viewport,combineClose=fal
       }
     } else await retire();
     if (disabled) {
-      const standalone=await fallback(name);
+      const standalone=guardStandalone ? await jobs.launch(()=>guardedFallback(name,fallback,workers)) : await fallback(name);
+      if (reserve && guardStandalone) workers?.prepare(standalone);
       let closing;
       /** 宿主中斷時仍要回收獨立執行端。 */
       function close() {
@@ -211,14 +221,15 @@ export async function withBrowserContexts({openBrowser,viewport,combineClose=fal
     if (busy || failed) throw Error('Context 未正常完成');
   } catch (error) { problem=error instanceof Error?error:Error('Context 中斷'); }
   ended=true;
-  try { await retire(); }
-  catch (cleanup) {
-    if (problem) {
-      const error=new AggregateError([problem,cleanup],'執行與程序清理均失敗');
-      if (Array.isArray(problem.completed)) error.completed=problem.completed;
-      throw error;
+  for (const cleanup of [retire,workers?.close,jobs.close]) {
+    if (!cleanup) continue;
+    try { await cleanup(); }
+    catch (error) {
+      if (!problem) { problem=error; continue; }
+      const combined=new AggregateError([problem,error],'執行與程序清理均失敗');
+      if (Array.isArray(problem.completed)) combined.completed=problem.completed;
+      problem=combined;
     }
-    throw cleanup;
   }
   if (problem) throw problem;
   return result;

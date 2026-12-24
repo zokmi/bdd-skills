@@ -4,8 +4,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import vm from 'node:vm';
-import { residentSession, openResidentSession, residentLaunchOptions } from '../scripts/lib/resident-cli.mjs';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { residentSession, openResidentSession, residentLaunchOptions, guardedFallback, fallbackWorkers } from '../scripts/lib/resident-cli.mjs';
 import { captureEvidence } from '../scripts/lib/evidence-screenshot.mjs';
+import { residentJobScope } from '../scripts/lib/resident-job.mjs';
+import { compileWindowsTool } from '../scripts/lib/windows-compiler.mjs';
 
 /** 用隔離的 CLI 替身檢查程序重用、工作目錄及命令失敗，不啟動瀏覽器。 */
 function fixture(t) {
@@ -24,6 +28,25 @@ function fixture(t) {
       if(args[1]==='open') return console.log(JSON.stringify({session,pid:process.pid}));
       if(args[1]==='close') return console.log(JSON.stringify({session,status:session==='wrong'?'not-open':'closed'}));
       const value = args[2];
+      if (value==='short-console') {
+        const child=require('node:child_process').spawn(require('node:path').join(process.env.SystemRoot,'System32','cmd.exe'),
+          ['/d','/c','exit','0'],{windowsHide:true,stdio:'ignore'});
+        await new Promise((resolve,reject)=>child.once('error',reject).once('close',resolve));
+        return console.log(JSON.stringify({result:child.pid}));
+      }
+      if (value==='hidden-console') {
+        const child=require('node:child_process').spawn(require('node:path').join(process.env.SystemRoot,'System32','cmd.exe'),
+          ['/d','/q'],{windowsHide:true,stdio:['pipe','ignore','ignore']});
+        setTimeout(()=>child.stdin.end('exit\\r\\n'),500);
+        await new Promise((resolve,reject)=>child.once('error',reject).once('close',resolve));
+        return console.log(JSON.stringify({result:child.pid}));
+      }
+      if (value==='linger') {
+        const child=require('node:child_process').spawn(process.execPath,['-e','setTimeout(()=>{},30000)'],
+          {windowsHide:true,detached:true,stdio:'ignore'});
+        child.unref();
+        return console.log(JSON.stringify({result:child.pid}));
+      }
       if (value === 'settle') return console.log(JSON.stringify({result:process.env.PLAYWRIGHT_MCP_TIMEOUT_SETTLE??'default'}));
       if (value === 'stale') return process.send({ok:true,id:0,value:{result:'old'}});
       if (value === 'exit') process.exit(2);
@@ -39,6 +62,312 @@ function fixture(t) {
   fs.writeFileSync(configPath,JSON.stringify({browser:{isolated:true}}));
   return { cwd, cliPath, session, events, configPath };
 }
+
+test('關閉只連線一次，失聯不重送且恢復原方法',{skip:process.platform!=='win32'},async t=>{
+  const f=fixture(t);
+  const root=path.join(f.cwd,'node_modules/playwright-core/lib/tools');
+  fs.mkdirSync(path.join(root,'utils'));
+  fs.writeFileSync(path.join(root,'utils/socketConnection.js'),`
+    exports.SocketConnection=class { async send(){this.sends++} };
+  `);
+  fs.writeFileSync(path.join(root,'cli-client/session.js'),`
+    const {SocketConnection}=require('../utils/socketConnection');
+    exports.Session=class {
+      constructor(name){this.name=name;this.calls=0}
+      async _connect(){
+        this.calls++;
+        if(this.name==='missing')return {};
+        const socket=this.socket=new SocketConnection();
+        socket.sends=0;socket.destroy=()=>{socket.destroyed=true};
+        return {socket};
+      }
+      async canConnect(){const {socket}=await this._connect();socket?.destroy();return !!socket}
+      async stop(){
+        if(!await this.canConnect())return {wasOpen:false};
+        await this._stopDaemon();return {wasOpen:true};
+      }
+      async _stopDaemon(){
+        const {socket}=await this._connect();
+        socket.onmessage=()=>{};
+        await socket.send({method:'stop',id:7});
+        if(this.name==='failed')throw Error('disconnected');
+        socket.onmessage({id:7,result:'ok'});
+      }
+    };
+  `);
+  fs.writeFileSync(path.join(root,'cli-client/program.js'),`
+    const {Session}=require('./session');
+    const original=Session.prototype.stop;
+    exports.parseArgs=a=>a;
+    exports.program=async({args})=>{
+      const session=args[0].slice(3);
+      if(args[1]==='open')return console.log(JSON.stringify({session,pid:process.pid}));
+      const s=new Session(session);
+      try {
+        const {wasOpen}=await s.stop();
+        console.log(JSON.stringify({session,status:wasOpen?'closed':'not-open'}));
+      } finally {
+        require('fs').writeFileSync(session+'.json',JSON.stringify([s.calls,s.socket?.sends??0,
+          !s.socket||s.socket.destroyed,!Object.hasOwn(s,'_connect')&&!Object.hasOwn(s,'canConnect')]));
+      }
+    };
+  `);
+  for (const name of ['ok','missing','failed']) {
+    const r=await openResidentSession({...f.session,name},{...f,windowsJob:true});
+    if (name==='ok') {
+      await r.close();
+      assert.ok(r.metrics.closeSocketReused && r.metrics.stopAcknowledged && r.metrics.closeConnectMs>=0);
+    } else await assert.rejects(r.close());
+    assert.ok(r.metrics.jobDrained);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(f.cwd,name+'.json'))),[1,name==='missing'?0:1,true,true]);
+  }
+});
+
+test('退出寬限只適用專屬 Job，必須早於命令逾時',async t=>{
+  const f=fixture(t);
+  await assert.rejects(openResidentSession(f.session,{...f,chromeExitGraceMs:1000}),/退出寬限/);
+  for (const ms of [-1,1,999,1000.5,60001,true]) {
+    await assert.rejects(openResidentSession(f.session,{...f,windowsJob:true,serviceCloseTimeoutMs:ms}),/服務關閉逾時/);
+  }
+  for (const ms of [-1,1,999,1000.5,2000,30000,true]) {
+    await assert.rejects(openResidentSession(f.session,{...f,windowsJob:true,timeoutMs:2000,chromeExitGraceMs:ms}),/退出寬限/);
+  }
+});
+
+test('僅回收已送出 stop 且父程序相符的逾時瀏覽器，保留缺回覆狀態',{skip:process.platform!=='win32'},async t=>{
+  const f=fixture(t);
+  const root=path.join(f.cwd,'node_modules/playwright-core/lib/tools');
+  const source=path.join(f.cwd,'fixture.cs');
+  fs.writeFileSync(source,'class Fixture { static void Main(){ System.Threading.Thread.Sleep(2600); } }');
+  const exe=await compileWindowsTool('chrome',source,[]);
+  fs.mkdirSync(path.join(root,'utils'));
+  fs.writeFileSync(path.join(root,'utils/socketConnection.js'),'exports.SocketConnection=class { async send(){} }');
+  fs.writeFileSync(path.join(root,'cli-client/program.js'),`
+    const {SocketConnection}=require('../utils/socketConnection');
+    let child;
+    exports.parseArgs=a=>a;
+    exports.program=async({args})=>{
+      const session=args[0].slice(3);
+      if(args[1]==='open'){
+        child=require('node:child_process').spawn(${JSON.stringify(exe)},[],{windowsHide:true,stdio:'ignore'});
+        await require('node:events').once(child,'spawn');
+        return console.log(JSON.stringify({session,pid:session==='foreign'?process.ppid:process.pid}));
+      }
+      const socket=new SocketConnection();
+      socket.onmessage=()=>{};
+      await socket.send({id:1,method:'stop'});
+      if(child.exitCode===null) await require('node:events').once(child,'close');
+      if(session==='hung')await new Promise(resolve=>setTimeout(resolve,12000));
+      if(session!=='foreign')socket.onmessage({id:1,result:'ok'});
+      console.log(JSON.stringify({session,status:'closed'}));
+    };
+  `);
+  for (const name of ['hung','natural']) {
+    const r=await openResidentSession({...f.session,name},{...f,windowsJob:true,serviceCloseTimeoutMs:1000});
+    await Promise.all([r.close(),r.close()]);
+    const m=r.metrics;
+    assert.ok(m.closed && m.jobDrained && !m.chromeForced && m.chromeExitMs>0);
+    assert.equal(m.stopAcknowledged,name==='natural');
+    assert.equal(m.fallback,name==='hung');
+    assert.equal(Boolean(m.serviceTimedOut),name==='hung');
+    assert.equal(m.hostCloseMs,undefined);
+    if (name==='hung') assert.equal(m.serviceResponseMs,undefined);
+  }
+  for (const name of ['owned','foreign']) {
+    const r=await openResidentSession({...f.session,name},{...f,windowsJob:true,chromeExitGraceMs:1000});
+    await r.close();
+    const m=r.metrics;
+    assert.ok(m.closed && m.jobDrained && m.chromeGraceExpired && m.closeRequestMs>=0);
+    assert.equal(m.chromeForced,name==='owned');
+    assert.equal(m.stopAcknowledged,name==='owned');
+    if (name==='owned') assert.ok(m.chromeExitMs>=950 && m.serviceResponseMs>=950);
+    else {
+      assert.equal(m.chromeExitMs,undefined);
+      assert.equal(m.serviceResponseMs,undefined);
+    }
+  }
+});
+
+test('候補工作端僅能交付一次，來源不符時冷啟動並回收閒置候補',{skip:process.platform!=='win32'},async t=>{
+  const f=fixture(t),other=fixture(t),workers=fallbackWorkers();
+  const launch=(item,name)=>guardedFallback(name,()=>openResidentSession({...item.session,name},item),workers);
+  try {
+    const first=await launch(f,'seed');
+    workers.prepare(first);
+    await first.close();
+    const foreign=await launch(other,'foreign');
+    await foreign.close();
+    assert.equal(foreign.metrics.workerPrewarmed,false);
+    const next=await launch(f,'warm');
+    await next.close();
+    const m=next.metrics;
+    assert.ok(m.workerPrewarmed && m.workerReadyMs>=m.workerWaitMs && m.workerLoadMs>=0);
+    assert.ok(m.jobDrained && m.closed);
+    assert.deepEqual(m.terminalStarts,[]);
+    assert.equal(m.chromeStartupMs,undefined);
+    const last=await launch(f,'cold');
+    await last.close();
+    assert.equal(last.metrics.workerPrewarmed,false);
+    workers.prepare(last);
+  } finally { await workers.close(); }
+});
+
+test('同輪只重用監控程序，每組重新綁定並隔離短命 CMD 紀錄',{skip:process.platform!=='win32'},async t=>{
+  const f=fixture(t),scope=residentJobScope();
+  const launch=name=>scope.launch(()=>openResidentSession({...f.session,name},{...f,windowsJob:true}));
+  let pid;
+  try {
+    const first=await launch('first');
+    const ids=[];
+    try {
+      await assert.rejects(launch('busy'),/無法借用/);
+      for (let i=0;i<12;i++) ids.push((await first.run('run-code','short-console')).result);
+    } finally { await first.close(); }
+    const metrics=first.metrics;
+    pid=metrics.jobMonitorPid;
+    assert.equal(metrics.jobMonitorReused,false);
+    assert.ok(metrics.jobDrained && Object.isFrozen(metrics.cmdStarts));
+    for (const event of metrics.cmdStarts) {
+      assert.ok(ids.includes(event.pid) && Object.isFrozen(event));
+      assert.equal(event.parentPid,metrics.clientPid);
+      assert.equal(event.source,'node');
+    }
+    assert.ok(metrics.cmdStarts.length+metrics.jobUnidentified>=ids.length);
+    t.diagnostic('短命 CMD 辨識 '+metrics.cmdStarts.length+'/'+ids.length+'，未辨識程序 '+metrics.jobUnidentified);
+    const next=await launch('next');
+    await next.close();
+    assert.ok(next.metrics.jobDrained && next.metrics.jobMonitorReused);
+    assert.equal(next.metrics.jobMonitorPid,pid);
+    assert.deepEqual(next.metrics.cmdStarts,[]);
+  } finally { await scope.close(); }
+  assert.throws(()=>process.kill(pid,0),{code:'ESRCH'});
+  await assert.rejects(launch('late'),/無法借用/);
+});
+
+test('回退獨立納管、辨識隱藏 CMD 的直接來源，且不影響並行工作階段',{skip:process.platform!=='win32'},async t=>{
+  const f=fixture(t),other=fixture(t);
+  await assert.rejects(guardedFallback('other',()=>openResidentSession(f.session,f)),/名稱不符/);
+  const [runner,plain]=await Promise.all([
+    guardedFallback(f.session.name,async()=>openResidentSession(f.session,f)),
+    openResidentSession(other.session,other),
+  ]);
+  let reply;
+  try { reply=await runner.run('run-code','hidden-console'); }
+  finally { await Promise.all([runner.close(),plain.close()]); }
+  assert.equal(plain.metrics.jobDrained,undefined);
+  const {jobDrained,cmdStarts,clientPid,cmdDropped}=runner.metrics;
+  assert.ok(jobDrained);
+  assert.equal(cmdDropped,0);
+  assert.equal(cmdStarts.length,1);
+  const {startedUtc}=cmdStarts[0];
+  assert.ok(Number.isFinite(Date.parse(startedUtc)));
+  assert.deepEqual(cmdStarts[0],{pid:reply.result,parentPid:clientPid,source:'node',startedUtc});
+});
+
+test('未啟用 Job 或缺少目錄時拒絕編譯快取',async t=>{
+  const f=fixture(t);
+  for (const options of [{windowsJobCache:{directory:f.cwd}},{windowsJob:true,windowsJobCache:{}}]) {
+    await assert.rejects(openResidentSession(f.session,{...f,...options}),/編譯快取/);
+  }
+  assert.deepEqual(f.events,[]);
+});
+
+test('監控工具快取核對來源、內容、並行發布、失效及不可用目錄', {skip:process.platform!=='win32'},async t=>{
+  const {cwd}=fixture(t);
+  let sequence=0;
+  /** 使用獨立模組實例模擬不同宿主的首度準備。 */
+  async function fresh(receipt,directory=cwd) {
+    const {prepareResidentTool}=await import('../scripts/lib/resident-job-cache.mjs?host='+sequence++);
+    const metrics={};
+    const exe=await prepareResidentTool({directory,receipt},metrics);
+    return {exe,metrics,prepareResidentTool};
+  }
+  const [cold,other]=await Promise.all([fresh(),fresh()]);
+  for (const host of [cold,other]) {
+    assert.equal(host.metrics.jobCacheState,'miss');
+    assert.ok(host.metrics.jobCompileMs>0);
+  }
+  const receipt=cold.metrics.jobCacheReceipt;
+  const warm=await fresh(receipt);
+  assert.equal(warm.metrics.jobCacheState,'hit');
+  assert.equal(warm.metrics.jobCompileMs,0);
+  assert.notEqual(cold.exe,warm.exe);
+  assert.deepEqual(fs.readFileSync(warm.exe),fs.readFileSync(cold.exe));
+  const memory={};
+  assert.equal(await warm.prepareResidentTool({directory:cwd,receipt},memory),warm.exe);
+  assert.equal(memory.jobCacheState,'memory');
+  assert.equal((await fresh({...receipt,key:'0'.repeat(64)})).metrics.jobCacheState,'miss');
+  assert.equal((await fresh({...receipt,digest:'../invalid'})).metrics.jobCacheState,'miss');
+  const file=path.join(cwd,receipt.digest+'.bin');
+  fs.writeFileSync(file,'invalid');
+  const rebuilt=await fresh(receipt);
+  assert.ok(rebuilt.metrics.jobCompileMs>0);
+  assert.equal(fs.readFileSync(file,'utf8'),'invalid');
+  fs.unlinkSync(file);
+  assert.ok((await fresh(receipt)).metrics.jobCompileMs>0);
+  assert.equal((await fresh(receipt,path.join(cwd,'absent'))).metrics.jobCacheState,'bypass');
+});
+
+test('Job 不可綁定既有工作階段、其他平台或非布林選項', async t=>{
+  const f=fixture(t);
+  assert.throws(()=>residentSession(f.session,{...f,windowsJob:true}),/程序群組/);
+  await assert.rejects(openResidentSession(f.session,{...f,windowsJob:1}),/程序群組/);
+  if (process.platform!=='win32') await assert.rejects(openResidentSession(f.session,{...f,windowsJob:true}),/程序群組/);
+  assert.deepEqual(f.events,[]);
+});
+
+test('Windows Job 只回收專屬群組的滯留程序，另一組仍可執行', {skip:process.platform!=='win32'},async t=>{
+  const a=fixture(t),b=fixture(t);
+  const first=await openResidentSession(a.session,{...a,windowsJob:true,contextPipeline:true});
+  try {
+    const second=await openResidentSession({...b.session,name:'other'},{...b,windowsJob:true});
+    try {
+      const {result:pid}=await first.run('run-code','linger');
+      assert.ok(Number.isSafeInteger(pid) && pid>0);
+      process.kill(pid,0);
+      await Promise.all([first.close(),first.close()]);
+      assert.equal(first.metrics.jobRemaining,1);
+      assert.ok(first.metrics.jobDrained && first.metrics.jobDrainMs>=1500);
+      assert.throws(()=>process.kill(pid,0),{code:'ESRCH'});
+      assert.equal((await second.run('run-code','alive')).result[0],second.metrics.clientPid);
+    } finally { await second.close(); }
+    assert.equal(second.metrics.jobRemaining,0);
+    assert.ok(second.metrics.jobDrained && second.metrics.jobSetupMs>0);
+  } finally { await first.close(); }
+});
+
+test('Windows 宿主直接退出先回收監控與子程序，再移除暫存執行檔', {skip:process.platform!=='win32'},async t=>{
+  const {cwd,cliPath,configPath}=fixture(t);
+  const moduleUrl=new URL('../scripts/lib/resident-cli.mjs',import.meta.url).href;
+  const script=`
+    import { openResidentSession } from ${JSON.stringify(moduleUrl)};
+    const runner=await openResidentSession({name:'unexpected',run(){},close(){}},
+      ${JSON.stringify({cwd,cliPath,configPath,windowsJob:true})});
+    const {result}=await runner.run('run-code','linger');
+    process.stdout.write(String(result),()=>process.exit(0));
+  `;
+  const {stdout,stderr}=await promisify(execFile)(process.execPath,['--input-type=module','-e',script],
+    {cwd,windowsHide:true,timeout:30000,env:{...process.env,TMP:cwd,TEMP:cwd}});
+  assert.equal(stderr,'');
+  assert.deepEqual(fs.readdirSync(cwd).filter(name=>name.startsWith('bdd-resident-job-')),[]);
+  const pid=Number(stdout);
+  assert.ok(Number.isSafeInteger(pid) && pid>0);
+  for(let i=0;i<100;i++){
+    try { process.kill(pid,0); }
+    catch (error) { assert.equal(error.code,'ESRCH'); return; }
+    await new Promise(resolve=>setTimeout(resolve,50));
+  }
+  assert.fail('宿主退出後子程序未回收');
+});
+
+test('Windows Job 在工作端異常時仍驗證排空並保留原本備援', {skip:process.platform!=='win32'},async t=>{
+  const f=fixture(t);
+  const runner=await openResidentSession(f.session,{...f,windowsJob:true,contextPipeline:true});
+  try { await assert.rejects(runner.run('run-code','exit')); }
+  finally { await runner.close(); }
+  assert.deepEqual(f.events,['close']);
+  assert.ok(runner.metrics.fallback && runner.metrics.jobDrained);
+});
 
 test('輕量 Chrome 僅供明確選用的 Windows x64 功能測試，排除衝突與未知 CLI', t=>{
   const {cliPath}=fixture(t);
