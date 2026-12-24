@@ -56,7 +56,8 @@ async function installSlotRoutes(ctx, { ip, routes }) {
       state.current.settings = { ip, routes };
       return;
     }
-    const entry = { settings: { ip, routes } };
+    // 僅暫留實測列指定的請求，其他頁面與轉送沿用原路徑。
+    const entry = { settings: { ip, routes }, holds: new WeakMap() };
     const portOf = (url) => Number(url.port || (url.protocol === 'https:' ? 443 : 80));
     entry.match = (url) => url.hostname === 'localhost' &&
       ['http:', 'https:'].includes(url.protocol) && Object.hasOwn(entry.settings.routes, portOf(url));
@@ -86,6 +87,8 @@ async function installSlotRoutes(ctx, { ip, routes }) {
           maxRedirects: 0,
           timeout: 30000,
         });
+        const hold = entry.holds.get(request);
+        if (hold) await hold();
         await route.fulfill({ response });
       } catch (error) {
         await route.abort();

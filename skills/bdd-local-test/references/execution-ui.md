@@ -1,5 +1,7 @@
 # UI 操作與斷言
 
+先[選設定，單頁版面腳本用 prepare](project-ui.md)，缺口用[共用腳本](ui-actions.md)。同類列按[代表列與續跑](ui-first-row.md)執行。
+
 依[工作階段準備](worktree-playwright.md)使用本組 browser.isolationId、具名 Microsoft Playwright CLI、設定檔與有效埠。隔離工作區先做[路由探測](playwright-session.md)，留實際 UI／API 目標及版本。需登入才查[帳號與角色](authentication.md)。
 
 1. 依核准清單確認截圖要求。需圖或已授權 issue 回寫時，操作前讀[附圖](execution-screenshots.md)。診斷圖擷取時遮罩個資，判讀後即刪。

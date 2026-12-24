@@ -5,6 +5,18 @@ import { promptEntries, decodePrompts, createMeter, checkPrompts, limits, measur
 const originals = workspace();
 const meter = createMeter();
 
+test('選測、備料與 UI 執行共用代表列規則，保留逐列驗收與局部復跑', () => {
+  const refs = 'skills/bdd-local-test/references/';
+  for (const file of [refs + 'scenario-planning.md', refs + 'execution-ui.md',
+    'skills/bdd-fixture-prepare/SKILL.md', 'skills/bdd-test-plan/SKILL.md']) {
+    assert.match(originals.get(file), /\(.*ui-first-row\.md\)/, file);
+  }
+  const rules = originals.get(refs + 'ui-first-row.md');
+  for (const term of ['正式列', '選項', '真實操作', '未執行', '獨立列繼續', '產品失敗', '逐列', '寫入結果不明']) {
+    assert.ok(rules.includes(term), term);
+  }
+});
+
 test('撰寫、獨立審查及選測共用業務規則反例分析', () => {
   const refs = 'skills/bdd-local-test/references/';
   const coverage = originals.get(refs + 'scenario-coverage.md');

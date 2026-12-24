@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "login": {
+    "path": "/login",
+    "usernameSelector": "#username",
+    "passwordSelector": "#password",
+    "submitSelector": "button[type=submit]"
+  },
+  "page": { "path": "/items", "ready": "#query" },
+  "search": {
+    "input": "#query",
+    "submit": "#search",
+    "method": "GET",
+    "path": "/api/items",
+    "query": "id",
+    "row": "#items tbody tr",
+    "key": "td.item-id",
+    "edit": "button.edit"
+  },
+  "form": {
+    "loaded": "#editor[data-id=\"{id}\"]",
+    "save": "#save",
+    "saved": "#saved",
+    "method": "PUT",
+    "path": "/api/items/{id}",
+    "fields": {
+      "title": { "selector": "#titleField", "type": "text" },
+      "area": { "selector": "#area", "type": "select" }
+    }
+  }
+}

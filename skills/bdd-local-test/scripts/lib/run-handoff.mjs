@@ -130,7 +130,8 @@ export function workerCommand(command, args, operation, from) {
   }
   const kind = new Map([['scenario-gaps', 'planning'], ['cli-probe', 'route'],
     ['cli-screenshot', 'evidence'], ['verification', 'report']]).get(command);
-  return measureWorker(command === 'test-account' && args[0] === 'login' ? 'login' : kind ?? 'tool', operation, from, true);
+  const login = ['test-account', 'project-ui'].includes(command) && args[0] === 'login';
+  return measureWorker(login ? 'login' : kind ?? 'tool', operation, from, true);
 }
 
 /** 以已知端點計算各段時間，缺漏、順序錯誤與重複登記衝突分開處理。 */

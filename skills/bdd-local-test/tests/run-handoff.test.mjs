@@ -91,9 +91,11 @@ test('登入失敗按退出碼記錄，不會把保存帳號或還原狀態視�
   const from = new Date().toISOString();
   assert.equal(await workerCommand('test-account', ['login'], () => 1, from), 1);
   await workerCommand('test-account', ['save'], () => 0, from);
+  await workerCommand('project-ui', ['login'], () => 0, from);
+  await workerCommand('project-ui', ['save'], () => 0, from);
   await measureWorker('restore', () => true);
   const { steps, firstSource } = JSON.parse(run().stdout).groups[0];
-  assert.equal(steps.login.count, 1);
+  assert.equal(steps.login.count, 2);
   assert.equal(steps.login.failed, 1);
   assert.equal(steps.restore.count, 1);
   assert.equal(firstSource, null);
