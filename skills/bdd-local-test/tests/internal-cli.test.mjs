@@ -891,3 +891,18 @@ test('review result binds every finding to its gate, item and disposition', asyn
     assert.equal(checkReviewFailures({ ...extra, reviewFailures: [artifact] }, root, version).valid, false);
   }
 });
+
+test('issue-reply-draft and published audit share one template source without embedding a second format', () => {
+  const [audit, draft, criteria] = ['../../bdd-issue-reply-audit/SKILL.md',
+    '../references/issue-reply-draft.md', '../references/issue-reply-criteria.md']
+    .map(file => fs.readFileSync(new URL(file, import.meta.url), 'utf8'));
+  for (const entry of [audit, draft]) assert.match(entry, /issue-reply-criteria\.md/);
+  for (const source of ['agent-workflows:issue-writing', 'references/verification.md',
+    'redmine:redmine-issue-writing', 'references/bdd-verification-note.md', 'BLOCKED']) {
+    assert.ok(criteria.includes(source), source);
+  }
+  for (const entry of [audit, draft, criteria]) assert.doesNotMatch(entry, /## 修正結果|修正項目 N/);
+  for (const check of ['claims', 'counts', 'versions', 'coverage', 'layout', 'item:原條號', 'attachment:檔名']) {
+    assert.ok(draft.includes('| ' + check + ' |'), check);
+  }
+});
