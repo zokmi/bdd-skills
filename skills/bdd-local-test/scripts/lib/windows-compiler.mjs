@@ -15,11 +15,24 @@ export function windowsCompiler(name) {
   return csc;
 }
 
+/** 宿主退出時無法等待非同步回呼，給 Windows 時間釋放剛結束的監控程序及目錄。 */
+function removeTemporaryTool(dir) {
+  for (let retry = 0; ; retry++) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      if (retry >= 9 || !['EBUSY', 'EPERM', 'ENOTEMPTY'].includes(error.code)) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, (retry + 1) * 100);
+    }
+  }
+}
+
 /** 建立宿主獨有的工具目錄，避免直接啟動快取內的檔案或載入旁邊的組件。 */
 export function temporaryWindowsTool(name) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-' + name + '-'));
   const exe = path.join(dir, name + '.exe');
-  process.once('exit', () => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
+  process.once('exit', () => removeTemporaryTool(dir));
   return exe;
 }
 

@@ -274,7 +274,8 @@ test('未啟用 Job 或缺少目錄時拒絕編譯快取',async t=>{
 });
 
 test('監控工具快取核對來源、內容、並行發布、失效及不可用目錄', {skip:process.platform!=='win32'},async t=>{
-  const {cwd}=fixture(t);
+  // CI 的 TEMP 可能採用 8.3 短路徑。只展開本測試剛建立的目錄，保留工具對連結的拒絕。
+  const cwd=fs.realpathSync.native(fixture(t).cwd);
   let sequence=0;
   /** 使用獨立模組實例模擬不同宿主的首度準備。 */
   async function fresh(receipt,directory=cwd) {
@@ -335,6 +336,27 @@ test('Windows Job 只回收專屬群組的滯留程序，另一組仍可執行',
     assert.equal(second.metrics.jobRemaining,0);
     assert.ok(second.metrics.jobDrained && second.metrics.jobSetupMs>0);
   } finally { await first.close(); }
+});
+
+test('宿主退出時重試暫時鎖定的工具目錄，其他錯誤立即回報',async t=>{
+  const {cwd}=fixture(t);
+  const url=new URL('../scripts/lib/windows-compiler.mjs',import.meta.url).href;
+  const script=`
+    import fs from 'node:fs';
+    import { temporaryWindowsTool } from ${JSON.stringify(url)};
+    const remove=fs.rmSync;
+    let calls=0;
+    fs.rmSync=(dir, options)=>{
+      if (++calls<=2) throw Object.assign(Error('cleanup-'+calls),{code:process.argv[1]});
+      return remove(dir,options);
+    };
+    temporaryWindowsTool('exit-test');
+  `;
+  const run=code=>promisify(execFile)(process.execPath,['--input-type=module','-e',script,code],
+    {cwd,windowsHide:true,timeout:30000,env:{...process.env,TMP:cwd,TEMP:cwd,TMPDIR:cwd}});
+  await run('EBUSY');
+  assert.deepEqual(fs.readdirSync(cwd).filter(name=>name.startsWith('bdd-exit-test-')),[]);
+  await assert.rejects(run('EINVAL'),error=>error.stderr.includes('cleanup-1'));
 });
 
 test('Windows 宿主直接退出先回收監控與子程序，再移除暫存執行檔', {skip:process.platform!=='win32'},async t=>{
