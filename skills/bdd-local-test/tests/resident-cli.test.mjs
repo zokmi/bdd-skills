@@ -14,7 +14,8 @@ import { compileWindowsTool } from '../scripts/lib/windows-compiler.mjs';
 /** 用隔離的 CLI 替身檢查程序重用、工作目錄及命令失敗，不啟動瀏覽器。 */
 function fixture(t) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'resident-'));
-  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  // Windows 可能稍晚才釋放檔案控制代碼。只重試測試目錄清理，最後仍失敗就回報。
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   const cliPath = path.join(cwd, 'playwright-cli.js');
   fs.writeFileSync(cliPath, '// fixture');
   fs.writeFileSync(path.join(cwd, 'package.json'), JSON.stringify({ name: '@playwright/cli', version: '0.1.25' }));

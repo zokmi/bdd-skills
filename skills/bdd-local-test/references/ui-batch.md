@@ -79,7 +79,9 @@ const results = await runUiBatches({
 
 ### Windows x64 匿名流程的選用啟動方式
 
-v5.41 在已驗證版本的 Windows 專屬 Job 模式，關閉時使用同一條管線檢查連通並送出 stop，仍由 CLI 處理請求和回覆。管線失效時不會用同一工作端重送。照常核對宿主補關及 Job 排空。`closeSocketReused` 代表沿用關閉連線，`closeConnectMs` 是建立該管線的毫秒數。比較退出寬限時固定預熱設定，列出每種模式的樣本數、無回覆數、CLI 關閉中位數與 P95、逾時回收和清理總成本。未經明確設定仍不強制提前回收。
+#### 重用關閉連線
+
+在已驗證版本的 Windows 專屬 Job 模式，關閉時使用同一條管線檢查連通並送出 stop，仍由 CLI 處理請求和回覆。管線失效時不會用同一工作端重送。照常核對宿主補關及 Job 排空。`closeSocketReused` 代表沿用關閉連線，`closeConnectMs` 是建立該管線的毫秒數。比較退出寬限時固定預熱設定，列出每種模式的樣本數、無回覆數、CLI 關閉中位數與 P95、逾時回收和清理總成本。未經明確設定仍不強制提前回收。
 
 CMD、wt.exe 啟動器、WindowsTerminal.exe 與可見視窗分開記錄。Job 內以 `terminalLauncherStarts` 及 `terminalLauncherDropped` 追蹤 wt.exe。系統代開可另在 PowerShell 執行下列唯讀查詢，使用實際 UTC 時段，若提供視窗 PID，須同時提供該程序建立時間。
 
@@ -87,33 +89,45 @@ CMD、wt.exe 啟動器、WindowsTerminal.exe 與可見視窗分開記錄。Job �
 & ./scripts/terminal-source.ps1 -FromUtc $from -ToUtc $to -WindowProcessId $windowPid -WindowStartUtc $processStart
 ```
 
-腳本限查 AppModel-Runtime/Admin 的事件 211 與 Microsoft Windows Terminal 正式版或預覽版套件。以目標 PID 及建立時間前後兩秒比對視窗擁有者。eventPid 是事件發出者，service-host 只表示能核實 svchost.exe 的生命週期，無法單獨判定原始要求者。即使同時出現 wt.exe，也必須另有直接關聯證據才能歸因。此查詢不涵蓋非套件安裝或現有視窗重新顯示。權限不足、通道不可用須記錄缺測，不可宣稱零事件。驗收另行監看桌面顯示事件並核對 Job 來源，不記錄命令列、路徑或視窗標題。
+主查詢限查 AppModel-Runtime/Admin 的事件 211 與 Microsoft Windows Terminal 正式版或預覽版套件。以目標 PID 及建立時間前後兩秒比對視窗擁有者。eventPid 是事件發出者，service-host 只表示能核實 svchost.exe 的生命週期，無法單獨判定原始要求者。即使同時出現 wt.exe，也必須另有直接關聯證據才能歸因。此查詢不涵蓋非套件安裝或現有視窗重新顯示。權限不足、通道不可用須記錄缺測，不可宣稱零事件。驗收另行監看桌面顯示事件並核對 Job 來源，不記錄命令列、路徑或視窗標題。
 
-v5.40 在已驗證的 CLI 版本，實體工作階段關閉後核對 `cliCloseMs`（宿主發出關閉至 CLI 完成）、`closeRequestMs`（工作端進入 close 至 stop 寫入完成）、`stopAcknowledged`（收到相符的成功回覆）及 `serviceResponseMs`（寫入完成到成功回覆）。未收到回覆時不推估服務時間。宿主補關命令另查 `hostCloseMs`。Windows 專屬 Job 以 `stopUtcMs` 和核心的 `chromeExitUtcMs` 計算 `chromeExitMs`，量測主程序而非整個程序樹。只接受第一個 Chrome 的父 PID 與當輪 CLI 服務相符。退出與服務等待可能重疊，不能相加，缺測欄位不得當成零。
+#### 量測關閉時間
+
+在已驗證的 CLI 版本，實體工作階段關閉後核對 `cliCloseMs`（宿主發出關閉至 CLI 完成）、`closeRequestMs`（工作端進入 close 至 stop 寫入完成）、`stopAcknowledged`（收到相符的成功回覆）及 `serviceResponseMs`（寫入完成到成功回覆）。未收到回覆時不推估服務時間。宿主補關命令另查 `hostCloseMs`。Windows 專屬 Job 以 `stopUtcMs` 和核心的 `chromeExitUtcMs` 計算 `chromeExitMs`，量測主程序而非整個程序樹。只接受第一個 Chrome 的父 PID 與當輪 CLI 服務相符。退出與服務等待可能重疊，不能相加，缺測欄位不得當成零。
 
 可在 `openResidentSession` 的控制端和回退端各自明確設定 `windowsJob: true, chromeExitGraceMs: 3000`。預設 0 不介入。非零須為至少 1000、低於 30000 且短於命令逾時的整數毫秒。限可拋棄的隔離測試環境，先完成證據發布，不適用仍有下載、錄影、HAR、追蹤等待落盤的工作。工作端確認原始 stop 已寫入後才啟動計時。若仍在等待且超過寬限，監控端以保留的控制代碼、建立時間、Job、程序名稱及父程序核實歸屬後，才要求終止該 Chrome 主程序。此操作可能捨棄未儲存狀態。未能確認時沿用原本流程，不終止其他工作階段。
 
 分別報告 `chromeGraceExpired`（已到期並請求核對）、`chromeForced`（核心接受終止要求）、`jobRemaining`（自然排空期限後仍須群組回收的數量）及 `jobDrained`（最終排空）。異常回收不得冒充正常服務回覆，不重送業務操作或省略 CLI 回執核對。即使 CLI 顯示已關閉，也要核對程序樹與證據。
 
-v5.39 在 Windows 專屬 Job 模式下，可向 `withBrowserContexts` 傳入 `prewarmFallback: true`（預設關閉）。控制端確認需要退役後，與關閉並行載入一個未命名的 Node 工作端。獨立組有下一組時透過原本的 `reserve` 表示，才會繼續預熱。只預載已驗證版本的 CLI 套件，候補尚未綁定 Job，不得透過套件載入副作用啟動子程序。僅使用可信安裝、環境及工作目錄。取得相符來源、目錄、環境與票據且綁定全新 Job 後才派送開啟，不預建 Chrome 或共用瀏覽器資料。未用的候補由本輪結束時回收。遇到控制端或清理錯誤停止，已派送命令不回放。
+#### 預先載入回退工作階段
+
+在 Windows 專屬 Job 模式下，可向 `withBrowserContexts` 傳入 `prewarmFallback: true`（預設關閉）。控制端確認需要退役後，與關閉並行載入一個未命名的 Node 工作端。獨立組有下一組時透過原本的 `reserve` 表示，才會繼續預熱。只預載已驗證版本的 CLI 套件，候補尚未綁定 Job，不得透過套件載入副作用啟動子程序。僅使用可信安裝、環境及工作目錄。取得相符來源、目錄、環境與票據且綁定全新 Job 後才派送開啟，不預建 Chrome 或共用瀏覽器資料。未用的候補由本輪結束時回收。遇到控制端或清理錯誤停止，已派送命令不回放。
 
 每次實體開啟的 `workerReadyMs` 從 fork 到收到就緒，含 `workerLoadMs` 套件載入。`workerWaitMs` 僅計借用後的就緒等待，與 Job 綁定可能重疊。`workerPrewarmed` 表示使用候補。`daemonReadyMs` 為 CLI 啟動服務到監聽，`listeningUtcMs` 是收到監聽的 UTC 毫秒時間。Windows Job 關閉後，第一個 Chrome 的父 PID 與本組 CLI 服務吻合時，`chromeStartupMs` 取程序建立至監聽的時間，含 Context、服務初始化與通知延遲。`cliConnectMs` 計連上服務管線，`blankReadyMs` 計連上後至 about:blank 命令回執，未包含後續業務頁面。各段有包含與重疊，請勿直接加總。缺失欄位為未量得。
 
 `terminalStarts` 與 `terminalDropped` 對應同 Job 的 WindowsTerminal.exe，與 CMD 分別計數。由系統服務代開、既有視窗重新顯示等情形不一定有 Job 事件。需另以桌面顯示事件核對 PID、父程序及建立時間，未能判定時保留例外。
 
-v5.38 在同一輪 `withBrowserContexts` 內，啟用 Windows Job 的控制端與回退工作階段循序共用一個監控程序。每組重新驗證工作端、建立獨立 Job 和通知佇列。收到排空及控制代碼釋放確認後才可再次綁定，重疊借用、失聯或排空失敗即停止。整輪結束要等監控程序退出。單獨呼叫 `openResidentSession` 仍在關閉時退出監控程序。不要將工廠建立的工作階段帶出該輪。
+#### 同輪重用監控程序
+
+在同一輪 `withBrowserContexts` 內，啟用 Windows Job 的控制端與回退工作階段循序共用一個監控程序。每組重新驗證工作端、建立獨立 Job 和通知佇列。收到排空及控制代碼釋放確認後才可再次綁定，重疊借用、失聯或排空失敗即停止。整輪結束要等監控程序退出。單獨呼叫 `openResidentSession` 仍在關閉時退出監控程序。不要將工廠建立的工作階段帶出該輪。
 
 以 `jobMonitorPid` 和 `jobMonitorReused` 核對同輪重用，以 `jobBindMs` 量測重新綁定。將整輪最後的監控程序退出計入總時間，勿只比較逐組 `jobDrainMs`。程序通知會按 PID 及建立時間去重，短命程序仍可能在取得控制代碼前退出。每組 `cmdStarts` 為獨立唯讀紀錄。
 
-v5.37 在 `withBrowserContexts` 的控制端啟用 Windows Job 且確認排空後，回退工廠內以相同票據名稱呼叫的 `openResidentSession` 自動綁定各自的全新 Job。每組仍使用獨立設定與正常等待，請直接在工廠內建立並回傳該工作階段。禁止沿用事先開好的程序。未建立控制端、外部自訂工廠及宿主自行呼叫的清理命令不在此保護範圍。每組關閉後分別核對 `jobDrained`、`jobRemaining` 和 `jobDrainMs`，清理失敗即停止。
+#### 回退時的程序追蹤
+
+在 `withBrowserContexts` 的控制端啟用 Windows Job 且確認排空後，回退工廠內以相同票據名稱呼叫的 `openResidentSession` 自動綁定各自的全新 Job。每組仍使用獨立設定與正常等待，請直接在工廠內建立並回傳該工作階段。禁止沿用事先開好的程序。未建立控制端、外部自訂工廠及宿主自行呼叫的清理命令不在此保護範圍。每組關閉後分別核對 `jobDrained`、`jobRemaining` 和 `jobDrainMs`，清理失敗即停止。
 
 每個 Windows Job 排空後的 `cmdStarts` 最多保留 32 次啟動的 PID、父 PID、來源類別及 UTC 時間。比對 `clientPid` 和 `serverPid` 可區分直接啟動者。無法核實父程序時標示 unknown。另列超額的 `cmdDropped` 和未能辨識的程序數 `jobUnidentified`。不記錄路徑與命令內容。背景 CMD 次數與可見視窗須分開驗證，後者另用桌面視窗顯示事件核對。
 
-v5.36 跨宿主重用 Windows 監控工具時，先由可信的本機協調程序建立僅限本使用者的專用實體目錄。首次傳入 `windowsJob: true, windowsJobCache: { directory }`，結束後將 `runner.metrics.jobCacheReceipt` 保存在協調程序或可信的獨立紀錄。下個新宿主傳入 `windowsJobCache: { directory, receipt }`。回執含來源與編譯環境的 `key` 和產物的 `digest`。這是執行信任邊界，禁止接受來自快取目錄、網頁、受測專案或外部使用者的回執。未持有可信回執時重新編譯。不要選用共用磁碟、網路目錄或工作樹，整批結束且後續不再需要重用時，可由建立者清理專用快取。此功能預設關閉，不共用瀏覽器或 Job。
+#### 跨宿主重用監控工具
+
+跨宿主重用 Windows 監控工具時，先由可信的本機協調程序建立僅限本使用者的專用實體目錄。首次傳入 `windowsJob: true, windowsJobCache: { directory }`，結束後將 `runner.metrics.jobCacheReceipt` 保存在協調程序或可信的獨立紀錄。下個新宿主傳入 `windowsJobCache: { directory, receipt }`。回執含來源與編譯環境的 `key` 和產物的 `digest`。這是執行信任邊界，禁止接受來自快取目錄、網頁、受測專案或外部使用者的回執。未持有可信回執時重新編譯。不要選用共用磁碟、網路目錄或工作樹，整批結束且後續不再需要重用時，可由建立者清理專用快取。此功能預設關閉，不共用瀏覽器或 Job。
 
 首次準備決定同一 Node 宿主的工具與回執，宿主內重用記為 memory。跨宿主只讀取核對通過的 .bin 位元組，複製到全新暫存目錄執行。識別不符、缺檔、損壞或讀取失敗時重新編譯，不覆蓋原有檔案。觀察 `jobCacheState` 的 off、miss、hit、bypass、memory，並分開記錄 `jobToolMs`（含快取及編譯）、`jobCompileMs`（實際編譯）、`jobBindMs`（監控啟動與綁定）。命中時仍須建立獨立 Job 並確認排空。編譯或綁定失敗不得直接啟動未受監控的 CLI。
 
-v5.35 在 Windows 可對 `openResidentSession(session, { cwd, cliPath, configPath, contextPipeline: true, windowsJob: true })` 明確啟用專屬 Job Object，預設關閉。僅限本次全新、專用的隔離瀏覽器，禁止與其他工作共用此 CLI 或從其啟動需要保留的程序。沿用 Windows .NET Framework 編譯工具，首次編譯與綁定時間計入開啟時間。綁定失敗時不派送開啟命令，不自動放寬隔離。非 Windows 不傳此選項。
+#### 啟用 Windows 專屬 Job
+
+在 Windows 可對 `openResidentSession(session, { cwd, cliPath, configPath, contextPipeline: true, windowsJob: true })` 明確啟用專屬 Job Object，預設關閉。僅限本次全新、專用的隔離瀏覽器，禁止與其他工作共用此 CLI 或從其啟動需要保留的程序。沿用 Windows .NET Framework 編譯工具，首次編譯與綁定時間計入開啟時間。綁定失敗時不派送開啟命令，不自動放寬隔離。非 Windows 不傳此選項。
 
 CLI 關閉或宿主備援後，監控程序等待最多約 1.5 秒，仍有殘留時只回收專屬群組，最多再等約 5 秒確認排空。宿主斷線時透過控制代碼關閉回收。核對 `close()` 成功、`metrics.closed` 及 `metrics.jobDrained` 皆為真。另列 `jobSetupMs`、`jobDrainMs` 和自然排空期限到達時的 `jobRemaining`。後者大於零表示曾需介入，不可記為自然退出。此功能不監控桌面視窗，驗證彈窗時另記錄視窗顯示事件及程序歸屬。
 
@@ -203,7 +217,7 @@ const localToggle = { scope: '.faq-container', initialAbsent: '.faq-answer' };
 
 依[交接計時](run-handoff.md)確認本組目錄。browserStart 與 planning（含票據等待）有重疊，route、uiAction、evidence 分開計。核對命令呼叫量、第一步時刻及結案時間。外層代理派送可能早於腳本開始，應另記環境準備開始及代理進入時刻。舊流程已手動合併時，另列手動合併對照，勿重算節省時間。
 
-### v5.42 服務關閉逾時與要求端追蹤
+### 服務關閉逾時與要求端追蹤
 
 Windows 專屬 Job 預設停用服務逾時回收。可用 `serviceCloseTimeoutMs` 指定 1000 至 60000 整數毫秒，0 停用。命令總逾時優先。stop 寫入後等待指定時長，再核對同一服務的 Chrome 主程序已退出、退出時間不早於 stop，且 Job 程序數符合工作端與服務數量。從退出起至少等待相同時長，兩次核對至少相隔 1 秒。宿主仍無完成回執時停止工作端，改由專屬 Job 排空，不重送 stop。此路徑記錄 `serviceTimedOut=true`、`stopAcknowledged=false`，不填服務回應時間。只有驗證排空後才標記 closed 與 fallback。這個計時器不終止仍在執行的 Chrome，獨立的 Chrome 提前回收仍預設停用。
 
