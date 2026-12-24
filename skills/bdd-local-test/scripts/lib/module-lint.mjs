@@ -1,5 +1,6 @@
 import { modulePrefixPattern, reviewableScenarios } from './module-index.mjs';
 
+/** 逐一回報模組、情境標籤與驗證手段不一致的問題。 */
 export function visitLintProblems({ modules, orphans }, add, { retainFeatures = true } = {}) {
   const prefixes = new Map();
   for (const m of modules) {
@@ -39,6 +40,9 @@ export function visitLintProblems({ modules, orphans }, add, { retainFeatures = 
           if (removedIds.has(id)) report('reused-id', '編號 ' + id + ' 已在 MODULE.md 記為移除，不可再用');
         }
         if (!tags.some(t => /^@#\d+$/.test(t))) report('missing-issue-tag', '情境缺少單號標籤（例如 @#5349）：' + title);
+        if (tags.includes('@樣式驗證') && !tags.includes('@UI流程')) {
+          report('missing-style-ui-flow', '@樣式驗證 需搭配 @UI流程 @UI：' + title);
+        }
         if (tags.includes('@UI流程')) {
           if (tags.includes('@業務邏輯')) report('conflicting-scenario-types', '同一情境只能選一種主類型（@業務邏輯 或 @UI流程）：' + title);
           if (!methods.includes('UI')) report('missing-ui-method', '@UI流程 情境缺少 @UI 驗證手段：' + title);

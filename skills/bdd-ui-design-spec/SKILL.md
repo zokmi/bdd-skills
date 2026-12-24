@@ -21,6 +21,8 @@ description: 有設計稿、線框圖或互動原型時建立可驗收的 UI 規
 
 ## 核對實作
 
+外觀需求依[樣式驗收](../bdd-local-test/references/ui-style-verification.md)逐項量測。工單直接指定外觀時可引用單號與條目，無須補畫設計稿。
+
 可執行的 Web 畫面依 [Playwright CLI 量測與操作](references/web-verification.md)實測。僅核對既有證據時，按指定版本、角色、viewport、資料與狀態對應原始觀察。截圖只支持可見項目，原始碼及建置紀錄供補充。要求即時實測但 CLI、頁面或帳號不可用時，列阻礙與待驗 ID。
 
 在本輪驗收報告依 ID 記下「實際觀察｜證據位置或可重現步驟｜判定」，保留原規範的預期欄。使用者只要唯讀審查時在對話回報。差異寫清楚預期與實際，例如「稿件間距 16 CSS px，實測 24 CSS px」。文字、量測或操作紀錄足以判定時直接引用；需保留影像的視覺差異可共用一張代表截圖。含敏感資訊的畫面依[截圖遮罩指引](../bdd-local-test/references/screenshot-masking.md)處理。

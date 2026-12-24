@@ -13,7 +13,7 @@ description: 以 Playwright CLI、API 或 DB 執行及複測本機 BDD 驗收，
 
 依[本輪流程](references/daily-workflow.md)查漏、留證與判讀。初測定[階段](references/execution-workflow.md)，續測先查[原輪進度](references/resume-run.md)，勿重派。
 
-- 有設計稿的 UI 實作或驗收，先依[UI 規範](../bdd-ui-design-spec/SKILL.md)建立可驗收項目，實作後按同版 ID 核對。
+- 有稿依[UI 規範](../bdd-ui-design-spec/SKILL.md)建項、按同版 ID 驗收。外觀依[樣式量測](references/ui-style-verification.md)。
 - 核對候選、需求、範圍與斷言。沿用相符原件及清單 SHA，變動或缺項才做[選測規劃](../bdd-test-plan/SKILL.md)。同單新回饋按[本批選測](references/quality-gate-batch.md)比對前輪。
 
 ## 執行與複測

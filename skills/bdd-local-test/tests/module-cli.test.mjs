@@ -728,6 +728,8 @@ test('module lint checks scenario types independently of verification methods', 
     '@OR-06 @#42 @UI流程 @API', '情境：未以 UI 驗證流程',
     '@OR-07 @#42 @UI流程', '場景：流程缺少驗證手段',
     '@業務邏輯 @UI流程', '場景：編號與類型都需要修正',
+    '@OR-09 @#42 @樣式驗證 @API', '場景：樣式驗證誤用 API',
+    '@OR-10 @#42 @樣式驗證 @UI流程 @UI', '場景：核對字級',
     '@OR-08 @#42 @業務邏輯 @UI流程', // Unattached tags have no scenario to classify.
   ].join('\n'));
   const index = moduleIndex(repo);
@@ -735,6 +737,7 @@ test('module lint checks scenario types independently of verification methods', 
   assert.deepEqual(problems.map(p => [p.rule, p.line]), [
     ['conflicting-scenario-types', 11], ['missing-ui-method', 13], ['missing-ui-method', 15],
     ['scenario-id', 17], ['missing-issue-tag', 17], ['conflicting-scenario-types', 17], ['missing-ui-method', 17],
+    ['missing-style-ui-flow', 19],
   ]);
   assert.deepEqual(lint(index), problems);
 });

@@ -5,6 +5,8 @@ description: 獨立唯讀審核本機 BDD 實測報告，對照核准範圍、�
 
 # 審核本機實測報告
 
+需求涉及外觀時，依[樣式驗收](../bdd-local-test/references/ui-style-verification.md)逐項查原始量測。僅文字或截圖無法證明數值符合。
+
 交[審核結果](../bdd-local-test/references/review-result.md)及[失敗明細](../bdd-local-test/references/review-failure.md)。
 
 由未參與本輪實測或報告撰寫的審核者執行。已受派的審核者直接讀原件。交接用核准清單、`REPORT.md`、`verification.json` 原件、零起算的 `roundIndex`、完整受測 HEAD 與證據位置。缺獨立審核者時記錄阻礙。

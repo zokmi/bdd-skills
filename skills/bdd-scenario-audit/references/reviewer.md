@@ -22,6 +22,7 @@
 |---|---|
 | 業務邏輯 | 核對角色、操作／事件與可觀察結果，例如已出貨訂單被拒絕退款且未產生申請。可用 `@業務邏輯 @UI` 驗收。按鈕停用能證明畫面限制；需求另有後端拒絕時，另找拒絕斷言。 |
 | UI 流程 | 從實際入口經關鍵操作到可見回饋或去向。點擊步驟或 API 回應尚缺畫面結果。明定只有外部 API／事件／排程時，UI 列不適用並引依據；不明列待確認。 |
+| UI 樣式 | 依工單、缺陷或設計逐項核對[樣式斷言](../../bdd-local-test/references/ui-style-verification.md)，無標籤也要查。只驗文字、遺漏外觀承諾列必修，預期缺依據列待確認。 |
 | 可判定性 | 驗證手段須能證明結果；「系統正常」列不可判定。場景大綱依例表列帶入輸入及預期，同一 ID 涵蓋多個分支時指出列或關鍵值。空表、缺欄、只有成功列等情況點名受影響分支。 |
 | 覆蓋與一致性 | 依[覆蓋清單](../../bdd-local-test/references/scenario-coverage.md)核對適用分支。檢查重複、預期互斥、一情境多事與實作落差的 `@已知缺陷`。純重構、工具、部署、migration／rollback 列工程驗證建議，保留原情境及必要的資料安全驗證。 |
 | 情境格式 | 依[Feature 規格](../../bdd-local-test/references/feature-guide.md)與[模組規格](../../bdd-local-test/references/modules.md)核對檔頭、編號、單號／手段、歸屬、資料命名及敏感資訊。撞號、遷移才讀[模組維護](../../bdd-local-test/references/module-maintenance.md)。 |

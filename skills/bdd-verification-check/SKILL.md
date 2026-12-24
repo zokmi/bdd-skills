@@ -5,6 +5,8 @@ description: 比對既有 BDD 驗證輪次與目標工作區，判定 merge、ch
 
 # 判定既有驗證能否沿用
 
+涉及外觀時另查[量測證據](../bdd-local-test/references/ui-style-verification.md)，缺項不得沿用為通過。
+
 判定需重測或缺件時，保留原判定。交[審核結果](../bdd-local-test/references/review-result.md)及[失敗明細](../bdd-local-test/references/review-failure.md)。
 
 在使用者指定的**目標 checkout** 執行，以 `--dir` 指向存有原輪 `verification.json` 的目錄。從本 skill 找到同插件的[共用 CLI](../bdd-local-test/scripts/bdd.mjs)，用其絕對路徑執行。命令只讀取既有紀錄。
