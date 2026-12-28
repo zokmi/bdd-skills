@@ -39,7 +39,6 @@ export function visitLintProblems({ modules, orphans }, add, { retainFeatures = 
           else seen.set(id, location);
           if (removedIds.has(id)) report('reused-id', '編號 ' + id + ' 已在 MODULE.md 記為移除，不可再用');
         }
-        if (!tags.some(t => /^@#\d+$/.test(t))) report('missing-issue-tag', '情境缺少單號標籤（例如 @#5349）：' + title);
         if (tags.includes('@樣式驗證') && !tags.includes('@UI流程')) {
           report('missing-style-ui-flow', '@樣式驗證 需搭配 @UI流程 @UI：' + title);
         }

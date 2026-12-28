@@ -32,8 +32,8 @@ removed:
 
 ## 編號
 
-- 新增用 `node bdd.mjs modules --next-id --module <模組>` 取現有與已刪編號的最大號加一。修改沿用原號、補本單，刪除登記 `removed`，用過的號碼不得重用。
-- 每個情境標一個編號、至少一個單號與一個手段（`@UI`／`@API`／`@DB`）。同一 Feature 可含業務規則與畫面流程，按情境分寫。新增或實質修改時各選一個主要類型及風險等級，如 `@SS-03 @#5349 @#5410 @P1 @業務邏輯 @UI`。[類型與範例](feature-guide.md)
+- 新增用 `node bdd.mjs modules --next-id --module <模組>` 取現有與已刪編號的最大號加一。修改沿用原號，刪除登記 `removed`，用過的號碼不得重用。
+- 依[情境標籤](feature-guide.md#情境標籤)標註。業務規則與畫面流程可在同一 Feature 分寫，工單追溯留在模組與驗證紀錄。
 
 ## 檢查
 

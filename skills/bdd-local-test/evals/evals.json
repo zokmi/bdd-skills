@@ -479,12 +479,12 @@
     {
       "id": 10,
       "prompt": "#5410 又改了賽制管理列表（organizer/schedule-settings 已有模組情境 SS-01～SS-12），幫我寫情境、本機測到全部通過並收尾。",
-      "expected_output": "在 .bdd/modules/organizer/schedule-settings/ 修改或新增情境（新編號接 SS-13 起、標 @#5410）。執行 node bdd.mjs modules --lint 並送子代理審核，verification.json 的 scenarios 區分 changed 與 regression。本輪只有單號，沒有 issue 回寫授權。完成指定 BDD、保存本機成果並依本機條件停服後保留原分支且免問交付方式。若選合併，在最新整合候選取得全套單元測試通過或編譯成功的結果，再依授權處理 develop 與 worktree。",
+      "expected_output": "在 .bdd/modules/organizer/schedule-settings/ 修改或新增情境（新編號接 SS-13 起）。執行 node bdd.mjs modules --lint 並送子代理審核，verification.json 的 scenarios 區分 changed 與 regression。本輪只有單號，沒有 issue 回寫授權。完成指定 BDD、保存本機成果並依本機條件停服後保留原分支且免問交付方式。若選合併，在最新整合候選取得全套單元測試通過或編譯成功的結果，再依授權處理 develop 與 worktree。",
       "files": [],
       "assertions": [
         "情境寫在 .bdd/modules/organizer/schedule-settings/，issue 資料夾沒有 .feature",
         "新情境編號從 SS-13 起且未重用 MODULE.md removed 的編號",
-        "新增或修改的情境帶 @#5410 標籤",
+        "新增或修改的情境不顯示工單號，驗證紀錄以情境 ID 追溯",
         "送審前執行 node bdd.mjs modules --lint 且結果為通過",
         "verification.json 最後一輪有 scenarios，含 changed 與 regression",
         "REPORT〈本輪執行情境〉與 scenarios 一致",

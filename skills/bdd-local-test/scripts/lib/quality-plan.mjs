@@ -5,7 +5,7 @@ import { validateEngineeringChecks } from './engineering-checks.mjs';
 import { readGitBlobs } from './git-blobs.mjs';
 import { addGitPaths, changedPaths, commit, hasCollationTies, repoRoot, worktreePaths } from './git-changes.mjs';
 import { lint } from './module-lint.mjs';
-import { moduleIndex, findImpact, findUnmatched, featureText, parseFeature, reviewableScenarios, sourcePath } from './module-index.mjs';
+import { matchesLegacyIssue, moduleIndex, findImpact, findUnmatched, featureText, parseFeature, reviewableScenarios, sourcePath } from './module-index.mjs';
 import { git, probeCheckoutMetadata, treeEntriesAt } from './verification-git.mjs';
 import { previousWorktreeChanges } from './worktree-snapshot.mjs';
 import { preflightNewOutput, resolveNewOutput, writeNewFile } from './write-new-file.mjs';
@@ -150,7 +150,8 @@ function mappingOwner(scopes, entries) {
   });
 }
 
-function scenarioImpact(entries, affectedModules, index, paths) {
+/** 依來源映射決定模組可否縮小選測範圍，並標示整單額外保留的情境。 */
+function scenarioImpact(entries, affectedModules, index, paths, issueRule) {
   if (!entries?.length) return [];
   const byName = new Map(index.modules.map(m => [m.name, m]));
   const scopes = affectedModules.map(({ name, files }) => {
@@ -179,7 +180,8 @@ function scenarioImpact(entries, affectedModules, index, paths) {
       if (changed.has(feature.feature)) changedFeatures.push(feature.feature);
       if (feature.requiresFullFeature) incompleteFeatures.push(feature.feature);
     }
-    let reason = '所有受影響來源已有情境映射，保留映射情境、@core、@P0 與本單情境';
+    let reason = '所有受影響來源已有情境映射，保留映射情境、@core、@P0' +
+      (issueRule ? '、' + issueRule : '');
     let selection = 'mapped';
     if (unmappedPaths.length || changedFeatures.length || incompleteFeatures.length) {
       selection = 'module';
@@ -391,6 +393,9 @@ function planOptions(v) {
   if (issueScope !== undefined && (v.issue === undefined || !['batch', 'issue'].includes(issueScope))) {
     throw new Error('--issue-scope batch 或 issue 須與 --issue 一起使用');
   }
+  if (v['issue-scenario'] && (issueScope !== 'issue' || !v['impact-complete'] || !v['issue-scenario'].length)) {
+    throw new Error('--issue-scenario 需搭配 --issue-scope issue 與 --impact-complete，確認完整清單');
+  }
   if (v['batch-path'] && issueScope !== 'batch') throw new Error('--batch-path 適用於 --issue 的本批選測');
   if (v['engineering-checks'] !== undefined && issueScope !== 'batch') throw new Error('--engineering-checks 適用於 --issue 的本批選測');
   const risk = (v['review-risk'] ?? (issueScope ? 'MEDIUM' : 'HIGH')).toUpperCase();
@@ -457,8 +462,21 @@ function selectPlan(v, { repo, head, pinnedBase, issueScope, risk, staticPassed,
   if (feedback) {
     return feedbackPlan(repo, v, candidates, result, currentSources);
   }
+  const approved = v['issue-scenario'] && new Set(v['issue-scenario']);
+  if (approved) {
+    const missing = new Set(approved);
+    for (const mod of index.modules) {
+      for (const file of mod.features()) {
+        for (const row of reviewableScenarios(file)) for (const id of row.ids) missing.delete(id);
+      }
+    }
+    if (missing.size) throw new Error('--issue-scenario 找不到現行情境：' + [...missing].join('、'));
+    // 保存本次已核對的完整清單，供選測報告追溯。
+    result.issueScenarios = [...approved];
+  }
+  const issueRule = approved ? '已核對清單與舊標籤符合本單的情境' : '本單與未標記來源的情境';
   const affected = new Set(impact.modules.map(m => m.name));
-  const scope = reviewMappings ? scenarioImpact(v['impact-scenario'], impact.modules, index, paths) : [];
+  const scope = reviewMappings ? scenarioImpact(v['impact-scenario'], impact.modules, index, paths, issueScope === 'issue' ? issueRule : null) : [];
   const unreviewed = new Set(paths.filter(p => p.startsWith('.bdd/')));
   if (unreviewed.size) {
     for (const item of scope) {
@@ -477,7 +495,7 @@ function selectPlan(v, { repo, head, pinnedBase, issueScope, risk, staticPassed,
   if (!v.full && risk !== 'HIGH' && !problems.length) {
     if (issueScope === 'issue' && docsOnly) {
       level = 'TARGETED';
-      reason = '整單檢查，從所有模組選取本單情境';
+      reason = '整單檢查，從所有模組選取' + issueRule;
     } else if (fast) {
       level = 'FAST';
       reason = '靜態檢查通過且 Review 確認文件異動不影響行為';
@@ -493,15 +511,20 @@ function selectPlan(v, { repo, head, pinnedBase, issueScope, risk, staticPassed,
     }
   }
   const selected = [];
-  const issueTag = '@#' + v.issue;
+  // 核准清單與舊單號取聯集。缺清單時保留所有無來源情境。
+  const inScope = s => {
+    if (issueScope !== 'issue') return false;
+    const legacy = matchesLegacyIssue(s, v.issue);
+    return approved ? legacy || s.ids.some(id => approved.has(id)) : legacy !== false;
+  };
   const reviewedModules = new Map(scope.map(item => [item.module, item]));
   for (const m of index.modules) {
     if (level === 'FAST') continue;
     if (level === 'TARGETED' && !affected.has(m.name)) {
       if (issueScope === 'issue') {
         for (const f of m.features()) {
-          const scenarios = reviewableScenarios(f).filter(s => s.tags.includes(issueTag));
-          if (scenarios.length) selected.push({ module: m.name, feature: f.feature, sha256: f.sha256, scenarios, reason: '整單檢查，選取 ' + issueTag });
+          const scenarios = reviewableScenarios(f).filter(inScope);
+          if (scenarios.length) selected.push({ module: m.name, feature: f.feature, sha256: f.sha256, scenarios, reason: '整單檢查，納入' + issueRule });
         }
       }
       continue;
@@ -510,17 +533,18 @@ function selectPlan(v, { repo, head, pinnedBase, issueScope, risk, staticPassed,
     const reviewed = reviewedModules.get(m.name);
     const mappedIds = reviewed?.selection === 'mapped' ? new Set(reviewed.mappings.map(row => row.id)) : null;
     const byIssue = !reviewed && level === 'TARGETED' && v.issue && features.every(f => !f.requiresFullFeature) &&
-      features.some(f => f.scenarios.some(s => s.tags.includes(issueTag))) &&
+      (approved ? features.every(f => !paths.includes(f.feature)) && features.some(f => f.scenarios.some(inScope)) :
+        features.some(f => f.scenarios.some(s => matchesLegacyIssue(s, v.issue)))) &&
       features.some(f => f.scenarios.some(s => s.tags.includes('@core')));
     for (const f of features) {
       let picked = f.scenarios;
       if (mappedIds || byIssue) {
-        picked = picked.filter(s => s.tags.includes(issueTag) || s.tags.includes('@core') ||
+        picked = picked.filter(s => inScope(s) || s.tags.includes('@core') || (approved && s.tags.includes('@P0')) ||
           (mappedIds && (s.tags.includes('@P0') || s.ids.some(id => mappedIds.has(id)))));
         if (!picked.length) continue;
       }
       selected.push({ module: m.name, ...f, scenarios: picked,
-        reason: reviewed?.reason ?? (byIssue ? '已核對影響範圍，選取 ' + issueTag + ' 與 @core' : reason) });
+        reason: reviewed?.reason ?? (byIssue ? '已核對影響範圍，納入' + issueRule + (approved ? '、@core 與 @P0' : '與 @core') : reason) });
     }
   }
   let bddStatus = 'BLOCKED';

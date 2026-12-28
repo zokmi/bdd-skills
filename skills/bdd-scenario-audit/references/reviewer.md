@@ -25,7 +25,7 @@
 | UI 樣式 | 依工單、缺陷或設計逐項核對[樣式斷言](../../bdd-local-test/references/ui-style-verification.md)，無標籤也要查。只驗文字、遺漏外觀承諾列必修，預期缺依據列待確認。 |
 | 可判定性 | 驗證手段須能證明結果；「系統正常」列不可判定。場景大綱依例表列帶入輸入及預期，同一 ID 涵蓋多個分支時指出列或關鍵值。空表、缺欄、只有成功列等情況點名受影響分支。 |
 | 覆蓋與一致性 | 依[覆蓋清單](../../bdd-local-test/references/scenario-coverage.md)核對適用分支。檢查重複、預期互斥、一情境多事與實作落差的 `@已知缺陷`。純重構、工具、部署、migration／rollback 列工程驗證建議，保留原情境及必要的資料安全驗證。 |
-| 情境格式 | 依[Feature 規格](../../bdd-local-test/references/feature-guide.md)與[模組規格](../../bdd-local-test/references/modules.md)核對檔頭、編號、單號／手段、歸屬、資料命名及敏感資訊。撞號、遷移才讀[模組維護](../../bdd-local-test/references/module-maintenance.md)。 |
+| 情境格式 | 依[Feature 規格](../../bdd-local-test/references/feature-guide.md)與[模組規格](../../bdd-local-test/references/modules.md)核對檔頭、編號、[情境標籤](../../bdd-local-test/references/feature-guide.md#情境標籤)（新增或修改處不得列工單號）、歸屬、資料命名及敏感資訊。撞號、遷移才讀[模組維護](../../bdd-local-test/references/module-maintenance.md)。 |
 | 類型與等級 | 新增或實質修改的場景／大綱各標一個主要類型及一個[業務風險等級](../../bdd-local-test/references/scenario-levels.md)。缺標、誤標、雙類型、`@UI流程` 缺 `@UI` 或等級重複、衝突、無效列必修。未實質修改的舊情境可依斷言認列並沿用缺類型／等級的格式。無基準且影響判定時，變更狀態列待確認。 |
 
 ## 唯讀 lint

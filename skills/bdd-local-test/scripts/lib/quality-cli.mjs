@@ -243,6 +243,7 @@ export function qualityCommand(args, create) {
     'expect-head': string, 'read-preview': string, sha256: string, feature: { type: 'string', multiple: true }, section: { type: 'string', multiple: true }, check: { type: 'string', multiple: true }, 'group-unmatched': boolean,
     scenario: { type: 'string', multiple: true },
     'review-reason': string, 'static-passed': boolean, 'impact-complete': boolean, issue: string, full: boolean,
+    'issue-scenario': { type: 'string', multiple: true },
     'impact-scenario': { type: 'string', multiple: true }, 'batch-path': { type: 'string', multiple: true },
   } });
   requireUniqueReceiptOptions(tokens, ['read-preview','sha256','expect-head','preview-output','output','run-id','previous-verification','engineering-checks']);

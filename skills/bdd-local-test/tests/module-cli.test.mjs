@@ -701,7 +701,6 @@ test('module lint checks localized scenarios and reports both locations of a dup
     ['reused-id', feature, 3],
     ['duplicate-id', feature, 5],
     ['reused-id', feature, 5],
-    ['missing-issue-tag', feature, 7],
     ['missing-method-tag', feature, 7],
     ['scenario-id', feature, 9],
   ]);
@@ -729,14 +728,14 @@ test('module lint checks scenario types independently of verification methods', 
     '@OR-07 @#42 @UI流程', '場景：流程缺少驗證手段',
     '@業務邏輯 @UI流程', '場景：編號與類型都需要修正',
     '@OR-09 @#42 @樣式驗證 @API', '場景：樣式驗證誤用 API',
-    '@OR-10 @#42 @樣式驗證 @UI流程 @UI', '場景：核對字級',
+    '@OR-10 @P2 @樣式驗證 @UI流程 @UI', '場景：核對字級',
     '@OR-08 @#42 @業務邏輯 @UI流程', // Unattached tags have no scenario to classify.
   ].join('\n'));
   const index = moduleIndex(repo);
   const problems = lint(index, { retainFeatures: false });
   assert.deepEqual(problems.map(p => [p.rule, p.line]), [
     ['conflicting-scenario-types', 11], ['missing-ui-method', 13], ['missing-ui-method', 15],
-    ['scenario-id', 17], ['missing-issue-tag', 17], ['conflicting-scenario-types', 17], ['missing-ui-method', 17],
+    ['scenario-id', 17], ['conflicting-scenario-types', 17], ['missing-ui-method', 17],
     ['missing-style-ui-flow', 19],
   ]);
   assert.deepEqual(lint(index), problems);
@@ -797,7 +796,7 @@ test('tag comments and doc strings do not attach unrelated tags or allocate comm
   const [module] = moduleIndex(repo).modules;
   assert.equal(nextId(module), 'OR-06');
   const [feature] = module.features();
-  assert.deepEqual(feature.scenarios.map(row => row.tags), [['@OR-01', '@API', '@#8'], []]);
+  assert.deepEqual(feature.scenarios.map(row => row.tags), [['@OR-01', '@API'], []]);
   assert.deepEqual([...readDeclaredScenarioIds(source)], ['OR-01']);
   assert.deepEqual(feature.unindexedScenarios, [{ line: 4, ids: ['OR-05'], unattached: true }]);
   assert.equal(nextId(module), 'OR-06');
@@ -888,7 +887,7 @@ test('compact module lint round-trips ordered diagnostics and preserves exit sta
     const dir = path.join(root, name);
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'MODULE.md'), '---\nprefix: OR\npaths:\n  - src/**\n---\n');
-    fs.writeFileSync(path.join(dir, '查詢.feature'), '@OR-01\nScenario: 查詢\n');
+    fs.writeFileSync(path.join(dir, '查詢.feature'), '@OR-01 @UI流程 @業務邏輯\nScenario: 查詢\n');
   }
   fs.writeFileSync(path.join(root, 'orphan.feature'), 'Feature: Orphan\n');
   const grouped = await run('--lint', '--compact');
@@ -946,7 +945,7 @@ test('compact module lint round-trips ordered diagnostics and preserves exit sta
   fs.writeFileSync(path.join(root, 'returns', '查詢.feature'),
     Array.from({ length: 512 }, (_, i) => 'Scenario: needs an ID ' + i).join('\n'));
   assert.equal(focus('--compact'), 1);
-  const missingTags = 512 * 3; // Each heading lacks an ID, issue and method.
+  const missingTags = 512 * 2; // 每個情境各缺一個編號與驗證手段。
   assert.equal(empty.totalProblemCount, missingTags);
   assert.deepEqual(empty.outsideModules, [{ module: 'returns', problemCount: missingTags }]);
   assert.equal(empty.problemCount, 0);
@@ -1430,6 +1429,42 @@ test('reviewed file-to-scenario mappings narrow only fully covered modules', t =
   const multipleIds = plan(...mapping, '--impact-scenario', 'src/orders.js=OR-05');
   assert.deepEqual(ids(multipleIds, 'api/orders'), ['OR-01', 'OR-02', 'OR-03', 'OR-05']);
   const wholeIssue = ['--issue', '4', '--issue-scope', 'issue'];
+  const source = '.bdd/modules/api/orders/read.feature';
+  const legacy = fs.readFileSync(path.join(repo, source), 'utf8');
+  // 先固定遷移後的基準，避免 Feature 異動觸發全模組回歸而掩蓋漏測。
+  const expected = ids(plan(...wholeIssue, ...mapping), 'api/orders');
+  for (const [content, selected] of [
+    [legacy.replace(' @#4 ', ' '), expected],
+    [legacy.replaceAll(/ @#\d+/g, ''), all],
+  ]) {
+    write(source, content);
+    git('add', source);
+    git('-c', 'user.name=fixture', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'migrate tags');
+    assert.deepEqual(ids(plan(...wholeIssue, ...mapping), 'api/orders'), selected);
+    const approved = [...wholeIssue, '--issue-scenario', 'OR-04'];
+    assert.deepEqual(ids(plan(...approved), 'api/orders'), ['OR-02', 'OR-03', 'OR-04']);
+    const focused = plan(...approved, ...mapping);
+    assert.deepEqual(ids(focused, 'api/orders'), expected);
+    assert.deepEqual(ids(focused, 'api/invoices'), ['IN-01', 'IN-02', 'IN-03', 'IN-04', 'IN-05']);
+    assert.deepEqual(ids(plan(...approved, ...mapping, '--full'), 'api/orders'), all);
+    assert.throws(() => plan(...wholeIssue, '--issue-scenario', 'OR-99'), /OR-99/);
+    assert.throws(() => plan('--issue-scenario', 'OR-04'), /issue-scope/);
+    assert.deepEqual(ids(plan(...mapping), 'api/orders'), ['OR-01', 'OR-02', 'OR-03']);
+  }
+  // 無原始碼差異時，以核准清單和舊單號聯集選測，排除無關的無標籤情境。
+  git('add', 'src');
+  git('-c', 'user.name=fixture', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'reviewed handlers');
+  const incomplete = { repo, base: 'HEAD', issue: '4', 'issue-scope': 'issue', 'review-reason': 'history', 'issue-scenario': ['OR-04'] };
+  assert.throws(() => buildQualityPlan(incomplete), /impact-complete/);
+  const historic = plan(...wholeIssue, '--issue-scenario', 'OR-04', '--issue-scenario', 'OR-05');
+  assert.deepEqual(historic.issueScenarios, ['OR-04', 'OR-05']);
+  assert.deepEqual(ids(historic, 'api/orders'), ['OR-04', 'OR-05']);
+  assert.deepEqual(ids(historic, 'api/invoices'), ['IN-04']);
+  write('src/shared.js', 'shared change');
+  write('src/orders.js', 'order change');
+  write(source, legacy);
+  git('add', source);
+  git('-c', 'user.name=fixture', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'restore legacy fixture');
   assert.deepEqual(ids(plan(...wholeIssue, ...mapping), 'api/orders'), ['OR-01', 'OR-02', 'OR-03', 'OR-04']);
   assert.deepEqual(ids(plan(...wholeIssue, ...mapping.slice(0, 2)), 'api/orders'), all);
   assert.deepEqual(ids(plan(...mapping, '--full'), 'api/orders'), all);
@@ -1613,8 +1648,8 @@ test('ESM lint reports manifest, orphan, prefix and scenario tag errors', t => {
   const rules = lint(moduleIndex(root)).map(p => p.rule).sort();
   assert.deepEqual(rules, [
     'module-format', 'module-format', 'module-format', 'duplicate-prefix', 'orphan-feature',
-    'unknown-prefix', 'missing-issue-tag', 'missing-method-tag', 'unknown-prefix', 'duplicate-id',
-    'scenario-id', 'scenario-id', 'scenario-id', 'missing-issue-tag', 'missing-method-tag',
+    'unknown-prefix', 'missing-method-tag', 'unknown-prefix', 'duplicate-id',
+    'scenario-id', 'scenario-id', 'scenario-id', 'missing-method-tag',
   ].sort());
 });
 
@@ -2037,9 +2072,14 @@ test('native module queries and quality plans share the same scenario index', as
   const targeted = plan();
   assert.equal(targeted.level, 'TARGETED');
   assert.deepEqual(targeted.selected[0].scenarios, [
-    { line: 4, title: '訂單', tags: ['@OR-01', '@#8', '@API'], ids: ['OR-01'], methods: ['API'] },
-    { line: 6, title: 'core', tags: ['@OR-02', '@#1', '@core', '@DB', '@UI'], ids: ['OR-02'], methods: ['DB', 'UI'] },
+    { line: 4, title: '訂單', tags: ['@OR-01', '@API'], ids: ['OR-01'], methods: ['API'] },
+    { line: 6, title: 'core', tags: ['@OR-02', '@core', '@DB', '@UI'], ids: ['OR-02'], methods: ['DB', 'UI'] },
   ]);
+  assert.doesNotMatch(JSON.stringify(targeted.selected), /@#\d+/);
+  const original = fs.readFileSync(feature, 'utf8');
+  fs.appendFileSync(feature, '\n@OR-04 @P2 @UI流程 @UI @樣式驗證\n場景：檢查字級');
+  assert.deepEqual(plan().selected[0].scenarios.flatMap(s => s.ids), ['OR-01', 'OR-02', 'OR-04']);
+  fs.writeFileSync(feature, original);
   assert.equal(plan('--full').selected[0].scenarios.length, 3);
   const normal = (risk, options = {}) => buildQualityPlan({ repo, base: 'HEAD', 'review-reason': 'reviewed',
     'static-passed': true, 'impact-complete': true, 'review-risk': risk, ...options });

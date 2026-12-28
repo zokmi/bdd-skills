@@ -105,6 +105,14 @@ function tagTokens(line) {
   const end = line.search(/\s#/);
   return (end < 0 ? line : line.slice(0, end)).split(/\s+/);
 }
+// 舊版單號只供選測使用，避免出現在情境標籤與序列化結果。
+const legacyIssues = new WeakMap();
+
+/** 依舊版來源判斷是否符合工單，無來源時回傳 undefined。 */
+export function matchesLegacyIssue(scenario, issue) {
+  return legacyIssues.get(scenario)?.has('@#' + issue);
+}
+
 export const scenarioIds = tags => tags.filter(t => scenarioIdTag.test(t)).map(t => t.slice(1));
 const isMethodTag = tag => tag === '@UI' || tag === '@API' || tag === '@DB';
 export const scenarioMethods = tags => tags.filter(isMethodTag).map(t => t.slice(1));
@@ -178,7 +186,11 @@ function scanFeature(bytes, feature, hashFeatures, declared) {
         else if (scenarioIdTag.test(tag)) ids.push(tag.slice(1));
       }
       const rows = indexedTitle ? scenarios : unindexedScenarios;
-      rows.push({ line: lineNumber, title: title[1], tags, ids, methods });
+      const issues = new Set(tags.filter(tag => /^@#\d+$/.test(tag)));
+      if (issues.size) tags = tags.filter(tag => !issues.has(tag));
+      const scenario = { line: lineNumber, title: title[1], tags, ids, methods };
+      if (issues.size) legacyIssues.set(scenario, issues);
+      rows.push(scenario);
     } else {
       const ids = scenarioIds(tags);
       // Reserve stray IDs for number allocation without treating them as scenarios.
