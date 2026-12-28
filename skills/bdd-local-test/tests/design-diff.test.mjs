@@ -790,7 +790,17 @@ test('本機 HTML 區域驗收', { skip: !process.env.BDD_STYLE_PLAYWRIGHT }, as
     expectMatch('原稿單邊跨框同稿', await check(html, framed, host));
     const result = await check(actual, framed, host);
     expectMatch('原稿單邊跨框不同包裝', result);
+    expectMatch('反向跨框', await check(embed, { implementation: framed.prototype }, fixture('reverse-page', actual)));
+    expectMatch('原稿單邊跨框重測', await check(actual, framed, host));
+    const dot = '<div style="width:1px;height:1px;background:rgb(10,20,30)"></div>';
+    const dotted = html.replace('</main>', dot + '</main>');
+    fixture('dot', dotted);
+    const tiny = await check(dotted.replace('10,20,30', '10,20,31'), framed,
+      fixture('dot-host', embed.replace('prototype.html', 'dot.html')));
+    if (tiny.status !== 'FAIL' || !tiny.differences.some(d => d.property === 'background-color') ||
+        tiny.prototype.visualHash === tiny.implementation.visualHash) failures.push('單一像素色階未攔截');
     if (result.differences?.some(d => d.property === 'visualHash')) {
+      try {
       // 僅診斷本檔合成資料，保留第一次失敗。每個對照僅改一項，不回傳畫面內容。
       const { captureRegion } = await import('../scripts/lib/design-region.mjs');
       const images = [];
@@ -842,7 +852,26 @@ test('本機 HTML 區域驗收', { skip: !process.env.BDD_STYLE_PLAYWRIGHT }, as
         fixture('control', control);
         const url = fixture('control-host', embed.replace('prototype.html', 'control.html'));
         const probe = await check(control.replace(title, wrapped), framed, url);
-        failures.push(name + '=' + probe.status + '/' + probe.differences.map(d => d.property).join(','));
+        failures.push(name + '=' + probe.status + '/' + (probe.differences ?? []).map(d => d.property).join(','));
+      }
+      } catch { failures.push('像素診斷中斷'); }
+      // PR 診斷限定合成原稿，絕不以其他啟動設定的成功取代原失敗。
+      const { chromium } = await import(process.env.BDD_STYLE_PLAYWRIGHT);
+      for (const args of [
+        [], ['--disable-skia-runtime-opts'], ['--disable-gpu'], ['--disable-gpu-rasterization'],
+        ['--disable-gpu-compositing'], ['--disable-font-subpixel-positioning'], ['--disable-partial-raster'],
+        ['--force-color-profile=srgb'], ['--disable-skia-runtime-opts', '--disable-gpu'],
+        ['--disable-skia-runtime-opts', '--disable-font-subpixel-positioning'],
+      ]) {
+        const label = args.join('+') || '原設定';
+        let alternate;
+        try {
+          alternate = await chromium.launch({ channel: 'chrome', chromiumSandbox: true, args: ['--disable-lcd-text', ...args] });
+          const urls = { prototype: host, implementation: fixture('alternative', actual) };
+          const trial = await compareDesign(alternate, [{ ...spec, ...framed }], urls);
+          failures.push(label + '=' + trial.status);
+        } catch { failures.push(label + '=無法診斷'); }
+        finally { await alternate?.close(); }
       }
     }
     assert.deepEqual(failures, [], failures.join('；'));
