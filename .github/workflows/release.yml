@@ -161,6 +161,9 @@ jobs:
             --chrome-path "$PROGRAMFILES/Google/Chrome/Application/chrome.exe" \
             --output-dir "$RUNNER_TEMP/bdd-live-results"
 
+      - name: Require every design test with Chrome and no skips
+        run: node tools/check-design-tests.mjs "$RUNNER_TEMP/bdd-playwright-cli/node_modules/@playwright/cli/playwright-cli.js"
+
   release:
     if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     needs: [revision, verify, verify-internal-cli]

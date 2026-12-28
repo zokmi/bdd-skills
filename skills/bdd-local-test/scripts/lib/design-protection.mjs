@@ -76,12 +76,13 @@ export function publishImages(directory, index, row, images) {
   const created = [];
   try {
     for (const side of ['prototype', 'implementation']) {
-      const path = join(directory, index + '-' + side + '.png');
+      const name = index + '-' + side + '.png';
+      const path = join(directory, name);
       const bytes = images[side];
       const fd = openSync(path, 'wx', 0o600);
       created.push(path);
       try { writeFileSync(fd, bytes); } finally { closeSync(fd); }
-      row[side].screenshot = path;
+      row[side].screenshot = name;
       row[side].screenshotHash = digest(bytes);
     }
   } catch (error) {

@@ -8,6 +8,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { residentSession, openResidentSession, residentLaunchOptions, guardedFallback, fallbackWorkers } from '../scripts/lib/resident-cli.mjs';
 import { assertUiPage, captureEvidence } from '../scripts/lib/evidence-screenshot.mjs';
+import { maskLocator } from './evidence-mask-fixture.mjs';
 import { residentJobScope } from '../scripts/lib/resident-job.mjs';
 import { compileWindowsTool } from '../scripts/lib/windows-compiler.mjs';
 
@@ -778,11 +779,11 @@ test('靜態截圖只在完整穩定的範圍裁切，漂移不發布也不重�
     }
     const locator={
       first(){return this;}, filter(){return this;}, count:()=>0, isVisible:()=>true,
-      elementHandle:()=>handle, screenshot:save,
+      scrollIntoViewIfNeeded(){}, elementHandle:()=>handle, screenshot:save,
     };
     const page={url:()=>url,context:()=>({pages:()=>[1]}),
-      locator:selector=>selector.startsWith('css=.mask') || selector.includes('input[')
-        ? {...locator,selector:selector.slice(4),or(){return this;},isVisible:()=>!(mode==='postMask' && shots)} : locator,
+      locator:selector=>selectors.includes(selector.slice(4)) || selector.startsWith('css=.mask, ')
+        ? { ...maskLocator({ visible: () => !(mode === 'postMask' && shots) }), selector: selector.slice(4) } : locator,
       viewportSize:()=>({width:100,height:100}),screenshot:save};
     const session={async run(cmd,source) {
       return {result:JSON.stringify(await vm.runInNewContext('('+source+')')(page))};
@@ -819,10 +820,10 @@ test('單次取證前後核對目標與匿名狀態，主機核實失敗不能�
       url: () => mode === 'url' || (mode === 'after' && captured) ? url + '/changed' : url,
       context: () => ({ pages: () => mode === 'extra' ? [1,2] : [1] }),
       locator(selector) {
+        if (selector === 'css=.mask') return maskLocator({ visible: () => mode !== 'mask' });
         return {
-          filter() { return this; }, first() { return this; },
-          isVisible() { return selector === 'css=.mask' ? mode !== 'mask' : mode !== 'hidden'; },
-          count() { return mode === 'member' ? 1 : 0; },
+          isVisible: () => mode !== 'hidden',
+          count: () => Number(mode === 'member'),
         };
       },
       screenshot(opts) {

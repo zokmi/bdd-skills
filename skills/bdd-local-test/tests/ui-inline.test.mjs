@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { runUiScenarios } from '../scripts/lib/ui-batch.mjs';
+import { maskLocator } from './evidence-mask-fixture.mjs';
 import { createUiPreparation, finishUiPreparation, acknowledgeUiAgent } from '../scripts/lib/ui-preparation.mjs';
 
 /** 在隔離的假頁面執行實際產生的命令，記錄重設、點擊及取證。 */
@@ -31,6 +32,7 @@ function fixture(t, mode = 'ok') {
       return mode === 'storage' ? 1 : 0;
     },
     locator(selector) {
+      if (selector === 'css=.user') return maskLocator({ visible: () => mode !== 'hidden' });
       return {
         isVisible() { return mode !== 'hidden'; },
         count() {

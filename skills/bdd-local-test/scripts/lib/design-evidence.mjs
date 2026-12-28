@@ -1,5 +1,5 @@
 import { readFileSync, lstatSync } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { digest, safeAddress } from './design-protection.mjs';
 
@@ -35,9 +35,12 @@ export function verifyCapture(row, index, urls, folder) {
     const address = safeAddress(urls[row.id][side] ?? urls[side]);
     if (captured.entryHash !== digest(address.href) || captured.sourceHash !== sourceHash(address) ||
         captured.entrySource !== (urls[row.id][side] ? 'id' : 'default')) return 'stale-evidence';
-    const file = join(resolve(folder), index + '-' + side + '.png');
-    if (!lstatSync(folder).isDirectory() || !lstatSync(file).isFile() ||
-        basename(captured.screenshot) !== basename(file) || captured.screenshotHash !== digest(readFileSync(file))) {
+    const name = index + '-' + side + '.png';
+    const file = join(resolve(folder), name);
+    // 舊版只接受與本輪完整預期路徑逐字相同的絕對路徑，不採信報告自帶的目錄。
+    if ((captured.screenshot !== name && captured.screenshot !== file) ||
+        !lstatSync(folder).isDirectory() || !lstatSync(file).isFile() ||
+        captured.screenshotHash !== digest(readFileSync(file))) {
       return 'missing-evidence';
     }
   }

@@ -12,6 +12,7 @@ import { captureEvidence } from '../scripts/lib/evidence-screenshot.mjs';
 import { sourceFiles } from '../scripts/lib/archive-pack.mjs';
 import { maskCommand } from '../scripts/lib/mask-evidence.mjs';
 import { archiveCommandJson } from './archive-command-fixture.mjs';
+import { maskLocator } from './evidence-mask-fixture.mjs';
 import { compactGitignoreResult, ensureGitignore } from '../scripts/lib/gitignore.mjs';
 import { resolveNewOutput } from '../scripts/lib/write-new-file.mjs';
 import { copyEmptyGitDir } from './empty-git-fixture.mjs';
@@ -265,14 +266,11 @@ test('CLI evidence capture applies locator masks and saves only the requested We
     locator(selector) {
       return {
         selector,
-        or(other) { assert.equal(other.selector, 'css=.avatar'); return this; },
-        filter({ visible }) { assert.equal(visible, true); return this; },
-        first() { return this; },
-        /** 記錄核對時已完成的截圖數，區分截圖前後。 */
-        async isVisible() {
-          checksAtCaptureCount.push(rendered.length);
-          return selector === 'css=[data-pii]';
-        },
+        ...maskLocator({
+          visible: () => selector === 'css=[data-pii]',
+          checked: () => checksAtCaptureCount.push([selector, rendered.length]),
+        }),
+        scrollIntoViewIfNeeded() { assert.equal(selector, 'css=#summary'); },
         screenshot: async options => {
           assert.equal(selector, 'css=#summary');
           assert.equal(options.type, 'webp');
@@ -295,7 +293,9 @@ test('CLI evidence capture applies locator masks and saves only the requested We
   } };
   assert.deepEqual(await captureEvidence(session, root, { filename, target: '#summary' }), { filename, type: 'webp' });
   assert.equal(rendered.length, 1);
-  assert.deepEqual(checksAtCaptureCount, [0, 1]);
+  assert.deepEqual(checksAtCaptureCount, [
+    ['css=[data-pii]', 0], ['css=.avatar', 0], ['css=[data-pii]', 1], ['css=.avatar', 1],
+  ]);
   assert.deepEqual(fs.readdirSync(output), ['IC-05_結帳.webp']);
   await assert.rejects(captureEvidence(session, root, { filename, target: '#summary' }), /already exists/);
   assert.equal(rendered.length, 1);
@@ -305,10 +305,7 @@ test('截圖後遮罩消失時拒絕發布、清除暫存且不重拍', async t 
   const { root, output } = screenshotFixture(t);
   const filename = '.bdd/run/evidence/IC-06.png';
   let captures = 0;
-  const mask = {
-    or() { return this; }, filter() { return this; }, first() { return this; },
-    isVisible: async () => captures === 0,
-  };
+  const mask = maskLocator({ visible: () => captures === 0 });
   const page = {
     locator: () => mask,
     screenshot({ path: stagedPath }) {
@@ -327,12 +324,12 @@ test('CLI evidence capture leaves no file when masks do not match or capture fai
   const { root, output } = screenshotFixture(t);
   const filename = '.bdd/run/evidence/IC-06.png';
   const page = {
-    locator: () => ({ or() { return this; }, filter() { return this; }, first() { return this; }, isVisible: async () => false }),
+    locator: () => maskLocator({ visible: () => false }),
     screenshot: async () => assert.fail('screenshot taken without a visible mask'),
   };
   const session = { run: async (_, code) => vm.runInNewContext(`(${code})`)(page) };
   await assert.rejects(captureEvidence(session, root, { filename }), /No configured screenshot mask is visible/);
-  page.locator = () => ({ or() { return this; }, filter() { return this; }, first() { return this; }, isVisible: async () => true });
+  page.locator = () => maskLocator();
   page.screenshot = async ({ path: stagedPath, type }) => {
     assert.equal(type, 'png');
     fs.writeFileSync(stagedPath, 'partial');
@@ -358,7 +355,7 @@ test('full-page PNG capture preserves a competing file when publication falls ba
   const { root, output } = screenshotFixture(t);
   const filename = '.bdd/run/evidence/full.png';
   const png = Buffer.from('89504e470d0a1a0a0000000d', 'hex');
-  const visible = { or() { return this; }, filter() { return this; }, first() { return this; }, isVisible: () => true };
+  const visible = maskLocator();
   const page = {
     locator: () => visible,
     screenshot(options) {

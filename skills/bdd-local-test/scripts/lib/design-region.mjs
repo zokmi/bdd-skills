@@ -4,7 +4,7 @@ import { sourceHash } from './design-evidence.mjs';
 import { assertSafeFields, digest, protectText, restrictNetwork, safeAddress } from './design-protection.mjs';
 
 /** 在瀏覽器內僅讀取可見節點，略過無內容、無外觀的結構包裝。 */
-function snapshot(root, { exclusions, properties, publicText, masks }) {
+function snapshot(root, { exclusions, properties, publicText, masks, bodyViewport }) {
   const origin = root.getBoundingClientRect();
   if (window !== window.top && (origin.left < 0 || origin.top < 0 ||
       origin.right > document.documentElement.clientWidth || origin.bottom > document.documentElement.clientHeight ||
@@ -12,7 +12,7 @@ function snapshot(root, { exclusions, properties, publicText, masks }) {
   /** 區域截圖不涵蓋方框外的內容，含公開文字，不能以區域內的比對結果放行。 */
   function requireInside(box) {
     if (box.width && box.height && (box.left < origin.left || box.top < origin.top ||
-      box.right > origin.right || box.bottom > origin.bottom)) throw Error();
+      box.right > origin.right || box.bottom > origin.bottom)) throw Error('區域越界');
   }
   const elements = [];
   const ignored = new Map();
@@ -86,6 +86,10 @@ function snapshot(root, { exclusions, properties, publicText, masks }) {
     if (node.matches('input:not([type=checkbox]):not([type=radio]),textarea')) state.push(node.value ? 'value' : 'placeholder');
     if (node.matches('input[type=checkbox],input[type=radio]')) state.push('checked=' + node.checked, 'mixed=' + node.indeterminate);
     if (node.matches(':disabled')) state.push('disabled');
+    if (node.readOnly && (node.matches('textarea') || (node.matches('input') &&
+        ['text', 'search', 'tel', 'url', 'email', 'password', 'date', 'month', 'week', 'time', 'datetime-local', 'number'].includes(node.type)))) {
+      state.push('readonly');
+    }
     if (node.matches('details[open]')) state.push('open');
     if (node.matches('select')) state.push('selected=' + [...node.selectedOptions].map(option => option.index).join(','));
     for (const name of ['aria-expanded', 'aria-checked', 'aria-selected', 'aria-pressed', 'aria-disabled']) {
@@ -94,7 +98,49 @@ function snapshot(root, { exclusions, properties, publicText, masks }) {
       if (!['true', 'false', 'mixed'].includes(value)) throw Error();
       state.push(name + '=' + value);
     }
+    // 缺省及 false 代表未啟用。只接受已知列舉，避免把任意屬性內容帶出頁面。
+    for (const [name, allowed] of [['aria-readonly', ['true']],
+      ['aria-current', ['true', 'page', 'step', 'location', 'date', 'time']],
+      ['aria-invalid', ['true', 'grammar', 'spelling']]]) {
+      const value = node.getAttribute(name)?.trim().toLowerCase();
+      if (!value || value === 'false') continue;
+      if (!allowed.includes(value)) throw Error();
+      state.push(name + '=' + value);
+    }
     return state.join('|');
+  }
+
+  /** 無框節點本身無法用 checkVisibility 判斷，改由最近的有框祖先核對整條透明度鏈。 */
+  function visibleContainer(node) {
+    let parent = node.parentElement;
+    while (parent && getComputedStyle(parent).display === 'contents') parent = parent.parentElement;
+    return parent?.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+  }
+
+  /** 字行須與所有實際裁切祖先有交集。外框有邊框不代表內容區有高度。 */
+  function requireUnclippedText(node, box) {
+    if (!box.width || !box.height) return;
+    let { left, top, right, bottom } = box;
+    for (let parent = node; parent; parent = parent.parentElement) {
+      const css = getComputedStyle(parent);
+      const paint = /\b(paint|strict|content)\b/.test(css.contain) || css.contentVisibility === 'auto';
+      if (css.display === 'contents' || css.display === 'inline' ||
+          (!paint && css.overflowX === 'visible' && css.overflowY === 'visible')) continue;
+      // regionBounds 已用視窗邊界確認鎖定軸。傳播到視窗的 body 不再用自身盒子裁切。
+      if (parent === document.documentElement || (parent === document.body && bodyViewport)) continue;
+      const rect = parent.getBoundingClientRect();
+      if (paint || css.overflowX !== 'visible') {
+        const x = rect.left + parent.clientLeft;
+        left = Math.max(left, x);
+        right = Math.min(right, x + parent.clientWidth);
+      }
+      if (paint || css.overflowY !== 'visible') {
+        const y = rect.top + parent.clientTop;
+        top = Math.max(top, y);
+        bottom = Math.min(bottom, y + parent.clientHeight);
+      }
+      if (left >= right || top >= bottom) throw Error('字行遭裁切');
+    }
   }
 
   /** 使用區域內相對定位，不把 class、網址或 id 當作跨頁識別。 */
@@ -107,14 +153,19 @@ function snapshot(root, { exclusions, properties, publicText, masks }) {
     if (node.shadowRoot) throw Error();
     if (css.display === 'none') return;
     if (visible) requireInside(rect);
-    if (css.display !== 'none' && css.visibility === 'visible') {
+    // 無自身方框的中性包裝仍可量測字行。不能略過角色；私密文字仍須另通過完整遮罩檢查。
+    const contents = css.display === 'contents' && css.visibility === 'visible' &&
+      node.matches('span,div') && !node.matches('[role],[aria-label],[tabindex]') && !controlState(node);
+    if (css.visibility === 'visible') {
       for (const child of node.childNodes) {
         if (child.nodeType !== 3 || !child.textContent.trim()) continue;
+        if (contents && !visibleContainer(node)) throw Error();
         const range = document.createRange();
         range.selectNodeContents(child);
         for (const box of range.getClientRects()) {
-          if (!visible && box.width && box.height) throw Error();
+          if (!visible && !contents && box.width && box.height) throw Error('字行容器遭裁切或隱藏');
           requireInside(box);
+          requireUnclippedText(node, box);
         }
       }
     }
@@ -197,12 +248,21 @@ function snapshot(root, { exclusions, properties, publicText, masks }) {
       if (excluded || graphic || node.matches('select,textarea,input')) return;
     }
     // 依 DOM 順序穿插量測文字與元素。區塊、控制項和排版子項各自分段。
-    const boundary = tag === 'br' || !['inline', 'contents'].includes(css.display) || elements.at(-1)?.locator === locator;
+    const inlineText = css.display === 'inline-block' && !node.childElementCount && css.position === 'static' &&
+      css.verticalAlign === 'baseline' && css.transform === 'none';
+    // flex 會把行內子項轉成區塊。只把無裝飾的純文字子項視為可銜接的字行。
+    const flexText = node !== root && css.display === 'block' && !node.childElementCount &&
+      css.position === 'static' && css.transform === 'none' && getComputedStyle(node.parentElement).display.endsWith('flex');
+    const boundary = tag === 'br' || (!inlineText && !flexText && !['inline', 'contents'].includes(css.display)) ||
+      elements.at(-1)?.locator === locator;
     if (boundary) current = null;
     let index = 0;
     for (const child of node.childNodes) {
       if (child.nodeType === 1) visit(child, locator + ' > :nth-child(' + (++index) + ')', depth);
-      if (visible && child.nodeType === 3) measureText(child, css, locator, depth);
+      if (child.nodeType === 3 && (visible || contents ||
+          (css.display === 'inline' && css.visibility === 'visible' && !child.textContent.trim()))) {
+        measureText(child, css, locator, depth, flexText || css.display.endsWith('flex'));
+      }
     }
     if (boundary) current = null;
   }
@@ -224,14 +284,27 @@ function snapshot(root, { exclusions, properties, publicText, masks }) {
     return style;
   }
 
+  /** 單節點內與跨標籤的空白採相同排版規則。折行或零字級造成的零寬間隔不影響可見文字。 */
+  function renderedText(child, range) {
+    return child.textContent.replace(/\s+/g, (space, index) => {
+      range.setStart(child, index);
+      range.setEnd(child, index + space.length);
+      return [...range.getClientRects()].some(box => box.width > 0 && box.height > 0) ? ' ' : '';
+    });
+  }
+
   /** 裸文字與中性包裝共用 Range，連續同樣式片段取聯集。跨節點遮罩涵蓋共同祖先。 */
-  function measureText(child, css, locator, depth) {
+  function measureText(child, css, locator, depth, flexText) {
     const range = document.createRange();
     const raw = child.textContent;
+    // 文案及遮罩依來源正規化，另存算繪空白，禁止折行後借用不同文案的公開資格。
     const value = raw.replace(/\s+/g, ' ');
+    const painted = renderedText(child, range);
     if (!value.trim()) {
-      // 自動折行處的可折疊空白可能沒有寬度，仍須與單一文字節點中的空格一致。
-      if (current) current.space = true;
+      if (current && value) {
+        current.space = true;
+        current.visibleSpace ||= !!painted;
+      }
       return;
     }
     // 只取首尾可見字元之間的方框，片段間仍以實際排版間隔和像素摘要驗證空白。
@@ -243,13 +316,21 @@ function snapshot(root, { exclusions, properties, publicText, masks }) {
     const style = textStyle(parent, css);
     const signature = JSON.stringify(style);
     const hidden = privateNodes.some(n => parent.contains(n) || n.contains(parent));
+    // 無框文字即使併入鄰近字行也不可借用祖先方框宣稱遮罩成功。
+    if (css.display === 'contents' && (hidden || !publicText.includes(value.trim()))) throw Error();
     const x = rect.x - origin.x, y = rect.y - origin.y;
-    if (current && current.item === elements.at(-1) && current.signature === signature) {
+    const previous = current?.item.box;
+    const adjacent = previous && previous.y === y && previous.height === rect.height && previous.x + previous.width === x;
+    if (current && current.item === elements.at(-1) && current.signature === signature &&
+        (!(flexText || current.flexText) || adjacent)) {
       const { item } = current;
       const left = Math.min(x, item.box.x), top = Math.min(y, item.box.y);
       item.box = { x: left, y: top, width: Math.max(x + rect.width, item.box.x + item.box.width) - left,
         height: Math.max(y + rect.height, item.box.y + item.box.height) - top };
       item.text += (current.space || value.startsWith(' ') ? ' ' : '') + value.trim();
+      item.painted += (current.visibleSpace || painted.startsWith(' ') ? ' ' : '') + painted.trim();
+      current.visibleSpace = painted.endsWith(' ');
+      item.fragments.push(value.trim());
       current.space = value.endsWith(' ');
       current.hidden ||= hidden;
       while (locator !== item.locator && !locator.startsWith(item.locator + ' > ')) {
@@ -258,12 +339,12 @@ function snapshot(root, { exclusions, properties, publicText, masks }) {
       item.masked = current.hidden || !publicText.includes(item.text);
       return;
     }
-    const item = { role: 'text', text: value.trim(), control: '', graphic: false,
+    const item = { role: 'text', text: value.trim(), painted: painted.trim(), fragments: [value.trim()], control: '', graphic: false,
       masked: hidden || !publicText.includes(value.trim()), layoutOnly: false, excluded: false,
       locator, level: 0, depth, order: elements.length,
       box: { x, y, width: rect.width, height: rect.height }, style };
     elements.push(item);
-    current = { item, signature, hidden, space: value.endsWith(' ') };
+    current = { item, signature, hidden, flexText, space: value.endsWith(' '), visibleSpace: painted.endsWith(' ') };
   }
   visit(root, ':scope', 0);
   if (ignored.size || !elements.some(e => e.text || e.excluded || e.control || e.graphic ||
@@ -326,8 +407,9 @@ function rejectOverlap(root) {
   if (root.localName === 'iframe') {
     for (let n = root; n; n = n.parentElement) {
       const css = getComputedStyle(n);
+      if (css.clip !== 'auto' || css.clipPath !== 'none') throw Error('框架裁切範圍無法確認');
       if (css.transform !== 'none' || css.scale !== 'none' || css.rotate !== 'none' ||
-          css.clipPath !== 'none' || css.perspective !== 'none' || css.zoom !== '1' ||
+          css.perspective !== 'none' || css.zoom !== '1' ||
           css.offsetPath !== 'none' || css.filter !== 'none') throw Error();
     }
   }
@@ -376,6 +458,11 @@ async function measure(region, options, key) {
   await region.evaluate(rejectOverlap);
   const result = await region.evaluate(snapshot, options);
   for (const item of result.elements) {
+    // 原始片段不入證據；僅用於已確認改字後的差異歸類。
+    if (item.fragments) {
+      item.fragments = item.fragments.map(value => privateDigest('fragment:' + value, key));
+      item.painted = privateDigest('painted:' + item.painted, key);
+    }
     if (item.excluded) item.style.excludedStyle = privateDigest(item.style.excludedStyle, key);
     for (const name of ['font-family', 'list-style-type']) {
       item.style[name] = privateDigest(item.style[name], key);
@@ -437,6 +524,125 @@ async function masksFor(region, selectors, elements) {
   return masks;
 }
 
+/** 由內而外定位，框架外只核對投影後的區域。截圖後只複查，不再移動。 */
+function regionBounds(root, { position, child }) {
+  const html = document.documentElement, body = document.body;
+  const style = getComputedStyle(html);
+  const quirks = document.compatMode === 'BackCompat';
+  const view = quirks && body ? body : html;
+  /** 僅查詢捲動狀態不等同於尺寸包含，仍須核對 body 傳播到視窗的鎖定軸。 */
+  const uncontained = css => css.contain === 'none' && css.contentVisibility === 'visible' &&
+    !css.containerType.split(' ').some(type => type === 'size' || type === 'inline-size');
+  const bodyViewport = !!body && style.overflowX === 'visible' && style.overflowY === 'visible' &&
+    uncontained(style) && uncontained(getComputedStyle(body));
+  const viewportStyle = bodyViewport ? getComputedStyle(body) : style;
+  const overflow = [viewportStyle.overflowX, viewportStyle.overflowY];
+  const embedded = window !== window.top;
+  if (child && (!root.matches('iframe') ||
+      !root.checkVisibility({ opacityProperty: true, visibilityProperty: true }))) throw Error('框架不可見');
+
+  /** 框內座標以內容區為原點，不包含 iframe 的外框與內距。 */
+  function targetBox() {
+    const rect = root.getBoundingClientRect();
+    if (!child) return rect;
+    const css = getComputedStyle(root);
+    const x = rect.left + root.clientLeft + parseFloat(css.paddingLeft);
+    const y = rect.top + root.clientTop + parseFloat(css.paddingTop);
+    return { left: x + child.left, top: y + child.top, right: x + child.right, bottom: y + child.bottom };
+  }
+
+  /** 預留邊框與捲軸，保留小數。怪異模式的 body.clientHeight 表示視窗而非內容盒。 */
+  function bounds(node, css) {
+    if (node === html) return { left: 0, top: 0, right: view.clientWidth, bottom: view.clientHeight };
+    const rect = node.getBoundingClientRect();
+    const bodyBox = quirks && node === body;
+    return {
+      left: rect.left + node.clientLeft, top: rect.top + node.clientTop,
+      right: rect.right - (bodyBox ? parseFloat(css.borderRightWidth) : node.offsetWidth - node.clientWidth - node.clientLeft),
+      bottom: rect.bottom - (bodyBox ? parseFloat(css.borderBottomWidth) : node.offsetHeight - node.clientHeight - node.clientTop),
+    };
+  }
+
+  const layers = [];
+  const locks = [];
+  let fixed = getComputedStyle(root).position === 'fixed';
+  for (let node = root.parentElement ?? html; node; node = node.parentElement) {
+    const viewport = node === html;
+    if (bodyViewport && node === body) continue;
+    const css = getComputedStyle(viewport && bodyViewport ? body : node);
+    fixed ||= css.position === 'fixed';
+    if (!viewport && ['inline', 'contents'].includes(css.display)) continue;
+    const paint = /\b(paint|strict|content)\b/.test(css.contain) || css.contentVisibility === 'auto';
+    if (!viewport && !paint && css.overflowX === 'visible' && css.overflowY === 'visible') continue;
+    const frame = bounds(node, css);
+    /** 每軸分開處理。只有使用者能捲動的軸可以重新定位。 */
+    function axis(overflow, offset) {
+      const scroll = ['auto', 'scroll'].includes(overflow) || (viewport && overflow === 'visible');
+      const clip = viewport || paint || overflow !== 'visible';
+      if (clip && !scroll) locks.push([overflow, offset]);
+      return { scroll, clip };
+    }
+    layers.push({ node, viewport, frame,
+      x: axis(css.overflowX, viewport ? window.scrollX : node.scrollLeft),
+      y: axis(css.overflowY, viewport ? window.scrollY : node.scrollTop) });
+  }
+
+  /** 可捲動容器若部分伸出鎖定的外框，只在剩餘可見區域內定位。 */
+  function delta(index, axis, start, end, area) {
+    if (!position || !layers[index][axis].scroll) return 0;
+    let low = layers[index].frame[start], high = layers[index].frame[end];
+    for (let i = index + 1; i < layers.length; i++) {
+      const outer = layers[i];
+      if (outer[axis].scroll) break;
+      if (!outer[axis].clip) continue;
+      low = Math.max(low, outer.frame[start]);
+      high = Math.min(high, outer.frame[end]);
+    }
+    if (area[start] >= low && area[end] <= high) return 0;
+    return (area[start] + area[end] - low - high) / 2;
+  }
+
+  /** 只有一般頁面可拍超出視窗的長區域，且仍須位於可捲動的文件範圍內。 */
+  function check(layer, axis, start, end, offset, extent) {
+    if (!layer[axis].clip) return;
+    const low = axis === 'x' ? layer.frame.left : layer.frame.top;
+    const high = axis === 'x' ? layer.frame.right : layer.frame.bottom;
+    if (![start, end, low, high].every(Number.isFinite) || start >= end) throw Error('區域越界');
+    if (start >= low && end <= high) return;
+    if (!embedded && !fixed && layer.viewport && layer[axis].scroll && start + offset >= 0) {
+      const oversized = end - start > high - low;
+      if (oversized && end + offset <= extent) return;
+      // scrollWidth / scrollHeight 僅回傳整數。只在可捲文件末端用同一單位核對可達性，
+      // 不改變量測方框，不套用於裁切容器，也不替樣式或位置比較增設容差。
+      const atEnd = start >= low && offset + high === extent;
+      if (extent > high - low && (oversized || atEnd) && Math.round(end + offset) === extent) return;
+    }
+    throw Error('區域遭裁切');
+  }
+
+  for (const [i, layer] of layers.entries()) {
+    const area = targetBox();
+    const left = delta(i, 'x', 'left', 'right', area);
+    const top = delta(i, 'y', 'top', 'bottom', area);
+    if (left || top) (layer.viewport ? window : layer.node).scrollBy({ left, top, behavior: 'instant' });
+    const box = targetBox();
+    check(layer, 'x', box.left, box.right, window.scrollX, view.scrollWidth);
+    check(layer, 'y', box.top, box.bottom, window.scrollY, view.scrollHeight);
+  }
+  const { left, top, right, bottom } = targetBox();
+  return { bodyViewport, overflow, locks, area: embedded ? { left, top, right, bottom } : null };
+}
+
+/** 框內須在原視窗，框外可捲動至目標。兩層均檢查，且不把頁面文字帶回。 */
+async function checkRegion(region, host, position) {
+  const inner = await region.evaluate(regionBounds, { position: position && !host });
+  if (!host) return { inner };
+  if (!inner.area) throw Error('框架區域無法定位');
+  const outer = await host.evaluate(regionBounds, { position, child: inner.area });
+  await host.evaluate(rejectOverlap);
+  return { inner, outer };
+}
+
 /** 兩側各使用全新隔離環境。遮罩截圖前後重查狀態與原始量測，拒絕漂移且不得重拍。 */
 export async function captureRegion(browser, url, target, viewport, exclusions, publicText, key, withImage) {
   const address = safeAddress(url);
@@ -457,9 +663,11 @@ export async function captureRegion(browser, url, target, viewport, exclusions, 
     await frame.locator(target.ready).waitFor({ state: 'visible' });
     const region = frame.locator(target.region);
     await region.waitFor({ state: 'visible' });
-    if (target.frame) await page.locator(target.frame).evaluate(rejectOverlap);
+    const host = target.frame ? page.locator(target.frame) : null;
     const options = { exclusions, properties, publicText, masks: target.masks ?? [] };
     await ready(page, frame, target);
+    const initial = await checkRegion(region, host, true);
+    options.bodyViewport = initial.inner.bodyViewport;
     const result = await measure(region, options, key);
     if (failed || result.viewport.width !== viewport.width || result.viewport.height !== viewport.height) throw Error();
     // 量測未涵蓋的渲染差異也不可通過。只在記憶體摘要，核准的動態文字另以定位遮罩。
@@ -474,7 +682,7 @@ export async function captureRegion(browser, url, target, viewport, exclusions, 
       if (!isDeepStrictEqual(result, await measure(region, options, key))) throw Error();
     }
     await ready(page, frame, target);
-    if (target.frame) await page.locator(target.frame).evaluate(rejectOverlap);
+    if (!isDeepStrictEqual(initial, await checkRegion(region, host, false))) throw Error('視窗裁切條件改變');
     if (failed || sourceHash(address) !== hash) throw Error();
     return { image, pixels, data: { region: target.region, frame: target.frame, sourceHash: hash, visualHash,
       entryHash: digest(address.href), ...result } };

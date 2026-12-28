@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -13,7 +13,8 @@ const controls = '<button>全部</button><button>有效</button>';
 const html = '<!doctype html><meta charset=utf-8><style>section{display:flex;gap:8px}button{font-size:16px;border:1px solid red}</style>' +
   '<main class="done">' + title + '<section>' + controls + '</section><span>12</span></main>';
 
-test('本機 HTML 區域驗收', { skip: !process.env.BDD_STYLE_PLAYWRIGHT }, async t => {
+/** 每組共用本機 HTML 產生器，瀏覽器與暫存目錄在該組結束時釋放。 */
+async function htmlFixture(t) {
   const { chromium } = await import(process.env.BDD_STYLE_PLAYWRIGHT);
   const browser = await chromium.launch({ channel: 'chrome', args: ['--disable-lcd-text'] });
   const root = mkdtempSync(join(tmpdir(), 'design-'));
@@ -24,6 +25,177 @@ test('本機 HTML 區域驗收', { skip: !process.env.BDD_STYLE_PLAYWRIGHT }, as
     writeFileSync(file, body);
     return pathToFileURL(file).href;
   }
+  return { browser, fixture, root };
+}
+
+test('捲動定位矩陣：區域', { skip: !process.env.BDD_STYLE_PLAYWRIGHT }, async t => {
+  const { browser, fixture } = await htmlFixture(t);
+  const { captureRegion } = await import('../scripts/lib/design-region.mjs');
+  const label = '<div class="mark">清單</div>';
+  const spacer = '<div style="height:780px"></div>';
+  const region = '<main>' + label + '</main>';
+  const tall = '<main>' + label + spacer + '<div>可選條件</div></main>';
+  const scroller = '<section>' + spacer + region + '</section>';
+  const card = '<article>' + scroller + '</article>';
+  const inner = 'section{height:160px;overflow:auto}';
+  const fractional = 'article{overflow:hidden;width:180.375px}main{width:100%;height:32.375px}';
+  for (const [name, rules, markup, allowed] of [
+    ['文件末端小數行高', '.mark{line-height:32.375px}', spacer + region, true],
+    ['文件末端小數進位', '.mark{line-height:32.625px}', spacer + region, true],
+    ['長區域末端小數行高', '.mark{line-height:32.375px}', tall, true],
+    ['水平文件末端小數寬度', 'main{margin-left:960px;width:180.375px}', region, true],
+    ['超寬區域末端小數寬度', 'main{width:960.375px}', region, true],
+    ['雙軸文件末端小數', 'main{margin-left:960px;width:180.375px}.mark{line-height:32.375px}', spacer + region, true],
+    ['小數鎖定不可超出', 'body{overflow:hidden}main{margin-top:568px}.mark{line-height:32.375px}', region, false],
+    ['固定定位小數越界', 'main{position:fixed;top:568px}.mark{line-height:32.375px}', spacer + region, false],
+    ['固定定位越界一像素', 'main{position:fixed;top:569px}', spacer + region, false],
+    ['固定定位水平越界一像素', 'main{position:fixed;left:621px}', region, false],
+    ['鎖定文件末端越界一像素', 'html{overflow:hidden}main{margin-top:569px}', region, false],
+    ['根繪製包含裁切', 'html{contain:paint;height:200px}', spacer + region, false],
+    ['根繪製包含可見', 'html{contain:paint;height:200px}', region, true],
+    ['鎖定主體只設捲動狀態容器', 'body{container-type:scroll-state;overflow:hidden}', spacer + region, false],
+    ['可捲視窗負座標', 'main{margin-left:-10px}', region, false],
+    ['可捲視窗上緣越界', 'main{position:relative;top:-8px}', region, false],
+    ['視窗外固定目標', 'main{position:fixed;top:810px}', region, false],
+    ['固定目標可見', 'main{position:fixed;top:20px}', region, true],
+    ['繪製包含裁切', 'section{height:160px;contain:paint}', scroller, false],
+    ['繪製包含可見', 'section{height:160px;contain:paint}', '<section>' + region + '</section>', true],
+    ['內層部分伸出鎖定視窗仍可捲入', 'body{overflow:hidden}section{height:600px;overflow:auto}',
+      '<div style="height:100px"></div><section><div style="height:540px"></div>' + region + spacer + '</section>', true],
+    ['內層部分伸出且已無捲動空間', 'body{overflow:hidden}section{height:600px;overflow:auto}',
+      '<div style="height:100px"></div><section><div style="height:540px"></div>' + region + '</section>', false],
+    ['反向捲動至開頭', inner, '<section>' + region + spacer +
+      '</section><script>document.querySelector("section").scrollTop=600</script>', true],
+    ['怪異模式鎖定主體', 'html{overflow:auto}body{height:120px;overflow:hidden}', spacer + region, false],
+    ['鎖定主體首屏', 'body{overflow:hidden}', region, true],
+    ['鎖定主體垂直', 'body{overflow:hidden}', spacer + region, false],
+    ['鎖定主體水平', 'body{overflow-x:hidden}main{margin-left:960px}', region, false],
+    ['鎖定主體超高區域', 'body{overflow:hidden}', tall, false],
+    ['主體只鎖水平方向', 'body{overflow-x:hidden}', spacer + region, true],
+    ['鎖定根元素', 'html{overflow:hidden}', spacer + region, false],
+    ['根元素禁止裁切外瀏覽', 'html{overflow:clip}', spacer + region, false],
+    ['主體禁止裁切外瀏覽', 'body{overflow:clip}', spacer + region, false],
+    ['鎖定視窗內層可捲動', 'html,body{height:100%}body{overflow:hidden}' + inner, scroller, true],
+    ['鎖定根元素內層可捲動', 'html{overflow:hidden}' + inner, scroller, true],
+    ['鎖定視窗外的內層容器', 'body{overflow:hidden}' + inner, spacer + scroller, false],
+    ['鎖定卡片內層可捲動', 'article{height:160px;overflow:hidden}' + inner, card, true],
+    ['裁切卡片內層可捲動', 'article{height:160px;overflow:clip}' + inner, card, true],
+    ['鎖定卡片雙層捲動', 'article{height:160px;overflow:hidden}' + inner,
+      '<article><section>' + spacer + scroller + '</section></article>', true],
+    ['鎖定卡片水平捲動', 'article{width:280px;overflow:hidden}section{overflow:auto}main{margin-left:850px}',
+      '<article><section>' + region + '</section></article>', true],
+    ['外層可捲內層隱藏', 'article{height:160px;overflow:auto}section{height:120px;overflow:hidden}', card, false],
+    ['外層鎖定內層仍越界', 'article{height:120px;overflow:hidden}' + inner,
+      '<article>' + spacer + scroller + '</article>', false],
+    ['小數外框', fractional, '<article>' + region + '</article>', true],
+    ['小數外框含邊框', fractional + 'article{border:1px solid}', '<article>' + region + '</article>', true],
+    ['小數行高', 'article{overflow:hidden}.mark{line-height:32.375px}', '<article>' + region + '</article>', true],
+    ['小數外框實際溢出', fractional + 'article{height:32px}', '<article>' + region + '</article>', false],
+    ['超出左側不可達', 'body{overflow:hidden}main{margin-left:-1px}', region, false],
+    ['首屏對照', 'html{overflow-y:scroll}', region, true],
+    ['一般首屏外', '', spacer + region, true],
+    ['強制垂直捲軸', 'html{overflow-y:scroll}', spacer + region, true],
+    ['水平隱藏使垂直自動', 'html{overflow-x:hidden}', spacer + region, true],
+    ['水平捲動', 'html{overflow-x:auto}main{margin-left:960px}', region, true],
+    ['根元素超高區域', 'html{overflow:auto}', tall, true],
+    ['傳播至視窗的主體', 'html,body{height:100%}body{overflow:auto}', spacer + region, true],
+    ['主體傳播與超高區域', 'html,body{height:100%}body{overflow:auto}', tall, true],
+    ['內層自動', 'section{height:160px;overflow:auto}', scroller, true],
+    ['視窗與內層', 'html{overflow-y:scroll}section{height:160px;overflow:scroll}', spacer + scroller, true],
+    ['雙層容器', 'section{height:160px;overflow:auto}', '<section>' + spacer + scroller + '</section>', true],
+    ['主體獨立捲動', 'html{overflow:auto}body{height:150px;overflow:auto}', spacer + region, true],
+    ['主體確實裁切', 'html{overflow:auto}body{height:100px;overflow:hidden}', spacer + region, false],
+    ['主體不可捲動', 'html{overflow:auto}body{height:100px;overflow:clip}', spacer + region, false],
+    ['內層隱藏', 'section{height:160px;overflow:hidden}', scroller, false],
+    ['內層裁切', 'section{height:160px;overflow:clip}', scroller, false],
+    ['內層無法容納整區', 'section{height:160px;overflow:auto}', '<section>' + tall + '</section>', false],
+    ['區域內子項仍不可見', 'section{height:160px;overflow:auto}', '<main>' + scroller.replaceAll('main', 'div') + '</main>', false],
+    ['首屏外另有零高裁切', 'html{overflow:auto}.mark{height:0;overflow:hidden}', spacer +
+      '<main>' + label + '<div style="height:60px"></div></main>', false],
+  ]) {
+    await t.test('區域捲動：' + name, async () => {
+      const page = fixture('scroll', (name.startsWith('怪異模式') ? '' : '<!doctype html>') +
+        '<meta charset=utf-8><style>body{margin:0}main{width:180px}' +
+        '.mark{line-height:32px}' + rules + '</style>' + markup);
+      // 原圖、遮罩圖及截圖後的重測均須成功，不能只依首次量測放行。
+      const task = captureRegion(browser, page, { region: 'main', ready: 'main', masks: ['.mark'] },
+        spec.viewport, [], spec.publicText, 'fixture', true);
+      if (!allowed) return assert.rejects(task, /裁切|區域越界/);
+      const { data, pixels, image } = await task;
+      assert.ok(data.elements.some(e => e.masked && e.text.startsWith('hmac:')));
+      assert.ok(!JSON.stringify(data).includes('清單'));
+      assert.ok(image.length && pixels.length && !image.equals(pixels));
+      if (markup === tall) assert.ok(data.elements.some(e => e.text === '可選條件'));
+    });
+  }
+});
+
+test('捲動定位矩陣：框架', { skip: !process.env.BDD_STYLE_PLAYWRIGHT }, async t => {
+  const { browser, fixture, root } = await htmlFixture(t);
+  const { compareDesign } = await import('../scripts/lib/design-diff.mjs');
+  const { captureRegion } = await import('../scripts/lib/design-region.mjs');
+  const target = { ...side, frame: 'iframe', masks: ['.mark'] };
+  const design = { ...spec, prototype: target, implementation: target };
+  const spacer = '<div style="height:100px"></div>';
+  const frame = '<iframe width="800" height="600" src="inside.html"></iframe>';
+  const carrier = '<section>' + spacer + frame + '</section>';
+  const locked = 'body{overflow:hidden}';
+  for (const [name, rules, markup, allowed, y = 520, x = 0, innerStyle = ''] of [
+    ['怪異模式可見', 'html{overflow:auto}body{height:180px;overflow:hidden}', frame, true, 50],
+    ['舊式框架裁切', 'iframe{position:absolute;clip:rect(0,100px,80px,0)}', frame, false],
+    ['舊式祖先裁切', 'section{position:absolute;clip:rect(0,160px,100px,0)}', carrier, false],
+    ['絕對定位無裁切', 'iframe{position:absolute;clip:auto}', frame, true, 50],
+    ['鎖定主體下緣', locked, spacer + frame, false],
+    ['鎖定根元素下緣', 'html{overflow:hidden}', spacer + frame, false],
+    ['鎖定主體右緣', locked + 'iframe{margin-left:150px}', frame, false, 80, 600],
+    ['負座標無法捲入', 'iframe{margin-left:-90px}', frame, false],
+    ['鎖定視窗只裁掉框外空白', locked, spacer + frame, true, 64],
+    ['鎖定視窗保留預設邊距與框線', locked + 'body{margin:8px}iframe{border:2px solid}', frame, true, 32],
+    ['框線和內距推過下緣', locked + 'iframe{border:3px solid;padding:6px}', frame, false, 562],
+    ['一般視窗捲動', '', spacer + frame, true],
+    ['外層水平捲動', 'iframe{margin-left:160px}', frame, true, 100, 600],
+    ['外層隱藏', 'section{overflow:hidden;height:600px}', carrier, false],
+    ['外層裁切', 'section{overflow:clip;height:600px}', carrier, false],
+    ['外層部分裁切', 'section{overflow:hidden;height:640px}', carrier, false],
+    ['外層繪製包含', 'section{contain:paint;height:600px}', carrier, false],
+    ['外層不可見', 'iframe{opacity:0}', frame, false],
+    ['外層可捲', 'section{height:280px;overflow:auto}', carrier, true],
+    ['外層鎖定內層可捲', locked + 'section{height:280px;overflow:auto}', carrier, true],
+    ['框內區域溢出', '', frame, false, 590],
+    ['框內區域鎖定', '', frame, false, 320, 0, 'html{overflow:auto}body{height:240px;overflow:hidden}'],
+    ['框內區域超過繪製包含範圍', '', frame, false, 320, 0, 'body{height:200px;contain:paint}'],
+    ['外層怪異模式裁切', 'html{overflow:auto}body{height:180px;overflow:hidden}', frame, false],
+    ['僅原型被裁', locked, spacer + frame, false],
+    ['僅實作被裁', locked, spacer + frame, false],
+  ]) {
+    await t.test('框架可見性：' + name, async () => {
+      fixture('inside', '<!doctype html><meta charset=utf-8><style>body{margin:0}' + innerStyle +
+        'main{position:relative;left:' + x + 'px;top:' + y + 'px;width:120px;line-height:32px}</style>' +
+        '<main class="done"><div class="mark">清單</div></main>');
+      const base = '<meta charset=utf-8><style>body{margin:0}iframe{display:block;border:0}';
+      const outer = fixture('outer', (name.includes('怪異模式') ? '' : '<!doctype html>') + base + rules + '</style>' + markup);
+      const visible = fixture('visible', '<!doctype html>' + base + '</style>' + frame);
+      const output = mkdtempSync(join(root, 'capture-'));
+      const { results: [row] } = await compareDesign(browser, [design], {
+        prototype: name === '僅實作被裁' ? visible : outer,
+        implementation: name === '僅原型被裁' ? visible : outer,
+      }, output);
+      assert.equal(row.status, allowed ? 'PASS' : 'INCOMPLETE', row.error);
+      assert.equal(readdirSync(output).length, allowed ? 2 : 0);
+      if (allowed) assert.ok(row.prototype.screenshotHash && row.implementation.screenshotHash);
+      else {
+        assert.ok(!row.prototype && !row.implementation);
+        assert.match(row.error, name === '僅實作被裁' ? /^implementation/ : /^prototype/);
+        // 報告只保留側別，另查原始擷取錯誤，避免載入失敗等無關原因讓反例通過。
+        await assert.rejects(captureRegion(browser, outer, target, spec.viewport, [], spec.publicText, 'fixture', true),
+          /裁切|區域越界|框架不可見/);
+      }
+    });
+  }
+});
+
+test('本機 HTML 區域驗收', { skip: !process.env.BDD_STYLE_PLAYWRIGHT }, async t => {
+  const { browser, fixture, root } = await htmlFixture(t);
   const prototype = fixture('prototype', html);
   const { compareDesign } = await import('../scripts/lib/design-diff.mjs');
   /** 使用相同設定比對單一畫面。 */
@@ -181,13 +353,110 @@ test('本機 HTML 區域驗收', { skip: !process.env.BDD_STYLE_PLAYWRIGHT }, as
     }
     for (const wrapped of [true, false]) {
       const report = await check(matrix(wrapped), {}, fixture('matrix', matrix(!wrapped)));
-      assert.equal(report.status, 'PASS', JSON.stringify(report.differences.slice(0, 2)));
+      assert.equal(report.status, 'PASS', JSON.stringify({ wrapped, error: report.error,
+        differences: report.differences.slice(0, 2) }));
     }
   });
   /** 獨立量測含文字控制項，保留另一段文字以驗證配對範圍。 */
   async function textCase(before, after, changes = {}) {
     const page = '<!doctype html><meta charset=utf-8><main class="done" style="padding:16px"><div>其他</div>';
     return check(page + after + '</main>', changes, fixture('text-case', page + before + '</main>'));
+  }
+  // 區塊沒有 row 角色時，刪列或插列會讓另一列的同名項占用原本座標。
+  for (const [layout, style] of [['一般', ''], ['彈性', 'display:flex'],
+    ['格線', 'display:grid;grid-template-columns:60px 80px']]) {
+    /** 以固定列高建立沒有可依賴的 DOM 身分的列表。 */
+    function rows(labels, shift = 0) {
+      return '<div style="height:' + shift + 'px"></div>' + [...labels].map(label =>
+        '<div style="' + style + '"><span style="display:inline-block;width:60px">' + label +
+        '</span><button style="height:32px;width:80px">編輯</button></div>').join('');
+    }
+    const all = rows('甲乙丙');
+    for (const [name, a, b] of [['相同', all, all], ['換序', all, rows('乙甲丙')],
+      ['刪首', all, rows('乙丙')], ['刪中', all, rows('甲丙')], ['插首', rows('乙丙'), all],
+      ['插中', rows('甲丙'), all], ['下移', all, rows('甲乙丙', 32)], ['上移', rows('甲乙丙', 32), all]]) {
+      await t.test('無語意列：' + layout + name, async () => {
+        const result = await textCase(a, b);
+        assert.equal(result.status === 'PASS', name === '相同', result.error);
+        assert.ok(result.prototype && result.implementation, result.error);
+        assert.equal(result.differences.some(d => d.kind === '順序不同'), name === '換序');
+        if (name.startsWith('刪')) assert.ok(result.differences.some(d => d.kind === '缺少'));
+        if (name.startsWith('插')) assert.ok(result.differences.some(d => d.kind === '多出'));
+      });
+    }
+  }
+  const ink = '<span style="display:contents">清單</span>';
+  const visibleInk = '<div>' + ink + '</div>';
+  // 即使內層裁掉文字，原字行仍在截圖區域內，避免由外層越界檢查代為攔截。
+  const reserve = '<div style="height:64px"></div>';
+  for (const [name, style, body = ink] of [
+    ['零高', 'height:0;overflow:hidden'], ['零寬', 'width:0;overflow:hidden'],
+    ['零高裁切', 'height:0;overflow:clip'], ['零寬自動', 'width:0;overflow:auto'],
+    ['有邊框無內容高度', 'height:0;overflow:hidden;border:1px solid'],
+    ['跨層', 'height:0;overflow:hidden', '<div>' + ink + '</div>'],
+    ['多層無框', 'width:0;overflow:clip', '<div style="display:contents">' + ink + '</div>'],
+    ['一般文字', 'height:0;overflow:hidden', '<span>清單</span>'],
+    ['非零完全裁切', 'height:10px;overflow:hidden', '<div style="margin:0;height:18px"></div>' + ink],
+  ]) {
+    const clipped = '<div style="' + style + '">' + body + '</div>';
+    await t.test('文字裁切：' + name, async () => {
+      const result = await textCase(clipped + reserve, clipped + reserve);
+      assert.equal(result.status, 'INCOMPLETE');
+      assert.ok(!result.prototype && !result.implementation);
+    });
+  }
+  for (const [name, a, b, expected] of [
+    ['只裁原型', '<div style="height:0;overflow:hidden">' + ink + '</div>', visibleInk, 'INCOMPLETE'],
+    ['只裁實作', visibleInk, '<div style="width:0;overflow:clip">' + ink + '</div>', 'INCOMPLETE'],
+    ['足夠空間', '<div style="height:48px;overflow:hidden">' + ink + '</div>', null, 'PASS'],
+    ['零高可溢出', '<div style="height:0;overflow:visible">' + ink + '</div><div style="height:40px"></div>', null, 'PASS'],
+  ]) {
+    await t.test('文字裁切：' + name, async () => {
+      const result = await textCase(a + reserve, (b ?? a) + reserve);
+      assert.equal(result.status, expected, result.error);
+      if (expected === 'PASS') assert.ok(result.prototype.elements.some(e => e.text === '清單'));
+      else assert.ok(!result.prototype && !result.implementation);
+    });
+  }
+  const inlineParts = '<div><span style="display:inline-block">總數</span><span style="display:inline-block">12</span></div>';
+  const flexParts = inlineParts.replace('<div>', '<div style="display:flex">');
+  for (const [name, a, b, same] of [
+    ['行內對彈性', inlineParts, flexParts, true], ['彈性對行內', flexParts, inlineParts, true],
+    ['一般文字對彈性', '<div>總數12</div>', flexParts, true],
+    ['多片段', inlineParts.replace('12', '1</span><span style="display:inline-block">2'),
+      flexParts.replace('12', '1</span><span style="display:inline-block">2'), true],
+    ['間距', inlineParts, flexParts.replace('display:flex', 'display:flex;gap:8px'), false],
+    ['字色', flexParts, flexParts.replace('inline-block">12', 'inline-block;color:red">12'), false],
+    ['換序', inlineParts, flexParts.replace('總數', 'temp').replace('12', '總數').replace('temp', '12'), false],
+    ['換行', inlineParts, flexParts.replace('display:flex', 'display:flex;flex-direction:column'), false],
+    ['改字', inlineParts, flexParts.replace('12', '13'), false],
+    ['改角色', inlineParts, flexParts.replace('<span', '<span role="heading"'), false],
+  ]) {
+    await t.test('文字等效：' + name, async () => {
+      const result = await textCase(a, b);
+      assert.equal(result.status === 'PASS', same, result.error);
+      assert.ok(result.prototype && result.implementation);
+      if (same) assert.equal(result.prototype.visualHash, result.implementation.visualHash);
+      if (name === '改字') assert.ok(result.differences.some(d => d.kind === '文字不同'));
+      if (name === '換序') assert.ok(result.differences.some(d => d.kind === '順序不同'));
+    });
+  }
+  const swatch = '<div style="background:blue;width:16px;height:10px"></div>';
+  for (const [name, width, before, after, changed] of [
+    ['折行空白', '2em', '說明內容', '<span>說明</span> <span>內容</span>', false],
+    ['折行反向', '2em', '<span>說明</span> <span>內容</span>', '說明內容', false],
+    ['可見空白', '20em', '說明內容', '說明 內容', true],
+    ['文字實變', '2em', '說明內容', '說明 項目', true],
+    ['可見不斷行空格', '20em', '說明內容', '說明&nbsp;內容', true],
+  ]) {
+    await t.test('字行局部證據：' + name, async () => {
+      const open = '<div style="width:' + width + '">';
+      const result = await textCase(open + before + '</div>' + swatch,
+        open + after + '</div>' + swatch.replace('blue', 'red'));
+      assert.equal(result.status, 'FAIL', result.error);
+      assert.ok(result.differences.some(d => d.property === 'background-color'));
+      assert.equal(result.differences.some(d => d.kind === '文字不同'), changed);
+    });
   }
   for (const tag of ['button', 'h2']) {
     await t.test('字行平移與子項限制 ' + tag, async () => {
@@ -282,6 +551,188 @@ test('本機 HTML 區域驗收', { skip: !process.env.BDD_STYLE_PLAYWRIGHT }, as
     const exact = { tolerance: { x: 0, y: 0 } };
     assert.equal((await textCase(button, button, exact)).status, 'PASS');
     assert.equal((await textCase(button, button.replace('width:', 'position:relative;left:1px;width:'), exact)).status, 'FAIL');
+  });
+  // 上一版審查剩餘的誤報。畫面等價要雙向比較，且同批驗證真差異仍會被攔截。
+  for (const [name, style, before, after] of [
+    ['中文折行', 'width:2em', '說明內容', '<span>說明</span> <span>內容</span>'],
+    ['折行空格獨立包裝', 'width:3em', '說明 內容', '<span>說明</span><span> </span><span>內容</span>'],
+    ['英文折行巢狀空格', 'font-family:monospace;width:5ch', 'save items', 'save<span><span> </span></span>items'],
+    ['零字級間隔', 'font-size:0', '<span style="font-size:16px">甲</span><span style="font-size:16px">乙</span>',
+      '<span style="font-size:16px">甲</span> <span style="font-size:16px">乙</span>'],
+    ['可見空格包裝', '', '說明 內容', '說明<span> </span>內容'],
+    ['內嵌區塊', '', '說明內容', '說明<span style="display:inline-block">內容</span>'],
+    ['無框公開文字', '', '清單', '<span style="display:contents">清單</span>'],
+  ]) {
+    await t.test('後續審查：' + name, async () => {
+      const a = '<div style="' + style + '">' + before + '</div>';
+      const b = '<div style="' + style + '">' + after + '</div>';
+      for (const [from, to] of [[a, b], [b, a]]) assert.equal((await textCase(from, to)).status, 'PASS');
+      assert.notEqual((await textCase(a, b.replace(/內容|items|乙|清單/, '異動'))).status, 'PASS');
+    });
+  }
+  for (const [name, a, b] of [
+    ['可見空白', '甲 乙', '甲乙'],
+    ['保留空白', '<pre>甲  乙</pre>', '<pre>甲 乙</pre>'],
+    ['內嵌邊框', '甲乙', '甲<span style="display:inline-block;border:1px solid">乙</span>'],
+    ['內外距', '<div style="padding-left:10px">甲</div>', '<div style="margin-left:10px">甲</div>'],
+    ['無框改色', '清單', '<span style="display:contents;color:red">清單</span>'],
+    ['裁切輔助語意', '<button>甲</button>',
+      '<button>甲<span style="position:absolute;width:1px;height:1px;clip:rect(0,0,0,0);overflow:hidden">乙</span></button>'],
+  ]) {
+    await t.test('後續審查：保留差異 ' + name, async () => {
+      assert.notEqual((await textCase(a, b)).status, 'PASS');
+    });
+  }
+  await t.test('後續審查：同名按鈕改寬推動相鄰項', async () => {
+    const a = '<button style="width:100px">編輯</button>'.repeat(2);
+    const b = a.replace('100px', '120px');
+    for (const [from, to] of [[a, b], [b, a]]) {
+      const result = await textCase(from, to);
+      assert.equal(result.status, 'FAIL');
+      assert.ok(result.differences.some(d => d.property === 'width'));
+      assert.ok(result.differences.some(d => d.property === 'x'));
+      assert.ok(!result.differences.some(d => d.kind === '順序不同'));
+    }
+  });
+  for (const [name, markup, attribute] of [
+    ['輸入唯讀', '<input>', 'readonly'], ['多行唯讀', '<textarea></textarea>', 'readonly'],
+    ['語意唯讀', '<input>', 'aria-readonly="true"'], ['目前頁', '<a href="x">甲</a>', 'aria-current="page"'],
+    ['目前步驟', '<a href="x">甲</a>', 'aria-current="step"'], ['無效值', '<input>', 'aria-invalid="true"'],
+    ['拼字', '<input>', 'aria-invalid="spelling"'], ['語法', '<input>', 'aria-invalid="grammar"'],
+  ]) {
+    await t.test('後續審查：核對' + name, async () => {
+      const result = await textCase(markup, markup.replace('>', ' ' + attribute + '>'));
+      assert.equal(result.status, 'FAIL');
+      assert.ok(result.differences.some(d => d.kind === '狀態不同'));
+    });
+  }
+  await t.test('後續審查：ARIA 預設與不可信值', async () => {
+    assert.equal((await textCase('<input>', '<input aria-invalid="false" aria-current="false" aria-readonly="false">')).status, 'PASS');
+    for (const name of ['aria-readonly', 'aria-current', 'aria-invalid']) {
+      const result = await textCase('<input>', '<input ' + name + '="untrusted-value">');
+      assert.equal(result.status, 'INCOMPLETE');
+      assert.ok(!JSON.stringify(result).includes('untrusted-value'));
+    }
+  });
+  for (const [kind, labels] of [['重複', ['甲', '乙', '甲']], ['順序不同', ['乙', '甲']],
+    ['缺少', ['甲']], ['多出', ['甲', '乙', '丙']], ['文字不同', ['甲', '丙']]]) {
+    await t.test('後續審查：相鄰片段' + kind, async () => {
+      const parts = values => values.map(value => '<span>' + value + '</span>').join('');
+      const result = await textCase(parts(['甲', '乙']), parts(labels));
+      assert.equal(result.status, 'FAIL');
+      assert.ok(result.differences.some(d => d.kind === kind));
+      assert.doesNotMatch(JSON.stringify(result), /[甲乙丙]/);
+    });
+  }
+  for (const gap of ['&nbsp;', '&#x3000;']) {
+    await t.test('組合邊界：跨標籤空白 ' + gap, async () => {
+      const a = ('<div>甲' + gap + '乙</div>').repeat(3);
+      const b = '<div><span>甲</span>' + gap + '<span>乙</span></div>' +
+        '<div><span>甲' + gap + '</span>乙</div><div>甲<span>' + gap + '乙</span></div>';
+      for (const [from, to] of [[a, b], [b, a]]) assert.equal((await textCase(from, to)).status, 'PASS');
+      assert.notEqual((await textCase(a, b.replaceAll(gap, ''))).status, 'PASS');
+    });
+  }
+  const wide = '<p style="font-family:monospace;width:200px">save items</p>';
+  const narrow = wide.replace('200px', '5ch');
+  const approved = { publicText: ['save items'] };
+  await t.test('折行契約：只改寬度不要報改字', async () => {
+    const result = await textCase(wide, narrow, approved);
+    assert.ok(result.differences.some(d => d.property === 'width'));
+    assert.ok(!result.differences.some(d => d.kind === '文字不同'));
+  });
+  for (const [name, markup] of [['公開', narrow], ['無框', narrow.replace('save items', '<span style="display:contents">save items</span>')],
+    ['拆分', narrow.replace('save items', '<span>save</span><span> </span><span>items</span>')]]) {
+    await t.test('折行契約：' + name + '核對原始公開文案', async () => {
+      const result = await textCase(markup, markup, approved);
+      assert.equal(result.status, 'PASS');
+      assert.ok(result.prototype.elements.some(e => !e.masked && e.text === 'save items'));
+    });
+  }
+  await t.test('折行契約：零寬間隔不得借用另一段公開資格', async () => {
+    const result = await textCase(narrow, narrow, { publicText: ['saveitems'] });
+    assert.equal(result.status, 'PASS');
+    assert.doesNotMatch(JSON.stringify(result), /save ?items/);
+    for (const data of [result.prototype, result.implementation]) {
+      assert.ok(data.elements.some(e => e.masked && e.text.startsWith('hmac:') && e.locator.includes(':nth-child(2)')));
+    }
+  });
+  await t.test('折行契約：行高較小的公開字行可安全截圖', async () => {
+    const body = '<main class="done" style="padding:16px"><span class="private">私密</span>' +
+      narrow.replace('5ch', '5ch;line-height:1') + '</main>';
+    const target = { ...side, masks: ['.private'] };
+    const report = await compareDesign(browser, [{ ...spec, ...approved, prototype: target, implementation: target }],
+      { prototype: fixture('wrap-a', body), implementation: fixture('wrap-b', body) }, mkdtempSync(join(root, 'wrapped-')));
+    assert.equal(report.status, 'PASS');
+    assert.ok(report.results[0].implementation.elements.some(e => !e.masked && e.text === 'save items'));
+  });
+  const publicSpan = '<span style="display:contents">清單</span>';
+  for (const [layout, item] of [['單層', publicSpan],
+    ['多層', '<div style="display:contents">' + publicSpan + '</div>'],
+    ['隔層', '<div>' + publicSpan + '</div>']]) {
+    const shown = '<div>' + item + '</div>';
+    const hidden = '<div style="opacity:0">' + item + '</div>';
+    for (const [state, a, b] of [['兩側透明', hidden, hidden], ['原型透明', hidden, shown],
+      ['實作透明', shown, hidden], ['兩側可見', shown, shown]]) {
+      await t.test('無框可見性：' + layout + state, async () => {
+        const result = await textCase(a, b);
+        if (state === '兩側可見') {
+          assert.equal(result.status, 'PASS', result.error);
+          for (const data of [result.prototype, result.implementation]) {
+            assert.ok(data.elements.some(e => !e.masked && e.text === '清單'));
+          }
+        } else {
+          assert.equal(result.status, 'INCOMPLETE');
+          assert.ok(!result.prototype && !result.implementation);
+        }
+      });
+    }
+  }
+  const adjacent = publicSpan + '私密';
+  const nested = '<span style="display:contents">清單<span>私密</span></span>';
+  for (const [name, a, b] of [['相鄰', adjacent, adjacent], ['內嵌', nested, nested],
+    ['原型內嵌', nested, adjacent], ['實作內嵌', adjacent, nested]]) {
+    await t.test('混合遮罩：' + name, async () => {
+      // 上方色塊為必填的手動遮罩，與下方唯一的私密文字分離。
+      const page = '<!doctype html><meta charset=utf-8><main class="done" style="padding:16px;background:white">' +
+        '<div class="anchor" style="width:20px;height:12px;background:blue"></div>';
+      const target = { ...side, masks: ['.anchor'] };
+      const output = mkdtempSync(join(root, 'mixed-'));
+      const report = await compareDesign(browser, [{ ...spec, prototype: target, implementation: target }],
+        { prototype: fixture('mixed-a', page + a + '</main>'), implementation: fixture('mixed-b', page + b + '</main>') }, output);
+      assert.doesNotMatch(JSON.stringify(report), /私密/);
+      if (name !== '相鄰') {
+        assert.equal(report.status, 'INCOMPLETE');
+        assert.deepEqual(readdirSync(output), []);
+        return;
+      }
+      assert.equal(report.status, 'PASS', report.results[0].error);
+      const viewer = await browser.newPage();
+      try {
+        for (const data of [report.results[0].prototype, report.results[0].implementation]) {
+          const line = data.elements.find(e => e.masked && e.text.startsWith('hmac:'));
+          assert.ok(line);
+          const png = readFileSync(join(output, data.screenshot), 'base64');
+          const black = await viewer.evaluate(async ({ png, box }) => {
+            const img = new Image();
+            img.src = 'data:image/png;base64,' + png;
+            await img.decode();
+            const canvas = document.createElement('canvas');
+            canvas.width = img.width;
+            canvas.height = img.height;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0);
+            const x = Math.ceil(box.x), y = Math.ceil(box.y);
+            const w = Math.floor(box.x + box.width) - x, h = Math.floor(box.y + box.height) - y;
+            return w > 0 && h > 0 && ctx.getImageData(x, y, w, h).data.every((v, i) => v === (i % 4 === 3 ? 255 : 0));
+          }, { png, box: line.box });
+          assert.ok(black);
+        }
+      } finally { await viewer.close(); }
+    });
+  }
+  await t.test('後續審查：同文拆合不能誤報增減', async () => {
+    assert.equal((await textCase('甲乙', '<span>甲</span><span>乙</span>')).status, 'PASS');
   });
   await t.test('中性包裝仍須驗字色和改字', async () => {
     for (const label of ['新增', '<div style="color:red">全部</div>']) {

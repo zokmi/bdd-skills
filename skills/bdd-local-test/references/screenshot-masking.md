@@ -30,7 +30,9 @@
 node "<skill 目錄>/scripts/bdd.mjs" cli-screenshot --session "<本輪 session 名稱>" --filename ".bdd/123-結帳/evidence/R2_IC-05_結帳結果.png" --target "#checkout-result"
 ```
 
-至少一個遮罩 selector 匹配可見元素才會存檔。`--target` 截取指定區塊，省略時截取 viewport，也可用 `--full-page` 截取整頁。預設使用 CSS 像素，`--scale device` 可保存裝置解析度。CLI 不在 PATH 時，用 `--cli-path "<playwright-cli.js 絕對路徑>"` 指定。證據使用新的 PNG 或 WebP 檔名，需要座標補遮罩時使用 PNG。
+一般取證允許互斥選擇器，至少一項須可見。頂層逗號分項核對，含原先零筆的項目。先固定遮罩節點，再捲動定位目標並量測。節點更換、重排，或截圖前後視窗捲動量、遮罩位置或尺寸改變時，清除暫存、不發布、不重拍。瞬時變化及手動截圖仍須人工複查。設計比對另依[設計指引](design-check.md)要求每項唯一可見。
+
+`--target` 截取指定區塊，省略時截取 viewport，也可用 `--full-page` 截取整頁。預設使用 CSS 像素，`--scale device` 可保存裝置解析度。CLI 不在 PATH 時，用 `--cli-path "<playwright-cli.js 絕對路徑>"` 指定。證據使用新的 PNG 或 WebP 檔名，需要座標補遮罩時使用 PNG。
 
 個別頁面缺少適用的共用 selector 時，在同一 session 用 `run-code` 於截圖當下遮蓋該頁所有個資欄位。以下選擇器與輸出路徑須換成本輪實值，Windows 路徑使用 `/`。
 

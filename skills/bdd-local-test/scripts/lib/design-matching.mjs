@@ -43,13 +43,28 @@ function isWrapper(element) {
     ['top', 'right', 'bottom', 'left'].every(side => style['border-' + side + '-width'] === '0px');
 }
 
+/** 同名按鈕被前一顆寬度變化推動時，兩邊須有已配對的同列錨點且間距不變。 */
+function followsResize(a, b, pairs, parents) {
+  if (a.role !== 'button' || a.box.y !== b.box.y || a.box.width !== b.box.width || a.box.height !== b.box.height ||
+      !parents.get(a) || !parents.get(b) || pairs.get(parents.get(a)) !== parents.get(b)) return false;
+  for (const [from, to] of pairs) {
+    if (from.role !== 'button' || parents.get(from) !== parents.get(a) || parents.get(to) !== parents.get(b) ||
+        from.box.y !== a.box.y || to.box.y !== b.box.y || from.box.x !== to.box.x ||
+        from.box.width === to.box.width) continue;
+    const gap = a.box.x - from.box.x - from.box.width;
+    if (gap >= 0 && gap === b.box.x - to.box.x - to.box.width) return true;
+  }
+  return false;
+}
+
 /** 同文優先，再比對改字。每輪只採認雙向唯一，不以順序猜測同位元素。 */
 function pairElements(left, right, tolerance) {
   const expected = new Set(left), actual = new Set(right), pairs = new Map();
   // 容器只借用已去識別的後代文字消歧，不重複回報相同字行，也不以 DOM 路徑配對。
-  const labels = new Map(), parents = new Map();
+  const labels = new Map(), parents = new Map(), repeated = new Set();
   for (const list of [left, right]) {
     const stack = [];
+    const first = new Map();
     for (const [index, item] of list.entries()) {
       while (stack.length && stack.at(-1).depth >= item.depth) stack.pop();
       parents.set(item, stack.at(-1));
@@ -59,14 +74,35 @@ function pairElements(left, right, tolerance) {
         if (list[i].text) parts.push(list[i].text);
       }
       labels.set(item, JSON.stringify(parts));
+      const key = item.role + ':' + labels.get(item);
+      if (first.has(key)) {
+        repeated.add(first.get(key));
+        repeated.add(item);
+      } else first.set(key, item);
     }
+  }
+  /** 比對重複項時，無語意的透明排版層不改變歸屬。 */
+  function ownerOf(item) {
+    let owner = parents.get(item);
+    while (owner && isWrapper(owner)) owner = parents.get(owner);
+    return owner;
   }
   for (const strict of [true, false]) {
     for (const a of expected) {
       const b = uniqueMatch(a, actual, strict, tolerance, labels);
       if (!b || uniqueMatch(b, expected, strict, tolerance, labels) !== a) continue;
-      if (!strict && ['x', 'y'].some(key => Math.abs(a.box[key] - b.box[key]) > (tolerance[key] ?? 0)) &&
-          (left.filter(e => e.role === a.role).length > 1 || right.filter(e => e.role === b.role).length > 1)) continue;
+      // 擷取順序是父層在前。刪列時不能越過未配對的列，借用共同祖先去配對同座標的下一列。
+      if (!a.excluded && (repeated.has(a) || repeated.has(b))) {
+        const x = ownerOf(a), y = ownerOf(b);
+        if ((x || y) && (!x || !y || pairs.get(x) !== y)) continue;
+      }
+      const moved = ['x', 'y'].some(key => Math.abs(a.box[key] - b.box[key]) > (tolerance[key] ?? 0));
+      if (moved && !a.excluded) {
+        // 配對池縮小後只剩一對，不代表原本重複的標籤已有唯一對應。
+        if (strict && (repeated.has(a) || repeated.has(b)) && !followsResize(a, b, pairs, parents)) continue;
+        if (!strict && (left.filter(e => e.role === a.role).length > 1 ||
+            right.filter(e => e.role === b.role).length > 1)) continue;
+      }
       pairs.set(a, b);
       expected.delete(a);
       actual.delete(b);
@@ -80,6 +116,8 @@ function pairElements(left, right, tolerance) {
     if (a.role === 'text') continue;
     const from = remainingText(expected, a), to = remainingText(actual, b);
     if (from.length !== 1 || to.length !== 1) continue;
+    if (from[0].text === to[0].text && (remainingText(left, a).length !== 1 ||
+        remainingText(right, b).length !== 1)) continue;
     pairs.set(from[0], to[0]);
     expected.delete(from[0]);
     actual.delete(to[0]);
@@ -90,7 +128,19 @@ function pairElements(left, right, tolerance) {
       for (const element of remaining) if (isWrapper(element)) remaining.delete(element);
     }
   }
-  return { expected, actual, pairs };
+  // 普通 div 沒有列角色，同位的重複項可能已換列。用不重複的同文項核對相對次序，
+  // 交叉時撤回該配對，保留確實可辨識的缺項、增項與換序。
+  const anchors = [...pairs].filter(([a, b]) => a.text && !a.excluded &&
+    !repeated.has(a) && !repeated.has(b) && labels.get(a) === labels.get(b));
+  const uncertain = [];
+  for (const [a, b] of pairs) {
+    if (a.excluded || !(repeated.has(a) || repeated.has(b))) continue;
+    if (anchors.some(([x, y]) => (x.order < a.order) !== (y.order < b.order))) {
+      pairs.delete(a);
+      uncertain.push(a);
+    }
+  }
+  return { expected, actual, pairs, uncertain };
 }
 
 /** 僅支援一個等尺寸方框沿單軸整像素平移，其他變化保留待確認。 */
@@ -130,6 +180,25 @@ function aligned(left, right, tolerance) {
     Object.entries(shift).every(([k, v]) => left.alignment[k] === v && right.alignment[k] === v);
 }
 
+/** 只有整段已確定不同時才細分片段。拆合本身不作為判定依據。 */
+function fragmentChange(before, after) {
+  if (![before, after].every(parts => Array.isArray(parts) && parts.length &&
+    parts.every(part => typeof part === 'string' && /^[a-f0-9]{64}$/.test(part)))) return;
+  if (before.length === after.length) {
+    if (!isDeepStrictEqual(before, after) && isDeepStrictEqual([...before].sort(), [...after].sort())) return '順序不同';
+    return;
+  }
+  const added = after.length > before.length;
+  const [short, long] = added ? [before, after] : [after, before];
+  let cursor = 0, duplicate = false;
+  const known = new Set(short);
+  for (const part of long) {
+    if (part === short[cursor]) cursor++;
+    else if (known.has(part)) duplicate = true;
+  }
+  if (cursor === short.length) return added ? (duplicate ? '重複' : '多出') : '缺少';
+}
+
 /** 從兩側正規化量測重算逐項差異，保留定位與截圖索引。 */
 export function compareRegions(spec, prototype, implementation) {
   const differences = [];
@@ -145,7 +214,8 @@ export function compareRegions(spec, prototype, implementation) {
   if (!left.length || !right.length) return { status: 'INCOMPLETE', differences };
   const { tolerance = {} } = spec;
   validateTolerance(tolerance);
-  const { expected, actual, pairs } = pairElements(left, right, tolerance);
+  const { expected, actual, pairs, uncertain } = pairElements(left, right, tolerance);
+  for (const a of uncertain) record('待確認', a, null, 'order');
   for (const a of expected) {
     const ambiguous = [...actual].some(b => a.role === b.role);
     record(ambiguous ? '待確認' : '缺少', a, null);
@@ -162,7 +232,16 @@ export function compareRegions(spec, prototype, implementation) {
     if (indices[index] !== b.order) record('順序不同', a, b, 'order', a.order, b.order);
     if (a.level !== b.level) record('樣式不同', a, b, 'level', a.level, b.level);
     if (a.control !== b.control) record('狀態不同', a, b, 'control', a.control, b.control);
-    if (!a.excluded && a.text !== b.text) record('文字不同', a, b, 'text', a.text, b.text);
+    // 變化可能在其他區塊。僅以同一輪的算繪字串摘要和等價字行免報零寬空白，
+    // 仍分開核對所有樣式、位置及整圖，不用局部證據放行像素差異。
+    const sameRendering = a.role === 'text' && /^[a-f0-9]{64}$/.test(a.painted) && a.painted === b.painted &&
+      ((!!prototype.visualHash && prototype.visualHash === implementation.visualHash) ||
+        (isDeepStrictEqual(a.box, b.box) && isDeepStrictEqual(a.style, b.style)));
+    if (!a.excluded && a.text !== b.text && !sameRendering) {
+      record('文字不同', a, b, 'text', a.text, b.text);
+      const detail = fragmentChange(a.fragments, b.fragments);
+      if (detail) record(detail, a, b, 'fragments', a.text, b.text);
+    }
     for (const [group, kind] of [['style', '樣式不同'], ['box', '尺寸或位置不同']]) {
       const keys = Object.keys(a[group]);
       const value = (element, key) => group === 'box' ? element.box[key] + 'px' : element.style[key];

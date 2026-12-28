@@ -9,10 +9,20 @@ export const modulePrefixPattern = /^[A-Z]{2,3}$/;
 // Preserve the leading BOM in full-text comparisons. The line parser trims it.
 const featureDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
+/** 嚴格解碼並標示文件編碼錯誤，供 CLI 安全分類，保留原有診斷供本機使用。 */
+function decodeDocument(bytes, label) {
+  try { return featureDecoder.decode(bytes); }
+  catch {
+    const error = new Error('Invalid UTF-8 in ' + label);
+    error.code = 'ERR_BDD_DOCUMENT_ENCODING';
+    throw error;
+  }
+}
+
+/** 接受既有字串或 UTF-8 位元組，不以替代字元略過損壞的情境。 */
 export function featureText(bytes, name) {
   if (typeof bytes === 'string') return bytes;
-  try { return featureDecoder.decode(bytes); }
-  catch { throw new Error('Invalid UTF-8 in Feature' + (name ? ': ' + name : '')); }
+  return decodeDocument(bytes, 'Feature' + (name ? ': ' + name : ''));
 }
 
 // Each block ends at a line boundary. Only a line spanning reads needs a private copy.
@@ -50,9 +60,7 @@ function* metadataLines(file, buffer) {
     while (start < bytes.length) {
       let end = start;
       while (end < bytes.length && bytes[end] !== 10 && bytes[end] !== 13) end++;
-      let line;
-      try { line = featureDecoder.decode(bytes.subarray(start, end)); }
-      catch { throw new Error('Invalid UTF-8 in MODULE.md: ' + file); }
+      const line = decodeDocument(bytes.subarray(start, end), 'MODULE.md: ' + file);
       yield line;
       start = end + (bytes[end] === 13 && bytes[end + 1] === 10 ? 2 : 1);
     }

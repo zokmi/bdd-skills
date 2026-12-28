@@ -19,10 +19,12 @@ try {
   const report = checkDesign(root, manifest, measurements);
   if (measurements && manifest?.specs.length && measurements.results.some(row => row.status === 'PASS')) {
     const urls = designUrls(manifest.specs);
-    for (const [index, row] of measurements.results.entries()) {
-      if (row.status !== 'PASS' || !Object.hasOwn(urls, row.id)) continue;
+    // 檔案編號綁定原始規格順序，重新排列量測不得更換 ID 對應的截圖。
+    const indices = new Map(manifest.specs.map(({ id }, index) => [id, index]));
+    for (const row of measurements.results) {
+      if (row.status !== 'PASS' || !indices.has(row.id)) continue;
       let rule;
-      try { rule = verifyCapture(row, index, urls, folder ?? evidence.replace(/\.json$/i, '')); }
+      try { rule = verifyCapture(row, indices.get(row.id), urls, folder ?? evidence.replace(/\.json$/i, '')); }
       catch { rule = 'missing-evidence'; }
       if (rule) {
         report.issues.push({ rule, id: row.id });
@@ -33,8 +35,11 @@ try {
   assertSafeFields(report);
   console.log(JSON.stringify(report, null, 2));
   if (report.status !== 'PASS') process.exitCode = 1;
-} catch {
-  console.log(JSON.stringify({ status: 'INCOMPLETE', issues: [{ rule: 'invalid-input',
-    message: '請核對受測根目錄、情境、規格及量測 JSON。' }] }));
+} catch (error) {
+  // 不回顯原始錯誤，避免把絕對路徑或未解碼的內容寫入報告。
+  const message = error.code === 'ERR_BDD_DOCUMENT_ENCODING'
+    ? '情境或模組文件不是有效的 UTF-8，請確認原始編碼，轉為 UTF-8 後重跑。'
+    : '請核對受測根目錄、情境、規格及量測 JSON。';
+  console.log(JSON.stringify({ status: 'INCOMPLETE', issues: [{ rule: 'invalid-input', message }] }));
   process.exitCode = 2;
 }

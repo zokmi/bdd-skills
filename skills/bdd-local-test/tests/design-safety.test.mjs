@@ -87,7 +87,17 @@ test('比對狀態與證據保護', { skip: !process.env.BDD_STYLE_PLAYWRIGHT },
     assert.equal(report.status, 'PASS');
     assert.ok(!JSON.stringify(report).includes('機密範例'));
     assert.equal(readdirSync(dir).length, 2);
-    assert.ok(readFileSync(report.results[0].prototype.screenshot).length);
+    assert.equal(report.results[0].prototype.screenshot, '0-prototype.png');
+    assert.ok(readFileSync(join(dir, report.results[0].prototype.screenshot)).length);
+    const changed = mkdtempSync(join(root, 'changed-'));
+    const diff = await run('<button>原稿</button>', '<button>改字</button>', {}, changed);
+    assert.equal(diff.status, 'FAIL');
+    assert.ok(diff.results[0].differences.length);
+    for (const item of diff.results[0].differences) {
+      assert.equal(item.prototype.screenshot, '0-prototype.png');
+      assert.equal(item.implementation.screenshot, '0-implementation.png');
+    }
+    assert.ok(!JSON.stringify(diff).includes('bdd-safe-'));
   });
   await t.test('CLI 綁定本輪版本且不暴露原始輸入值', async () => {
     const manifest = join(root, 'spec.json');
@@ -115,7 +125,10 @@ test('比對狀態與證據保護', { skip: !process.env.BDD_STYLE_PLAYWRIGHT },
     assert.equal(verify().status, 0);
     assert.notEqual(verify({ BDD_IMPLEMENTATION_VERSION: 'next' }).status, 0);
     assert.notEqual(verify({ BDD_IMPLEMENTATION: env.BDD_PROTOTYPE }).status, 0);
-    writeFileSync(row.prototype.screenshot, 'changed');
+    assert.equal(row.prototype.screenshot, '0-prototype.png');
+    assert.equal(row.implementation.screenshot, '0-implementation.png');
+    assert.ok(!result.stdout.includes('bdd-safe-'));
+    writeFileSync(join(root, 'cli', row.prototype.screenshot), 'changed');
     assert.notEqual(verify().status, 0);
   });
   await t.test('原生進度與列表框、輸入來源、文字裝飾及截斷不可漏測', async () => {

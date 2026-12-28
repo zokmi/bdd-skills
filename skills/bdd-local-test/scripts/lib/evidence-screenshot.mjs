@@ -76,31 +76,89 @@ async function captureStatic(page, target, selector, options) {
   } finally { await handle.dispose(); }
 }
 
+/** 只拆 CSS 頂層群組，保留偽類、屬性、註解與跳脫字元中的逗號。 */
+function maskGroups(selector) {
+  const groups = [];
+  let start = 0, quote = '';
+  const stack = [];
+  for (let i = 0; i < selector.length; i++) {
+    const ch = selector[i];
+    if (ch === '\\') { i++; continue; }
+    if (quote) {
+      if (ch === quote) quote = '';
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (selector.startsWith('/*', i)) {
+      const end = selector.indexOf('*/', i + 2);
+      if (end < 0) throw Error('遮罩選擇器註解未結束');
+      i = end + 1;
+    } else if (ch === '(' || ch === '[') {
+      stack.push(ch === '(' ? ')' : ']');
+    } else if (ch === ')' || ch === ']') {
+      if (stack.pop() !== ch) throw Error('遮罩選擇器括號不符');
+    } else if (ch === ',' && !stack.length) {
+      groups.push(selector.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  groups.push(selector.slice(start).trim());
+  if (quote || stack.length || groups.some(s => !s)) throw Error('遮罩選擇器不完整');
+  return groups;
+}
+
 /** 在同一命令內核對頁面、套用遮罩並取證，頁面漂移時不發布。 */
 function screenshotCode(settings, token) {
   return `async page => {
     ${token ? 'const started=Date.now();' : ''}
-    const { selectors, target, fullPage, guard, staticClip, ...options } = ${JSON.stringify(settings)};
+    const { selectors, group, target, fullPage, guard, staticClip, ...options } = ${JSON.stringify(settings)};
     const css = selector => 'css=' + selector;
     const check = () => (${assertUiPage.toString()})(page, guard);
-    options.mask = selectors.map(selector => page.locator(css(selector)));
-    const visible = options.mask.reduce((previous, locator) => previous.or(locator)).filter({ visible: true });
-    const verify = async () => {
-      const [masked] = await Promise.all([visible.first().isVisible(),check()]);
-      if (!masked) throw new Error('No configured screenshot mask is visible');
+    const masks = selectors.map(selector => page.locator(css(selector)));
+    options.mask = group ? [page.locator(css(selectors.join(', ')))] : masks;
+    // 先固定遮罩身分，將目標捲入畫面後才建立幾何基準。截圖期間不再允許捲動。
+    const area = target && page.locator(css(target));
+    const visible = masks.map(locator => locator.filter({ visible: true }));
+    const refs = [];
+    const verify = async (recheck = true) => {
+      if (recheck) await check();
+      let boxes;
+      try {
+        boxes = await Promise.all(visible.map((loc,i) => loc.evaluateAll((nodes,originals) =>
+          nodes.map((node,j) => {
+            if (node !== originals[j] || !node.isConnected) throw Error();
+            const {x,y,width,height} = node.getBoundingClientRect();
+            const box = [x,y,width,height,window.scrollX,window.scrollY];
+            if (!box.every(Number.isFinite) || width<=0 || height<=0) throw Error();
+            return box;
+          }), refs[i])));
+      } catch { throw Error('無法核對遮罩節點'); }
+      if (!boxes.some(b => b.length)) throw Error('No configured screenshot mask is visible');
+      if (boxes.some((b,i) => b.length !== refs[i].length)) throw Error('遮罩數量改變');
+      return JSON.stringify(boxes);
     };
-    await verify();
-    options.maskColor = '#000000';
-    ${token ? 'const before=Date.now();' : ''}
-    let clipped=false;
-    ${settings.staticClip ? 'clipped=await ('+captureStatic.toString()+')(page,page.locator(css(target)),target,options);' : ''}
-    if (!clipped) {
-      if (target) await page.locator(css(target)).screenshot(options);
-      else await page.screenshot({ ...options, fullPage });
-    }
-    ${token ? 'const after=Date.now();' : ''}
-    await verify();
-    ${token ? 'return {token:'+JSON.stringify(token)+',clipped,shotMs:after-before,checkMs:before-started+Date.now()-after};' : ''}
+    try {
+      await check();
+      try {
+        for (const loc of visible) refs.push(await loc.elementHandles());
+      } catch { throw Error('無法定位遮罩節點'); }
+      if (area) {
+        try { await area.scrollIntoViewIfNeeded({timeout:options.timeout}); }
+        catch (error) { throw Error(error.name === 'TimeoutError' ? '遮罩取證目標定位逾時' : '遮罩取證目標定位失敗'); }
+      }
+      const initial = await verify(!!area);
+      options.maskColor = '#000000';
+      ${token ? 'const before=Date.now();' : ''}
+      let clipped=false;
+      ${settings.staticClip ? 'clipped=await ('+captureStatic.toString()+')(page,area,target,options);' : ''}
+      if (!clipped) {
+        if (area) await area.screenshot(options);
+        else await page.screenshot({ ...options, fullPage });
+      }
+      ${token ? 'const after=Date.now();' : ''}
+      const final = await verify();
+      if (initial !== final) throw Error('截圖前後的遮罩範圍改變');
+      ${token ? 'return {token:'+JSON.stringify(token)+',clipped,shotMs:after-before,checkMs:before-started+Date.now()-after};' : ''}
+    } finally { await Promise.all(refs.flat().map(h => h.dispose())); }
   }`;
 }
 
@@ -146,11 +204,11 @@ async function captureEvidence(session, root, args, guard) {
   const staging = await fs.mkdtemp(path.join(worktree, '.bdd', '.screenshot-'));
   const image = path.join(staging, 'capture.' + type);
   try {
-    // 僅合併簡單的 CSS 後代選擇器，其他語法仍逐一建立 Playwright Locator。
-    const unique=[...new Set(selectors.map(selector => selector.trim()))];
+    // 只在繪製遮罩時合併簡單 CSS。核對時逐項驗證每個群組成員。
+    const unique=[...new Set(selectors.flatMap(maskGroups))];
     const simple=/^[.#]?[a-zA-Z_][\w-]*(?::first-child|:nth-child\([1-9]\d*\))?$/;
     const group=unique.length>1 && unique.every(s=>s.split(' ').every(part=>simple.test(part)));
-    const settings = { selectors:group ? [unique.join(', ')] : unique,
+    const settings = { selectors:unique, group,
       target, staticClip:eligible, fullPage, path: image, type, scale, timeout: 15000 };
     if (type === 'webp') settings.quality = 100;
     if (guard) {

@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { runUiScenarios } from '../scripts/lib/ui-batch.mjs';
+import { maskLocator } from './evidence-mask-fixture.mjs';
 import { createUiPreparation, finishUiPreparation, acknowledgeUiAgent } from '../scripts/lib/ui-preparation.mjs';
 
 /** 執行合併腳本的隔離頁面，分別注入儲存、DOM、遮罩及回執錯誤。 */
@@ -24,10 +25,11 @@ function fixture(t, fault) {
     context: () => ({ pages: () => [1], cookies: () => fault === 'cookie' && clicked ? [{}] : [] }),
     evaluate: () => fault === 'storage' && clicked ? 1 : 0,
     locator(selector) {
+      if (selector === 'css=.mask') return maskLocator({ visible: () => fault !== 'mask' });
       return {
         first() { return this; }, filter() { return this; },
-        count: () => selector === 'css=.answer' ? Number(opened) : 0,
-        isVisible: () => selector !== 'css=.mask' || fault !== 'mask',
+        count: () => Number(selector === 'css=.answer' && opened),
+        isVisible: () => true,
         waitFor() {}, blur() {},
         elementHandle() {
           return { evaluate: () => fault !== 'swapped', click: () => this.click(), dispose() {} };

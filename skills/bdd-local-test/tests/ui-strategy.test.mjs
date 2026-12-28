@@ -5,6 +5,7 @@ import os from 'node:os';
 import vm from 'node:vm';
 import path from 'node:path';
 import { planUiStrategies, runUiStrategies } from '../scripts/lib/ui-strategy.mjs';
+import { maskLocator } from './evidence-mask-fixture.mjs';
 import { createUiPreparation, finishUiPreparation, acknowledgeUiAgent } from '../scripts/lib/ui-preparation.mjs';
 
 const url = 'http://127.0.0.1:5000/faq';
@@ -114,7 +115,7 @@ test('匿名專屬末次取證核對頁面與宿主，錯組及狀態漂移不�
     const page={
       url:()=>taken && mode==='drift'? support:url,
       context:()=>({pages:()=>[page]}),
-      locator:()=>({isVisible:()=>true,count:()=>0,first(){return this;},filter(){return this;}}),
+      locator: selector => selector === 'css=.mask' ? maskLocator() : { isVisible: () => true, count: () => 0 },
       screenshot({path:file}){
         taken=true;
         fs.writeFileSync(file,Buffer.from('89504e470d0a1a0a00000000','hex'));
