@@ -49,6 +49,43 @@ test('冷建置、服務重用、重開宿主讀取產物與隔離切換', async
   assert.deepEqual(counts, { builds: 1, starts: 3, closes: 3 });
 });
 
+test('同時就緒的獨立檢查共用一次準備，前後查實體版本，失敗也等所有借用歸還',async t=>{
+  const {options,request,counts}=fixture(t);
+  const challenges=new Set();
+  const host=createBuildHost({...options,probe(service,challenge){
+    challenges.add(challenge);
+    return options.probe(service,challenge);
+  }});
+  const values=await host.runReady(request,[r=>r,r=>r,r=>r]);
+  assert.equal(values[0],values[2]);
+  assert.equal(challenges.size,2);
+  assert.equal((await host.runReady(request,[r=>r]))[0].serviceHit,true);
+  assert.equal(challenges.size,4);
+  let finished=false;
+  await assert.rejects(host.runReady(request,[()=>{throw Error('broken');},async()=>{
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(counts.closes,0);
+    finished=true;
+  }]),/broken/);
+  assert.ok(finished);
+  assert.deepEqual(counts,{builds:1,starts:1,closes:1});
+});
+
+test('並行借用期間若來源、產物或服務漂移就阻塞，無效批次不能啟動',async t=>{
+  for(const fault of ['source','artifact','service']){
+    const {options,request,counts,file}=fixture(t);
+    let healthy=true;
+    const host=createBuildHost({...options,probe:(s,c)=>healthy?options.probe(s,c):{}});
+    for(const list of [[],[null],Array(17).fill(()=>{})]) await assert.rejects(host.runReady(request,list));
+    assert.equal(counts.starts,0);
+    await assert.rejects(host.runReady(request,[artifact=>{
+      if(fault==='service') healthy=false;
+      else fs.writeFileSync(fault==='source'?file:path.join(artifact.dir,'index.html'),'changed');
+    }]),/漂移/);
+    assert.equal(counts.closes,1);
+  }
+});
+
 test('未提交來源、設定、版本與安裝相依變更使快取失效，破損產物重建', async t => {
   const { options, request, counts, file } = fixture(t);
   let installed = 'v1';

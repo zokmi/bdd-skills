@@ -69,6 +69,19 @@ test('同一代理共用執行端，每組仍各自核對、查回、計時且�
   assert.equal(log.length, 8);
 });
 
+test('整批預檢只讀一次同版清單，送出與執行邊界仍逐組重讀',async t=>{
+  const {jobs,plan}=fixture(t);
+  const read=fs.readFileSync;
+  let reads=0;
+  t.mock.method(fs,'readFileSync',(file,...args)=>{
+    if(file===plan) reads++;
+    return read(file,...args);
+  });
+  const rows=await scheduleEngineering(jobs,{open:factory([])});
+  assert.equal(reads,1+2*jobs.length);
+  assert.ok(rows.every(r=>r.status==='passed'));
+});
+
 test('有空位就派下一代理，同組序列，輸出保留原順序', async t => {
   const { jobs } = fixture(t, ['A','B','A','C']);
   const log = [];

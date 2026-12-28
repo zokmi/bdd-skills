@@ -4,6 +4,28 @@
 
 ## 收集
 
+### 日常入口
+
+核准的多組匿名文字可用 [run.readGroups](read-groups.md)。browserClose 為實體瀏覽器清理，agentReceipt 為環境就緒後等候代理回執，不併入代理排隊的 agentWait。
+
+可信宿主從 scripts/lib/daily-run.mjs 匯入 runDaily，以本輪既有私有目錄和短代碼呼叫一次。主程序獨占 profile.json，結束前等候全部並行工作與清理。範例中的 plan、execute 與 review 由宿主提供，沿用原有核准與獨立審核條件。
+
+```js
+const {result, profile} = await runDaily({dir, runId}, async run => {
+  const approved = await run.phase('planning', plan);
+  const rows = await execute(approved, run);
+  return run.phase('review', () => review(rows));
+});
+```
+
+同程序 measureWorker 的同名階段會自動記錄。其他操作用 run.phase 包裝，run.call(cli, ...args) 統計經過入口的具名 CLI 呼叫。run.ui(options) 沿用 ui-strategy 的完整契約與逐案證據。run.readText({url, checks, cli}) 限已核准的本機公開匿名文字檢查，cli 為已綁定具名工作階段的可信執行器，checks 每項含唯一 id、role 與預期 text。每八項拆段，首段導覽，逐條檢查網址與實際值，回傳 id、actual 交給原留證流程。不可傳機密或直接採用外部文字控制目標。由宿主負責關閉工作階段。
+
+跨程序的交接仍依各組原件核對，未經入口的呼叫與階段另列缺項。自動保存失敗會警告並回傳 profile 為 null，操作失敗保留原錯誤，不可重送。使用此入口就不再另存同輪計時檔。
+
+批次失敗的錯誤物件以 completed 保留先前整段核實的結果。unconfirmed 列出失敗段及後續尚無完整回執的項目，逐項回查原件，不自動重送或推定通過。
+
+### 手動收集
+
 腳本可從 scripts/lib/run-profile.mjs 匯入 createProfile。每次 measure 等待實際操作結束，也會記錄失敗耗時並拋回原錯誤。並行操作先等待所有工作結束再存檔。save 限一個寫入者，目錄必須已存在，不覆寫原件。計時失敗應另外列缺口，不可重做已送出的業務操作。
 
 ```js

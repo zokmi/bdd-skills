@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { createUiPreparation, finishUiPreparation, waitForUiPreparation } from '../scripts/lib/ui-preparation.mjs';
+import { createUiPreparation, finishUiPreparation, acknowledgeUiAgent, waitForUiPreparation } from '../scripts/lib/ui-preparation.mjs';
+import { EventEmitter } from 'node:events';
+import { runDaily } from '../scripts/lib/daily-run.mjs';
 import { runUiBatches } from '../scripts/lib/ui-batch.mjs';
 
 /** 每個測試使用新的私有準備目錄。 */
@@ -22,6 +24,74 @@ test('代理可先等待或稍後接續，不得以同輪舊回執覆蓋結果',
   assert.equal((await waitForUiPreparation(ticket)).status, 'ready');
   assert.throws(() => finishUiPreparation(ticket, 'blocked'));
   assert.throws(() => createUiPreparation(dir, scope));
+});
+
+test('環境先就緒時以目錄事件喚醒，無關事件未放行，確認代理原件並釋放監聽', async t => {
+  const {dir,ticket}=fixture(t);
+  const watcher=new EventEmitter();
+  let closed=0;
+  watcher.close=()=>closed++;
+  t.mock.method(fs,'watch',()=>watcher);
+  finishUiPreparation(ticket,'ready');
+  let done=false;
+  const pending=runDaily({dir,runId:ticket.runId},async()=>{
+    await waitForUiPreparation(ticket,2000,undefined,true);
+    done=true;
+  });
+  watcher.emit('change','rename','other.tmp');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(done,false);
+  acknowledgeUiAgent(ticket,'ready');
+  watcher.emit('change','rename','agent.json');
+  const {profile}=await pending;
+  assert.equal(closed,1);
+  assert.ok(Number.isFinite(profile.agentReceiptMs));
+});
+
+test('無監聽或漏通知仍定期檢查，監聽錯誤及取消都會清理', async t => {
+  const {ticket}=fixture(t);
+  const watcher=new EventEmitter();
+  let closed=0;
+  watcher.close=()=>closed++;
+  t.mock.method(fs,'watch',()=>watcher);
+  const controller=new AbortController();
+  const task=waitForUiPreparation(ticket,2000,controller.signal,true);
+  controller.abort();
+  await assert.rejects(task,{name:'AbortError'});
+  assert.equal(closed,1);
+  const pending=waitForUiPreparation(ticket,2000,undefined,true);
+  watcher.emit('error',Error('unavailable'));
+  finishUiPreparation(ticket,'ready');
+  acknowledgeUiAgent(ticket,'blocked');
+  await assert.rejects(pending,/阻塞/);
+  assert.equal(closed,2);
+});
+
+test('無法建立檔案監聽時退回輪詢，回執到齊才放行',async t=>{
+  const {ticket}=fixture(t);
+  t.mock.method(fs,'watch',()=>{throw Error('unsupported');});
+  const task=waitForUiPreparation(ticket,2000,undefined,true);
+  acknowledgeUiAgent(ticket,'ready');
+  finishUiPreparation(ticket,'ready');
+  assert.deepEqual(await task,{status:'ready'});
+});
+
+test('建立監聽的空檔收到兩份回執仍會核對，替換票據時停止',async t=>{
+  for(const change of [false,true]){
+    const {ticket}=fixture(t);
+    const watcher=new EventEmitter();
+    watcher.close=()=>{};
+    const mock=t.mock.method(fs,'watch',()=>{
+      finishUiPreparation(ticket,'ready');
+      acknowledgeUiAgent(ticket,'ready');
+      if(change) fs.writeFileSync(path.join(ticket.dir,'start.json'),JSON.stringify({...ticket,attempt:2}));
+      return watcher;
+    });
+    const task=waitForUiPreparation(ticket,2000,undefined,true);
+    if(change) await assert.rejects(task,/身分不符/);
+    else assert.deepEqual(await task,{status:'ready'});
+    mock.mock.restore();
+  }
 });
 
 test('空白頁開啟失敗立即取消票據等候，不再呼叫就緒核實', async t => {

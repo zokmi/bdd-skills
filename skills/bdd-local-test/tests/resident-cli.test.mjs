@@ -92,6 +92,7 @@ test('關閉只連線一次，失聯不重送且恢復原方法',{skip:process.p
         socket.onmessage=()=>{};
         await socket.send({method:'stop',id:7});
         if(this.name==='failed')throw Error('disconnected');
+        if(this.name==='unconfirmed')return;
         socket.onmessage({id:7,result:'ok'});
       }
     };
@@ -113,19 +114,38 @@ test('關閉只連線一次，失聯不重送且恢復原方法',{skip:process.p
       }
     };
   `);
-  for (const name of ['ok','missing','failed']) {
-    const r=await openResidentSession({...f.session,name},{...f,windowsJob:true});
+  for (const windowsJob of [false,true]) for (const name of ['ok','missing','failed','unconfirmed']) {
+    if(windowsJob && name==='unconfirmed') continue;
+    const r=await openResidentSession({...f.session,name},{...f,windowsJob,singleSocket:!windowsJob});
     if (name==='ok') {
       await r.close();
       assert.ok(r.metrics.closeSocketReused && r.metrics.stopAcknowledged && r.metrics.closeConnectMs>=0);
     } else await assert.rejects(r.close());
-    assert.ok(r.metrics.jobDrained);
+    if(windowsJob) assert.ok(r.metrics.jobDrained);
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(f.cwd,name+'.json'))),[1,name==='missing'?0:1,true,true]);
+  }
+});
+
+test('工作端中斷後宿主備援關閉拒絕空值也不能算成功',async t=>{
+  const f=fixture(t);
+  fs.writeFileSync(path.join(f.cwd,'node_modules/playwright-core/lib/tools/cli-client/program.js'),`
+    exports.parseArgs=a=>a;
+    exports.program=async({args})=>{
+      if(args[1]!=='open')throw Error('failure');
+      console.log(JSON.stringify({session:args[0].slice(3),pid:process.pid}));
+    };
+  `);
+  for(const reason of [null,undefined,false]){
+    const r=await openResidentSession({...f.session,close:()=>Promise.reject(reason)},{...f,singleSocket:true});
+    await assert.rejects(r.run('run-code','fail'));
+    await assert.rejects(r.close(),e=>e instanceof Error && e.cause===reason);
+    assert.equal(r.metrics.closed,false);
   }
 });
 
 test('退出寬限只適用專屬 Job，必須早於命令逾時',async t=>{
   const f=fixture(t);
+  await assert.rejects(openResidentSession(f.session,{...f,singleSocket:1}),/連線重用/);
   await assert.rejects(openResidentSession(f.session,{...f,chromeExitGraceMs:1000}),/退出寬限/);
   for (const ms of [-1,1,999,1000.5,60001,true]) {
     await assert.rejects(openResidentSession(f.session,{...f,windowsJob:true,serviceCloseTimeoutMs:ms}),/服務關閉逾時/);

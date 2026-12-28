@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { runDaily } from '../scripts/lib/daily-run.mjs';
+import { createUiPreparation, acknowledgeUiAgent, finishUiPreparation } from '../scripts/lib/ui-preparation.mjs';
 import { withBrowserContexts } from '../scripts/lib/browser-contexts.mjs';
 import { planUiStrategies } from '../scripts/lib/ui-strategy.mjs';
 
@@ -9,7 +14,12 @@ function fixture(fault) {
   const events=[];
   const contexts=[];
   function add() {
-    const page={url:()=> 'about:blank',context:()=>context};
+    let current='about:blank';
+    const page={url:()=>current,context:()=>context,goto(url){
+      assert.equal(current,'about:blank');
+      current=url;
+      events.push('visit');
+    },getByRole:()=>({innerText:async()=>'Order 1'})};
     const context={pages:()=>[page],browser:()=>browser,newPage:()=>page,cookies:()=>[],
       close(){events.push('release');if(fault!=='leak')contexts.splice(contexts.indexOf(context),1);}};
     contexts.push(context);
@@ -30,6 +40,167 @@ function fixture(fault) {
   const opts={openBrowser,viewport:{width:800,height:600}};
   return {opts,events,fallback,contexts};
 }
+
+/** 各組各自持有環境與代理回執，模擬同版本兩個匿名頁。 */
+function dailyFixture(t, fault) {
+  const {opts,events,contexts}=fixture(fault);
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'daily-groups-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const runId='R1';
+  const groups=['a','b'].map(id=>{
+    const preparation=createUiPreparation(dir,{runId,groupId:id,attempt:1,session:id,version:'v1'});
+    finishUiPreparation(preparation,'ready');
+    if(fault!=='wait' || id!=='a') acknowledgeUiAgent(preparation,fault==='blocked'&&id==='b'?'blocked':'ready');
+    return {preparation,url:'http://127.0.0.1:5000/'+id,role:'anonymous',tenant:'public',isolationId:'slot',
+      checks:[{id:'title',role:'heading',text:'Order 1'}]};
+  });
+  const input={groups,timeoutMs:2000,shared:{name:'owner',viewport:opts.viewport},
+    openBlank:opts.openBrowser,verify(id){
+      const group=groups.find(g=>g.preparation.groupId===id);
+      return {url:group.url,role:group.role,tenant:group.tenant,isolationId:group.isolationId,
+        session:id,version:fault==='drift'&&id==='b'?'other':'v1'};
+    }};
+  return {events,contexts,input,start:()=>runDaily({dir,runId},run=>run.readGroups(input))};
+}
+
+test('同輪兩組只啟閉一次，逐組驗證空白 Context，接手前不得導覽',async t=>{
+  const {start,events,contexts,input}=dailyFixture(t,'wait');
+  const pending=start();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(events,[]);
+  acknowledgeUiAgent(input.groups[0].preparation,'ready');
+  const {result,profile}=await pending;
+  assert.deepEqual(events,['new','visit','release','new','visit','release','stop']);
+  assert.equal(contexts.length,1);
+  assert.deepEqual(result.map(r=>[r.groupId,r.observed[0].actual]),[['a','Order 1'],['b','Order 1']]);
+  for(const phase of ['browserStartMs','browserCloseMs','agentReceiptMs']) assert.ok(Number.isFinite(profile[phase]));
+  assert.equal(profile.counts.cliCalls,5);
+});
+
+test('阻塞、版本漂移與後案錯誤不重播，清理未確認不交成功',async t=>{
+  for(const fault of ['blocked','drift','wrong','leak','cleanup']){
+    const {start,events,input}=dailyFixture(t,fault);
+    if(fault==='wrong') input.groups[1].checks[0].text='other';
+    await assert.rejects(start(),error=>{
+      assert.equal(error.completed.length,fault==='leak'?0:fault==='cleanup'?2:1);
+      return true;
+    });
+    assert.equal(events.filter(e=>e==='stop').length,1);
+    assert.equal(events.filter(e=>e==='visit').length,['wrong','cleanup'].includes(fault)?2:1);
+  }
+});
+
+test('跨輪、角色、租戶、槽位、來源、名稱衝突及未核准操作於啟動前拒絕',async t=>{
+  for(const change of [{tenant:'other'},{role:'member'},{isolationId:'x'},{url:'http://127.0.0.1:5001/'},
+    {kind:'write'},{checks:[]},{preparation:{runId:'other'}}]){
+    const {input,start,events}=dailyFixture(t);
+    Object.assign(input.groups[1],change);
+    await assert.rejects(start());
+    assert.deepEqual(events,[]);
+  }
+  const {input,start,events}=dailyFixture(t);
+  input.shared.name='B';
+  await assert.rejects(start());
+  assert.deepEqual(events,[]);
+});
+
+test('取消與非 Error 例外一律拒收，僅回收本輪控制頁',async t=>{
+  for(const fault of ['abort','reject']){
+    const {input,start,events}=dailyFixture(t);
+    const controller=new AbortController();
+    input.signal=controller.signal;
+    const verify=input.verify;
+    input.verify=id=>{
+      if(fault==='reject') throw null;
+      controller.abort();
+      return verify(id);
+    };
+    await assert.rejects(start(),e=>e.completed.length===0 && e.unconfirmed.length===2);
+    assert.equal(events.includes('visit'),false);
+    assert.equal(events.filter(e=>e==='stop').length,1);
+  }
+});
+
+test('控制頁啟動失敗立即取消未接手的等待，不認領第二組',async t=>{
+  const {input,start}=dailyFixture(t,'wait');
+  input.openBlank=async()=>{throw Error('launch');};
+  await assert.rejects(start(),e=>e.cause instanceof AggregateError && e.cause.errors[1].name==='AbortError');
+  assert.equal(fs.existsSync(path.join(input.groups[1].preparation.dir,'claimed')),false);
+});
+
+test('兩組已驗後控制頁以空值拒絕關閉仍阻塞，保留證據不重送',async t=>{
+  for(const reason of [null,undefined,false]){
+    const {input,start,events}=dailyFixture(t);
+    const open=input.openBlank;
+    input.openBlank=async name=>({...await open(name),close(){
+      events.push('stop');
+      return Promise.reject(reason);
+    }});
+    await assert.rejects(start(),error=>{
+      assert.ok(error.cause instanceof Error);
+      assert.equal(error.completed.length,2);
+      assert.deepEqual(error.unconfirmed,[]);
+      return true;
+    });
+    assert.equal(events.filter(e=>e==='visit').length,2);
+    assert.equal(events.filter(e=>e==='stop').length,1);
+  }
+});
+
+test('未授權共用與單一組皆使用獨立程序，查核後才確認完成',async t=>{
+  for(const single of [true,false]){
+    const {input,start,events}=dailyFixture(t);
+    if(single) input.groups.pop();
+    else delete input.shared;
+    input.openBlank=async name=>({...await fixture().opts.openBrowser(),name,close(){events.push('closed');}});
+    const {result,profile}=await start();
+    assert.ok(result.every(row=>row.mode==='standalone'));
+    assert.equal(events.length,input.groups.length);
+    assert.equal(profile.counts.cliCalls,3*input.groups.length);
+  }
+});
+
+test('明確獨立的末次宿主查核可和關閉重疊，但兩邊結果與錯誤都要收齊',async t=>{
+  for(const fail of [false,true]){
+    const {input,start,events}=dailyFixture(t);
+    input.shared.parallelFinalCheck=true;
+    const verify=input.verify,open=input.openBlank;
+    let last=0;
+    input.verify=async id=>{
+      if(id==='b' && ++last===2){
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.ok(events.includes('stop'));
+        if(fail) throw Error('verify');
+      }
+      return verify(id);
+    };
+    if(fail) input.openBlank=async name=>({...await open(name),close(){
+      events.push('stop');
+      throw Error('close');
+    }});
+    if(fail) await assert.rejects(start(),e=>e.completed.length===1 &&
+      e.cause instanceof AggregateError && e.cause.errors.length===2);
+    else assert.equal((await start()).result.length,2);
+    assert.equal(events.filter(e=>e==='stop').length,1);
+  }
+});
+
+test('下一組空白預建不支援時先回收再獨立開啟，已完成組不重播',async t=>{
+  const {input,start,events}=dailyFixture(t,'reserve');
+  const open=input.openBlank;
+  const other=fixture();
+  input.openBlank=async name=>{
+    if(name==='owner') return open(name);
+    assert.equal(name,'b');
+    assert.equal(events.at(-1),'stop');
+    return {...await other.opts.openBrowser(),name};
+  };
+  const {result,profile}=await start();
+  assert.deepEqual(result.map(row=>[row.groupId,row.mode]),[['a','context'],['b','standalone']]);
+  assert.deepEqual(events,['new','visit','release','stop']);
+  assert.deepEqual(other.events,['visit','stop']);
+  assert.equal(profile.counts.cliCalls,7);
+});
 
 /** 以已核准的匿名情境產生本組資料。 */
 function input(id,kind='draft',change={}) {

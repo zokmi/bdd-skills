@@ -69,7 +69,7 @@ function scopeOf(group, ticket) {
   return JSON.stringify([ticket.runId,origin,first.version,first.tenant,first.isolationId]);
 }
 
-/** 在一輪內循序借用專屬 CLI。僅首次操作之前的建立失敗可在確認清理後回退。 */
+/** 在一輪內循序借用專屬 CLI。僅下一組尚未操作且確認清理後可回退，不重播已完成組。 */
 export async function withBrowserContexts({openBrowser,viewport,combineClose=false,prepareFirst,prewarmFallback=false},use) {
   if (typeof prewarmFallback!=='boolean' || typeof combineClose!=='boolean' || typeof openBrowser!=='function' || typeof use!=='function' ||
       (prepareFirst!==undefined && typeof prepareFirst!=='function') ||
@@ -216,8 +216,15 @@ export async function withBrowserContexts({openBrowser,viewport,combineClose=fal
     };
   }
   let result,problem;
+  /** 最後一組已釋放 Context 後，可提前關閉控制端，未歸還時不得使用。 */
+  async function finishBrowser() {
+    if (ended || busy || reserved || failed || disabled || !owner) throw Error('控制端尚不可結束');
+    ended=true;
+    await retire();
+  }
   try {
-    result=prepareFirst ? await use({open},...await warmup()) : await use({open});
+    const pool={open,finishBrowser};
+    result=prepareFirst ? await use(pool,...await warmup()) : await use(pool);
     if (busy || failed) throw Error('Context 未正常完成');
   } catch (error) { problem=error instanceof Error?error:Error('Context 中斷'); }
   ended=true;
@@ -225,8 +232,9 @@ export async function withBrowserContexts({openBrowser,viewport,combineClose=fal
     if (!cleanup) continue;
     try { await cleanup(); }
     catch (error) {
-      if (!problem) { problem=error; continue; }
-      const combined=new AggregateError([problem,error],'執行與程序清理均失敗');
+      const failure=error instanceof Error ? error : Error('程序清理失敗',{cause:error});
+      if (!problem) { problem=failure; continue; }
+      const combined=new AggregateError([problem,failure],'執行與程序清理均失敗');
       if (Array.isArray(problem.completed)) combined.completed=problem.completed;
       problem=combined;
     }

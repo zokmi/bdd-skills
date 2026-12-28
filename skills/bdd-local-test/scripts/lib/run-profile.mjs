@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { timestamp } from './run-insights.mjs';
@@ -6,8 +7,21 @@ import { requireUniqueReceiptOptions } from './receipt-options.mjs';
 import { parseContractJson } from './parallel-contracts.mjs';
 
 const phases = ['planning', 'review', 'build', 'serviceReady', 'fixture', 'agentWait',
-  'browserStart', 'uiAction', 'apiAction', 'dbAction', 'evidence', 'report', 'retry'];
+  'browserStart', 'browserClose', 'agentReceipt', 'handoff', 'uiAction', 'apiAction', 'dbAction', 'evidence', 'report', 'retry'];
 const counters = ['cliCalls', 'agentDispatches', 'logins', 'screenshots', 'fixtureRequests', 'fixtureReused'];
+
+const active = new AsyncLocalStorage();
+
+/** 將同程序的工作端計時限定在本輪非同步呼叫鏈。 */
+export function withProfile(measure, operation) {
+  return active.run(measure, operation);
+}
+
+/** 僅自動歸入意義相同的階段，其他活動保留在交接紀錄。 */
+export function profileWorker(kind, operation) {
+  const measure = active.getStore();
+  return measure && phases.includes(kind) ? measure(kind, operation) : operation();
+}
 
 /** 限制回執欄位，避免誤將操作內容帶入摘要。 */
 function checkKeys(row, keys) {
