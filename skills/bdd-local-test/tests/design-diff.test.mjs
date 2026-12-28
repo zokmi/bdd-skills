@@ -754,9 +754,10 @@ test('本機 HTML 區域驗收', { skip: !process.env.BDD_STYLE_PLAYWRIGHT }, as
     const failures = [];
     /** 跑完各組再彙整，只顯示階段及差異類型，不輸出畫面文字、網址或截圖。 */
     function expectMatch(stage, result, expected = 'PASS') {
-      if (result.status === expected) return;
-      const types = (result.differences ?? []).map(d => d.kind + '/' + d.property);
-      failures.push([stage, result.status, result.error, ...types].filter(Boolean).join(' '));
+      const differences = result.differences ?? [];
+      if (result.status === expected && (expected === 'PASS' || differences.some(d => d.kind === '文字不同'))) return;
+      const types = differences.map(d => d.kind + '/' + d.property);
+      failures.push([stage, result.status, ...types].join(' '));
     }
     const wrapped = '<div class="other">' + title + '</div>';
     expectMatch('同稿', await check(html));
@@ -771,10 +772,19 @@ test('本機 HTML 區域驗收', { skip: !process.env.BDD_STYLE_PLAYWRIGHT }, as
     expectMatch('跨框同稿', await check(page, framed, frame));
     expectMatch('跨框不同包裝', await check(page.replace(title, wrapped), framed, frame));
     expectMatch('跨框改字', await check(page.replace('全部', '其他'), framed, frame), 'FAIL');
+    // 保留標題與段落的預設外距，只隔離外距折疊，讓框內外從相同的整像素邊界截圖。
+    const defaults = html.replace('<style>', '<style>main{display:flow-root;background:white}');
+    fixture('defaults', defaults);
     const original = fixture('original', '<!doctype html><style>body{margin:0}iframe{display:block;border:0}</style>' +
-      '<iframe width=800 height=600 src="prototype.html"></iframe>');
-    expectMatch('預設外距跨框同稿', await check(html, framed, original));
-    expectMatch('預設外距跨框不同包裝', await check(html.replace(title, wrapped), framed, original));
+      '<iframe width=800 height=600 src="defaults.html"></iframe>');
+    expectMatch('預設外距跨框同稿', await check(defaults, framed, original));
+    expectMatch('預設外距跨框不同包裝', await check(defaults.replace(title, wrapped), framed, original));
+    // 未隔離外距的原始 HTML 也須在相同的嵌入環境下保有完全一致的像素。
+    fixture('wrapped', html.replace(title, wrapped));
+    const embed = '<!doctype html><style>body{margin:0}iframe{display:block;border:0}</style>' +
+      '<iframe width=800 height=600 src="prototype.html"></iframe>';
+    expectMatch('原稿雙框不同包裝', await check(embed.replace('prototype.html', 'wrapped.html'),
+      { ...framed, implementation: framed.prototype }, fixture('embedded-original', embed)));
     assert.deepEqual(failures, [], failures.join('；'));
   });
   await t.test('嵌入頁重複標題及說明攔下整體', async () => {
