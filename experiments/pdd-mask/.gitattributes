@@ -1,3 +1,8 @@
+/.gitignore text eol=lf
+/*.sh text eol=lf
+/*.mjs text eol=lf
+/*.ps1 text eol=lf
+/src/* text eol=lf
 *.json text eol=lf
 *-review.json -text !eol whitespace=trailing-space,space-before-tab,cr-at-eol
 *.zip binary
