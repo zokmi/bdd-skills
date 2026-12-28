@@ -15,4 +15,4 @@ description: 依指定單號或主題查詢 BDD 封存，建立或還原本機 Z
 | 預覽可清理證據 | 用 `prune --repo <repo> --topic <完整主題目錄名>`。列哪些證據保留、哪些可清、涵蓋它們的封存與原因。省略 `--topic` 會掃所有主題。預覽完成即交付。 |
 | 執行清理 | 已授權清理指定主題時，依[副本與清理核對](../bdd-local-test/references/archive-cleanup.md)核實預覽項目、可取回的副本及適用的 issue 交付，再執行 `prune --repo <repo> --topic <同一完整主題目錄名> --apply`。依實際結果回報，保留 Git 已追蹤證據及無法核實的項目。 |
 
-一般新一輪實測與 issue 必要附件交付沿用[現行收尾](../bdd-local-test/references/closeout-cleanup.md)。詢問同步後能否沿用驗收結論時，依[既有驗證比對](../bdd-verification-check/SKILL.md)查指定版本與原輪。
+新一輪驗證截圖不進封存或 prune 流程。issue 更新完成且線上回覆審核 PASS 後立即刪除該階段所有本機截圖，依[現行收尾](../bdd-local-test/references/closeout-cleanup.md)。詢問同步後能否沿用驗收結論時，依[既有驗證比對](../bdd-verification-check/SKILL.md)查指定版本與原輪。

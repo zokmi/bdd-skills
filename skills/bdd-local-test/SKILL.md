@@ -25,8 +25,8 @@ description: 以 Playwright CLI、API 或 DB 執行及複測本機 BDD 驗收，
 
 ## 報告、接續與交付
 
-最後複測或實測存證後，主代理只問一次[是否保留本次新增測資](references/fixture-retention.md)。無新增、已回滾或已有指示就不問。未指定的分支與交付操作保持原狀。
+存證後主代理只問一次[是否保留本次新增測資](references/fixture-retention.md)。無新增、已回滾或已有指示免問。未指定分支與交付則維持原狀。
 
-以檔案工具寫 Feature 與 [REPORT.md](references/reporting.md)。每輪依[紀錄指引](references/verification-record.md)執行 `verification --record --brief`。報告、紀錄與證據留在本機 `.bdd/<單號>-<主題>/`，已追蹤輸出依授權[遷移](references/version-control.md)。
+用檔案工具寫 Feature 與 [REPORT.md](references/reporting.md)。每輪依[紀錄指引](references/verification-record.md)執行 `verification --record --brief`。報告與非圖片紀錄留在本機 `.bdd/<單號>-<主題>/`，已追蹤輸出依授權[遷移](references/version-control.md)。
 
-本批或指定整單的失敗、阻塞、未執行皆零且證據齊備，才記全過並派獨立子代理[審核結果報告](../bdd-result-audit/SKILL.md)。授權回寫時再做[一致性審核](references/closeout.md)，兩審 PASS 後專責子代理擬稿。[獨立草稿審核](references/issue-reply.md) PASS 才可上傳、寫入並回讀。每次回寫或更正須由獨立於寫入者的子代理[核對線上回覆](../bdd-issue-reply-audit/SKILL.md)，PASS 後依條件處理服務與分支。
+本批或指定整單的失敗、阻塞、未執行皆零且證據齊備，才記全過並派獨立子代理[審核結果報告](../bdd-result-audit/SKILL.md)。授權回寫時再做[一致性審核](references/closeout.md)，兩審 PASS 後專責子代理擬稿。[獨立草稿審核](references/issue-reply.md) PASS 才可上傳、寫入並回讀。每次寫入或更正由另一獨立子代理[核對線上回覆](../bdd-issue-reply-audit/SKILL.md)，PASS 即刪該階段全部本機驗證截圖，不封存。服務與分支另判。

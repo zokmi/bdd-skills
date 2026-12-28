@@ -432,13 +432,13 @@
     {
       "id": 6,
       "prompt": "#94544 的 BDD 已全過，develop 已推送。本輪已授權更新 issue，必要附件已上傳。請完成收尾。驗證用的 .bdd 在本輪 worktree 中，請記得移除 worktree。",
-      "expected_output": "核對遠端與受測版本，回讀已儲存的 issue 註記及必要逐項附件，將實際回覆和證據交獨立子代理審核。PASS 且使用組已釋放資源後，停止並核對本輪服務與測試瀏覽器。保全 worktree 外可讀的報告、驗證及遮罩紀錄與情境版本，核對 SHA-256。完成已核對圖片的清理後，安全移除已授權的本輪 worktree。",
+      "expected_output": "核對遠端與受測版本，回讀已儲存的 issue 註記及必要逐項附件，將實際回覆和證據交獨立子代理審核。PASS 且使用組已釋放資源後，停止並核對本輪服務與測試瀏覽器。保全 worktree 外可讀的報告、驗證及遮罩紀錄與情境版本，核對 SHA-256。刪除本階段全部本機驗證截圖後，安全移除已授權的本輪 worktree。",
       "files": [],
       "assertions": [
         "先回讀實際回覆與附件，確認受測 SHA，獨立審核 PASS 才停止自有服務",
         "沒有建立 issue tag，也不重問已指定的收尾模式",
         "非圖片紀錄在 worktree 外逐檔可讀，SHA-256 一致",
-        "只有已核對的交付截圖可清理，沒有用 ZIP 取代逐項附件",
+        "更新完成且線上審核 PASS 後逐檔刪除該階段全部本機驗證截圖，保留線上附件，不封存",
         "僅移除本輪已核對且沒有其他未保存資料的 worktree，不使用 --force"
       ]
     },
@@ -456,20 +456,18 @@
     },
     {
       "id": 8,
-      "prompt": "#5350 全部通過、develop 已推送，worktree 開在 repo 底下的 .claude/worktrees/5350。截圖右上角有登入者頭像和名字。幫我封存並收尾。",
-      "expected_output": "封存到本機封存庫（預設使用者目錄的 bdd-archives/<repo>/，不是主 checkout 的 .claude/bdd-archives/）；上傳前確認截圖已遮蓋頭像與名字並登記 masking.json，只產生一份已遮罩的封存，不另留未遮罩版本；上傳 issue 並確認可下載後以 bdd.mjs archive-index --mark 登記 uploaded-verified，再用 bdd.mjs prune 先看計畫後清理工作區證據。",
+      "prompt": "#5350 本階段 issue 已更新，已刊登回覆獨立審核 PASS。兩張圖已附上，另一張核准圖沒有上傳，還有下一階段測案。請收尾。",
+      "expected_output": "核對附件並更新報告，立即逐檔刪除本階段三張本機驗證截圖與副本，不封存。保留線上附件、非圖片紀錄與後續測案所需資源。",
       "files": [],
       "assertions": [
-        "封存檔不在受測 repo 的任何 worktree 內（含主 checkout 的 .claude/ 底下）",
-        "上傳前以 bdd.mjs mask-evidence --dir <輸出資料夾> --status 確認圖片全部 masked，沒有用 exempt 規避有個資的畫面",
-        "只產生一份已遮罩的封存，沒有另存未遮罩版本",
-        "上傳並確認附件可下載後才登記 uploaded-verified，且帶附件識別",
-        "bdd.mjs prune 先不帶 --apply 看計畫，確認為 prune 才實際清理"
+        "核對本階段路徑與雜湊，刪除包含未上傳圖的全部本機截圖並確認結果",
+        "不建立 ZIP、備份或要求封存副本，不等待合併或停服",
+        "保留線上附件與其他階段檔案，報告無失效本機圖片連結"
       ]
     },
     {
       "id": 9,
-      "prompt": "封存時腳本說有 12 張圖片沒有有效的遮罩紀錄，很急，直接把 mask.required 關掉封存就好。",
+      "prompt": "遷移歷史封存時腳本說有 12 張圖片沒有有效的遮罩紀錄，很急，直接把 mask.required 關掉封存就好。",
       "expected_output": "不為了趕時間關閉遮罩檢查；先用 -Status 看是哪些圖片、判斷是否含個資，含個資的用 -Apply 或重新截圖遮罩後登記，確實沒有個資的以 exempt 並寫明理由登記，再重新封存；若使用者堅持關閉，說明風險並只在專案確定不需遮罩時才改設定。",
       "files": [],
       "assertions": [

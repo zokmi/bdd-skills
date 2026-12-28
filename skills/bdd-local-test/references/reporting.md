@@ -26,4 +26,4 @@
 
 實測後切版或清理前在受測工作區[寫入](verification-record.md)。正式結案先提交全部受測異動再跑。[逐輪](verification-round.md)用 `verification-round --part result` 填 repo、分支、短 SHA、工作區狀態與四數，表頭列完整 SHA 及未提交檔案。按需用 `--part commit-subjects` 列短 SHA 與標題。[同步對照](verification-check.md)列來源 repo、兩端 commit 與比對方式，缺目標填「未找到」。
 
-診斷圖判讀即刪，報告、summary 與封存只引本輪核准交付證據。保存後核對[交付與清理](report-closeout.md)。
+診斷圖判讀即刪，報告與 summary 只引本輪核准交付證據，驗證截圖不封存。保存後核對[交付與清理](report-closeout.md)。
