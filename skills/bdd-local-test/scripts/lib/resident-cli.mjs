@@ -177,7 +177,7 @@ export function guardedFallback(name, factory, workers) {
   return fallbackScope.run({name,workers},()=>factory(name));
 }
 
-/** 全程使用單一具名 CLI 客戶端。windowsJob 僅供全新專屬的 Windows 工作階段。 */
+/** 全程使用單一具名 CLI 客戶端。windowsJob 僅供全新專屬工作階段。singleSocket 讓一般專屬工作階段重用關閉探測連線。 */
 export async function openResidentSession(session, options) {
   const fallbackName=fallbackScope.getStore()?.name;
   if (fallbackName!==undefined) {
@@ -205,8 +205,9 @@ export async function openResidentSession(session, options) {
 }
 
 /** 依工作階段所有權區分既有瀏覽器及完整生命週期模式。 */
-function clientFor(session, { cliPath, cwd, timeoutMs = 90000, contextPipeline = false, fastBlank = false, cliCompileCache, windowsJob = false, windowsJobCache, chromeExitGraceMs=0, serviceCloseTimeoutMs=0, closeBudgetMs=0, windowsJobMode='normal' }, owned = false) {
+function clientFor(session, { cliPath, cwd, timeoutMs = 90000, contextPipeline = false, fastBlank = false, cliCompileCache, windowsJob = false, singleSocket = false, windowsJobCache, chromeExitGraceMs=0, serviceCloseTimeoutMs=0, closeBudgetMs=0, windowsJobMode='normal' }, owned = false) {
   const name = session?.name;
+  if (typeof singleSocket !== 'boolean' || (singleSocket && !owned)) throw Error('連線重用只適用於全新專屬工作階段');
   if (typeof fastBlank!=='boolean' || ((fastBlank || cliCompileCache!==undefined) &&
       (!owned || !contextPipeline || !windowsJob))) throw Error('快速啟動限專屬 Job 及命令管線');
   if (cliCompileCache!==undefined) {
@@ -467,8 +468,10 @@ function clientFor(session, { cliPath, cwd, timeoutMs = 90000, contextPipeline =
     if (owned && metrics.serverPid && !failed && !pending) {
       const start = performance.now();
       try {
-        const reply = await request({close:true,singleSocket:windowsJob});
+        // 本宿主自建、版本已鎖定的工作階段，沿用同一條已核實連線送出一次 stop。
+        const reply = await request({close:true,singleSocket:windowsJob || singleSocket});
         if (reply.session !== name || reply.status !== 'closed') throw Error('具名 CLI 關閉回執不符');
+        if (singleSocket && metrics.stopAcknowledged !== true) throw Error('未確認 CLI 服務停止');
         metrics.closed = true;
       } catch (error) {
         if (!metrics.serviceTimedOut) problem=error;
@@ -509,7 +512,8 @@ function clientFor(session, { cliPath, cwd, timeoutMs = 90000, contextPipeline =
   /** 先關閉客戶端，失敗仍排空專屬 Job。 */
   async function finishCleanup() {
     let problem;
-    try { await closeClient(); } catch (error) { problem=error; }
+    try { await closeClient(); }
+    catch (error) { problem=error instanceof Error ? error : Error('工作階段清理失敗',{cause:error}); }
     if (drainJob) {
       const start=performance.now();
       const drain=drainJob;

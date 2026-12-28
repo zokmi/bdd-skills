@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { setImmediate } from 'node:timers/promises';
+import { profileWorker } from './run-profile.mjs';
 
 /** 僅接受已存在的普通目錄，避免沿用連結指向的外部快取。 */
 function directory(root) {
@@ -122,7 +123,7 @@ export function createBuildHost({ source, cache, inputs, dependencies, build, st
     const buildHit = Boolean(artifact);
     if (!artifact) {
       const dir = fs.mkdtempSync(path.join(cache, 'build-'));
-      await build(dir);
+      await profileWorker('build', () => build(dir));
       const version = digest(dir, ['.']);
       if (await fingerprint() !== key) throw Error('建置期間來源變動');
       const temp = path.join(cache, randomUUID() + '.tmp');
@@ -131,7 +132,8 @@ export function createBuildHost({ source, cache, inputs, dependencies, build, st
       artifact = { dir, version };
     }
     const { dir, version } = artifact;
-    const serviceHit = Boolean(active && active.dir === dir && active.isolationId === isolationId && await healthy());
+    const serviceHit = Boolean(active && active.dir === dir && active.version === version &&
+      active.isolationId === isolationId && await healthy());
     if (!serviceHit) {
       await release();
       const service = await start(Object.freeze({ dir, version, isolationId }));
@@ -145,20 +147,45 @@ export function createBuildHost({ source, cache, inputs, dependencies, build, st
     }
     if (await fingerprint() !== key) throw Error('服務準備期間來源變動');
     if (active.service.url !== active.url) throw Error('本機服務網址已改變');
-    return Object.freeze({ key, dir, version, url: active.url, buildHit, serviceHit });
+    const receipt = Object.freeze({ key, dir, version, url: active.url, buildHit, serviceHit });
+    /** 批次結束不能靜默改用新服務，核實仍是原本的來源、端點及產物。 */
+    async function recheck() {
+      if (!await healthy() || await fingerprint() !== key || digest(dir, ['.']) !== version ||
+          active.service.url !== receipt.url) throw Error('批次期間建置或服務漂移');
+    }
+    return { receipt, recheck };
+  }
+
+  /** 同一批借用完成前持有宿主，異常時等候清理並保留兩側錯誤。 */
+  async function borrow(request, use) {
+    if (busy) throw Error('建置宿主使用中');
+    busy = true;
+    try { return await use(await profileWorker('serviceReady', () => prepare(request))); }
+    catch (error) {
+      try { await release(); }
+      catch (cleanup) { throw new AggregateError([error, cleanup], '執行與清理均失敗'); }
+      throw error;
+    } finally { busy = false; }
   }
 
   return {
     /** 借用期間不可切換版本或關閉。失敗後不留用該服務。 */
-    async run(request, use) {
-      if (busy) throw Error('建置宿主使用中');
-      busy = true;
-      try { return await use(await prepare(request)); }
-      catch (error) {
-        try { await release(); }
-        catch (cleanup) { throw new AggregateError([error, cleanup], '執行與清理均失敗'); }
-        throw error;
-      } finally { busy = false; }
+    run(request, use) {
+      return borrow(request, ({receipt}) => use(receipt));
+    },
+    /** 同版本同隔離槽、全部已就緒的獨立匿名唯讀檢查才可一起借用。 */
+    async runReady(request, checks) {
+      if (!Array.isArray(checks) || !checks.length || checks.length > 16 ||
+          [...checks].some(fn => typeof fn !== 'function')) throw Error('需要 1 至 16 項已就緒檢查');
+      const tasks = [...checks];
+      return borrow(request, async ({receipt,recheck}) => {
+        const rows = await Promise.allSettled(tasks.map(async task => task(receipt)));
+        const errors = rows.filter(row => row.status === 'rejected').map(row => row.reason);
+        if (errors.length > 1) throw new AggregateError(errors, '多項唯讀檢查失敗');
+        if (errors.length) throw errors[0];
+        await recheck();
+        return rows.map(row => row.value);
+      });
     },
     /** 釋放本次擁有的服務，保留私有建置快取。 */
     async close() {

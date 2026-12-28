@@ -3,7 +3,7 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { timestamp } from './run-insights.mjs';
-import { duration } from './run-profile.mjs';
+import { duration, profileWorker } from './run-profile.mjs';
 import { requireUniqueReceiptOptions } from './receipt-options.mjs';
 import { acceptBrief, batchTickets, confirmTicket, engineeringIds, markSent, orderedResults } from './handoff-batch.mjs';
 
@@ -45,6 +45,14 @@ function publish(event, claim, dir = process.env.BDD_HANDOFF_DIR) {
   } catch {
     console.error('交接計時未保存，請在報告列為缺項');
   }
+}
+
+/** 可信宿主直接使用與 CLI 相同的批次驗證及排他建檔，省去另起程序。 */
+export function createHandoffs(dir, runId, file) {
+  if (!validCode(runId) || !dir?.trim() || !fs.lstatSync(dir).isDirectory() || !file?.trim()) {
+    throw Error('需要本輪私有目錄、輪次與交接原件');
+  }
+  return batchTickets(path.resolve(dir), runId, file, folder);
 }
 
 /** 檢查本組回執仍可送出，不跨過實際派送邊界。 */
@@ -100,11 +108,11 @@ export function recordTransition(claim) {
 
 /** 包裝實際操作，失敗照常向外傳遞，不儲存參數、結果或錯誤內容。 */
 export async function measureWorker(kind, operation, from = new Date().toISOString(), cli = false) {
-  if (!process.env.BDD_HANDOFF_DIR) return operation();
+  if (!process.env.BDD_HANDOFF_DIR) return profileWorker(kind, operation);
   if (!phases.includes(kind) && kind !== 'tool') throw Error('未知的交接階段');
   let failed = true;
   try {
-    const value = await operation();
+    const value = await profileWorker(kind, operation);
     failed = cli && value !== 0;
     return value;
   } finally {
@@ -212,7 +220,7 @@ export function handoffCommand(args) {
   const root = path.resolve(values.dir);
   if (values.batch !== undefined) {
     if (values.dispatch || values.group !== undefined || values.attempt !== undefined) throw Error('批次不能混用單組參數');
-    console.log(JSON.stringify({ runId, tickets: batchTickets(root, runId, values.batch, folder) }));
+    console.log(JSON.stringify({ runId, tickets: createHandoffs(root, runId, values.batch) }));
     return 0;
   }
   if (values.dispatch) {

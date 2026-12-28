@@ -40,7 +40,7 @@ function partition(project, scope, session) {
 }
 
 /** 每個資源的測試別名只對應一個索引位置，另行核實歸屬與狀態。 */
-function validQuery(query, options) {
+export function validQuery(query, options) {
   return [query?.resourceId, query?.alias, query?.type, query?.owner, query?.requiredState].every(label) &&
     options.dataScope.includes(query.resourceId);
 }

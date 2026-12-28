@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
-import { setTimeout as delay } from 'node:timers/promises';
+import { profileWorker } from './run-profile.mjs';
 
 const keys = ['runId', 'groupId', 'attempt', 'session', 'version'];
 
@@ -25,9 +25,8 @@ export function createUiPreparation(root, scope) {
   return Object.freeze(ticket);
 }
 
-/** 限讀本機普通小檔，任何破損都不允許放行。 */
-function read(file) {
-  const stat = fs.lstatSync(file);
+/** 限讀本機普通小檔，同一次查詢可沿用剛取得的狀態。 */
+function read(file, stat = fs.lstatSync(file)) {
   if (!stat.isFile() || stat.size > 8192) throw Error('UI 準備原件不符');
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
   catch { throw Error('無法解析 UI 準備原件'); }
@@ -69,31 +68,86 @@ function publish(ticket, status, name) {
   finally { fs.unlinkSync(temp); }
 }
 
+/** 監聽只用來提早喚醒。事件遺漏或不支援時，仍以原輪詢上限重讀原件。 */
+function receiptWakeup(dir, signal) {
+  let watcher, wake;
+  /** 停用失效的監聽並清除目前的計時器與取消回呼。 */
+  function close() {
+    watcher?.close();
+    watcher = undefined;
+    wake?.();
+  }
+  try {
+    watcher = fs.watch(dir);
+    watcher.on('change', (_event, file) => {
+      if (!file || file === 'finished.json' || file === 'agent.json') wake?.();
+    });
+    watcher.on('error', close);
+  } catch { close(); }
+  return {
+    close,
+    /** 只保留一個等待者，喚醒後由外層重查身分、期限與狀態。 */
+    wait(ms) {
+      return new Promise(resolve => {
+        const timeout = setTimeout(done, Math.min(100, ms));
+        /** 事件、逾時或中止都解除本次等待。 */
+        function done() {
+          clearTimeout(timeout);
+          signal?.removeEventListener('abort', done);
+          wake = undefined;
+          resolve();
+        }
+        wake = done;
+        signal?.addEventListener('abort', done, { once:true });
+        if (signal?.aborted) done();
+      });
+    },
+  };
+}
+
 /** 供預先啟動的實測端等候同輪訊號。收到後仍須核對實際環境及執行權。 */
 export async function waitForUiPreparation(ticket, timeoutMs = 120000, signal, requireAgent = false) {
   const expected = { ...ticket };
-  verify(expected);
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 3600000) throw Error('UI 等待時間不符');
   const names = requireAgent ? ['finished.json', 'agent.json'] : ['finished.json'];
   const deadline = performance.now() + timeoutMs;
-  let remaining = timeoutMs;
-  while (remaining > 0) {
+  /** 檔案通知不可代替回執。即使一方尚未就緒，也要立即處理另一方的阻塞。 */
+  function inspect() {
     signal?.throwIfAborted();
-    let ready = true;
+    verify(expected);
+    let missing;
     for (const name of names) {
       const file = path.join(expected.dir, name);
-      if (!fs.lstatSync(file, { throwIfNoEntry: false })) {
-        ready = false;
+      const stat = fs.lstatSync(file, { throwIfNoEntry:false });
+      if (!stat) {
+        missing ??= name;
         continue;
       }
-      verify(expected);
-      const receipt = read(file);
+      const receipt = read(file, stat);
       if (receipt?.nonce !== expected.nonce || receipt.agent !== (name === 'agent.json' ? true : undefined)) throw Error('UI 準備回執不符');
       if (receipt.status !== 'ready') throw Error('UI 前置阻塞');
     }
-    if (ready) return { status: 'ready' };
-    await delay(Math.min(100, remaining), undefined, { signal });
-    remaining = deadline - performance.now();
+    return missing;
   }
-  throw Error('UI 準備逾時');
+  const first = inspect();
+  if (!first) return { status:'ready' };
+  const listener = receiptWakeup(expected.dir, signal);
+  /** 註冊後立即再查，涵蓋第一次讀取與建立監聽之間的發布。 */
+  async function wait(missing, measuring) {
+    while (missing) {
+      signal?.throwIfAborted();
+      if (performance.now() >= deadline) throw Error('UI 準備逾時');
+      if (!measuring && missing === 'agent.json') return profileWorker('agentReceipt', () => wait(missing, true));
+      await listener.wait(deadline - performance.now());
+      signal?.throwIfAborted();
+      if (performance.now() >= deadline) throw Error('UI 準備逾時');
+      missing = inspect();
+    }
+    return { status:'ready' };
+  }
+  try {
+    if (first === 'agent.json') return await profileWorker('agentReceipt', () => wait(inspect(), true));
+    return await wait(inspect(), false);
+  }
+  finally { listener.close(); }
 }

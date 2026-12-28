@@ -4,15 +4,16 @@ import { checkPlanFile, inspectBrief } from './handoff-batch.mjs';
 import { checkUnsent, receiveHandoff, runEngineeringBatch, sendHandoff } from './run-handoff.mjs';
 
 /** 每次送出前重新核對原件。相同代理、目標、身分與環境引用才可共用執行端。 */
-function inspect(job) {
+function inspect(job, initial = false) {
   const { ticket, assignmentFile } = job;
-  checkUnsent(ticket);
+  // 送出時由 sendHandoff 在寫入前執行同一檢查，不在同一同步區段重讀。
+  if (initial) checkUnsent(ticket);
   const { group, assignment: a } = inspectBrief(ticket, assignmentFile);
   if (!group.engineeringChecks.length || !a.target.head?.trim() || !a.target.serviceVersion?.trim() ||
       a.target.dirtyPaths.length || !a.agent.trim() || a.account.credentialRef !== null) {
     throw Error('只排程版本明確、乾淨且無憑證的純工程工作');
   }
-  checkPlanFile(a.approvedPlan);
+  if (!initial) checkPlanFile(a.approvedPlan);
   return {
     agent: a.agent, plan: a.approvedPlan,
     key: JSON.stringify([a.runId, a.approvedPlan, a.agent, a.target, a.account, a.environment, group.environmentRefs]),
@@ -28,9 +29,12 @@ function queues(jobs) {
   for (const [index, item] of jobs.entries()) {
     const ticket = Object.freeze({ ...item.ticket });
     const job = { ticket, assignmentFile: path.resolve(item.assignmentFile), index };
-    const { agent, plan, key } = inspect(job);
+    const { agent, plan, key } = inspect(job, true);
     const scope = JSON.stringify([path.dirname(ticket.workerDir), ticket.runId, plan.path, plan.sha256]);
-    batch ??= scope;
+    if (batch === undefined) {
+      checkPlanFile(plan);
+      batch = scope;
+    }
     const id = ticket.groupId.toLowerCase();
     if (scope !== batch || groups.has(id)) throw Error('不同批次或重複組別');
     groups.add(id);
