@@ -9,7 +9,7 @@ const loadStart=performance.now();
 const { parseArgs, program } = createRequire(import.meta.url)(entry);
 
 /** 僅在專屬工作端的 open 期間觀察既有 CLI 呼叫，不新增請求或保存連線資料。 */
-async function timedOpen(args) {
+async function timedOpen(args,fastBlank) {
   let Session;
   try { Session=createRequire(entry)('./session').Session; } catch { /* 隔離替身無 session。 */ }
   const startDaemon=Session?.startDaemon,connect=Session?.prototype?._connect;
@@ -18,11 +18,15 @@ async function timedOpen(args) {
     await program({args,embedderVersion:'0.1.25'});
     return timing;
   }
-  let connected;
+  const run=Session.prototype.run;
+  let connected, listening;
+  const opened=performance.now();
   Session.startDaemon=async function(...params) {
     const start=performance.now();
     const result=await startDaemon.apply(this,params);
-    timing.daemonReadyMs=performance.now()-start;
+    listening=performance.now();
+    timing.daemonStartWaitMs=start-opened;
+    timing.daemonReadyMs=listening-start;
     timing.listeningUtcMs=Date.now();
     return result;
   };
@@ -31,15 +35,32 @@ async function timedOpen(args) {
     const result=await connect.apply(this,params);
     if (timing.listeningUtcMs && result.socket && connected===undefined) {
       connected=performance.now();
+      timing.connectWaitMs=Math.max(0,start-listening);
       timing.cliConnectMs=connected-start;
     }
     return result;
   };
+  // 僅替代這次 open 內唯一的預設空白導覽。其他命令沿用 CLI，不重送失敗的命令。
+  if (fastBlank && typeof run==='function') {
+    Session.prototype.run=async function(info,command,options) {
+      if (this.name!==name || !listening || timing.blankProbed || !options?.json ||
+          command?._?.length!==2 || command._[0]!=='goto' || command._[1]!=='about:blank') {
+        return run.call(this,info,command,options);
+      }
+      const code="async page=>{if(page.url()!=='about:blank'||page.context().pages().length!==1||"+
+        "(await page.context().cookies()).length)throw Error('blank');return true}";
+      const reply=await run.call(this,info,{_:['run-code',code]},options);
+      if (reply?.isError || JSON.parse(reply.text)?.result!=='true') throw Error('空白控制頁核對失敗');
+      timing.blankProbed=true;
+      return reply;
+    };
+  }
   try {
     await program({args,embedderVersion:'0.1.25'});
     if (connected!==undefined) timing.blankReadyMs=performance.now()-connected;
     return timing;
   } finally {
+    if (fastBlank && typeof run==='function') Session.prototype.run=run;
     Session.startDaemon=startDaemon;
     Session.prototype._connect=connect;
   }
@@ -112,7 +133,10 @@ async function timedClose(args,singleSocket) {
     await program({args,embedderVersion:'0.1.25'});
     if (!socket || !timing.stopUtcMs) return;
     timing.stopAcknowledged=received!==undefined;
-    if (timing.stopAcknowledged) timing.serviceResponseMs=Math.max(0,received-start-timing.closeRequestMs);
+    if (timing.stopAcknowledged) {
+      timing.serviceResponseMs=Math.max(0,received-start-timing.closeRequestMs);
+      timing.closeReplyTailMs=performance.now()-received;
+    }
     return timing;
   } finally {
     proto.send=send;
@@ -141,7 +165,7 @@ async function execute(message) {
       : source.open ? ['open','about:blank','--config='+source.open] : ['close'];
     const args = parseArgs(['-s=' + name, ...command, '--json']);
     const start = performance.now();
-    const timing=source.open ? await timedOpen(args) : undefined;
+    const timing=source.open ? await timedOpen(args,source.fastBlank) : undefined;
     const close=source.close===true ? await timedClose(args,source.singleSocket) : undefined;
     if (!source.open && !source.close) await program({ args, embedderVersion: '0.1.25' });
     const commandMs = performance.now()-start;

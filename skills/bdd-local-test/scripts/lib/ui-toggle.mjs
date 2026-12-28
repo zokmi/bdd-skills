@@ -22,8 +22,11 @@ async function togglePage(page, config, check, act, capture) {
   const answer = page.locator('css=' + initialAbsent);
   const clean = async () => {
     await check(page, guard);
-    if ((await page.context().cookies()).length || await page.evaluate(async () =>
-      localStorage.length + sessionStorage.length + (await indexedDB.databases()).length + (await caches.keys()).length)) {
+    const [cookies, storage] = await Promise.all([page.context().cookies(), page.evaluate(async () => {
+      const [db, keys] = await Promise.all([indexedDB.databases(), caches.keys()]);
+      return localStorage.length + sessionStorage.length + db.length + keys.length;
+    })]);
+    if (cookies.length || storage) {
       throw Error('局部重設偵測到儲存狀態');
     }
   };
@@ -59,8 +62,9 @@ async function togglePage(page, config, check, act, capture) {
     }, selector);
     if (!same) throw Error('切換按鈕已改變');
     await original.click({ timeout: 3000 });
-    await original.evaluate(node => node.blur());
-    await page.evaluate(([left, top]) => {
+    // 由同一個按鈕控制代碼依序失焦與還原捲動位置，避免額外往返。
+    await original.evaluate((node, [left, top]) => {
+      node.blur();
       window.scrollTo({ left, top, behavior: 'instant' });
       if (window.scrollX !== left || window.scrollY !== top) throw Error('捲動位置未還原');
     }, position);

@@ -7,7 +7,7 @@ import vm from 'node:vm';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { residentSession, openResidentSession, residentLaunchOptions, guardedFallback, fallbackWorkers } from '../scripts/lib/resident-cli.mjs';
-import { captureEvidence } from '../scripts/lib/evidence-screenshot.mjs';
+import { assertUiPage, captureEvidence } from '../scripts/lib/evidence-screenshot.mjs';
 import { residentJobScope } from '../scripts/lib/resident-job.mjs';
 import { compileWindowsTool } from '../scripts/lib/windows-compiler.mjs';
 
@@ -63,6 +63,21 @@ function fixture(t) {
   fs.writeFileSync(configPath,JSON.stringify({browser:{isolated:true}}));
   return { cwd, cliPath, session, events, configPath };
 }
+
+test('監控預熱不接受錯誤設定，同宿主可合併首次編譯',async()=>{
+  const {prewarmResidentJob}=await import('../scripts/lib/resident-cli.mjs');
+  await assert.rejects(prewarmResidentJob({}),/預熱/);
+  if (process.platform!=='win32') {
+    await assert.rejects(prewarmResidentJob(),/預熱/);
+    return;
+  }
+  const [cold,warm]=await Promise.all([prewarmResidentJob(),prewarmResidentJob()]);
+  assert.ok(Object.isFrozen(cold) && cold.jobToolMs>=0 && cold.jobCompileMs>0);
+  assert.equal(cold.jobCacheState,'off');
+  assert.equal(warm.jobCacheState,'memory');
+  assert.equal(warm.jobCompileMs,0);
+  assert.equal(warm.exe,undefined);
+});
 
 test('關閉只連線一次，失聯不重送且恢復原方法',{skip:process.platform!=='win32'},async t=>{
   const f=fixture(t);
@@ -127,6 +142,9 @@ test('關閉只連線一次，失聯不重送且恢復原方法',{skip:process.p
 test('退出寬限只適用專屬 Job，必須早於命令逾時',async t=>{
   const f=fixture(t);
   await assert.rejects(openResidentSession(f.session,{...f,chromeExitGraceMs:1000}),/退出寬限/);
+  for (const mode of [null,true,'verbose','diagnostic']) {
+    await assert.rejects(openResidentSession(f.session,{...f,windowsJobMode:mode}),/監控模式/);
+  }
   for (const ms of [-1,1,999,1000.5,60001,true]) {
     await assert.rejects(openResidentSession(f.session,{...f,windowsJob:true,serviceCloseTimeoutMs:ms}),/服務關閉逾時/);
   }
@@ -163,11 +181,20 @@ test('僅回收已送出 stop 且父程序相符的逾時瀏覽器，保留缺�
       console.log(JSON.stringify({session,status:'closed'}));
     };
   `);
+  for (const closeBudgetMs of [999,1000.5,90000,NaN]) {
+    await assert.rejects(openResidentSession(f.session,{...f,windowsJob:true,serviceCloseTimeoutMs:1000,closeBudgetMs}),/關閉預算/);
+  }
   for (const name of ['hung','natural']) {
-    const r=await openResidentSession({...f.session,name},{...f,windowsJob:true,serviceCloseTimeoutMs:1000});
+    const r=await openResidentSession({...f.session,name},{...f,windowsJob:true,serviceCloseTimeoutMs:1000,closeBudgetMs:1500});
     await Promise.all([r.close(),r.close()]);
     const m=r.metrics;
     assert.ok(m.closed && m.jobDrained && !m.chromeForced && m.chromeExitMs>0);
+    assert.ok(m.closeTotalMs>=m.cliCloseMs && m.closeOverrunMs>=0 && m.stopReceiptMs>=0);
+    if (name==='hung') assert.ok(m.closeProbes>=2 && m.closeTimeoutReason==='budget' && m.closeDecisionMs>=1500);
+    assert.ok(m.openDispatchMs>=m.jobSetupMs && m.workerBootMs>=0 && m.openTransportMs>=0);
+    assert.ok(Math.abs(m.workerOverlapMs+m.workerAfterDispatchMs-m.workerWaitMs)<0.01);
+    if (name==='natural') assert.ok(m.closeReplyTailMs>=0);
+    else assert.ok(m.closeQuietMs>=0 && m.closeDecisionMs-m.closeQuietMs>=1000);
     assert.equal(m.stopAcknowledged,name==='natural');
     assert.equal(m.fallback,name==='hung');
     assert.equal(Boolean(m.serviceTimedOut),name==='hung');
@@ -204,7 +231,9 @@ test('候補工作端僅能交付一次，來源不符時冷啟動並回收閒�
     const m=next.metrics;
     assert.ok(m.workerPrewarmed && m.workerReadyMs>=m.workerWaitMs && m.workerLoadMs>=0);
     assert.ok(m.jobDrained && m.closed);
-    assert.deepEqual(m.terminalStarts,[]);
+    assert.equal(m.windowsJobMode,'normal');
+    assert.equal(m.terminalStarts,undefined);
+    assert.equal(m.jobCpuMs,undefined);
     assert.equal(m.chromeStartupMs,undefined);
     const last=await launch(f,'cold');
     await last.close();
@@ -215,7 +244,8 @@ test('候補工作端僅能交付一次，來源不符時冷啟動並回收閒�
 
 test('同輪只重用監控程序，每組重新綁定並隔離短命 CMD 紀錄',{skip:process.platform!=='win32'},async t=>{
   const f=fixture(t),scope=residentJobScope();
-  const launch=name=>scope.launch(()=>openResidentSession({...f.session,name},{...f,windowsJob:true}));
+  const launch=name=>scope.launch(()=>openResidentSession({...f.session,name},{...f,windowsJob:true,
+    windowsJobMode:name==='next'?'normal':'diagnostic'}));
   let pid;
   try {
     const first=await launch('first');
@@ -239,7 +269,9 @@ test('同輪只重用監控程序，每組重新綁定並隔離短命 CMD 紀錄
     await next.close();
     assert.ok(next.metrics.jobDrained && next.metrics.jobMonitorReused);
     assert.equal(next.metrics.jobMonitorPid,pid);
-    assert.deepEqual(next.metrics.cmdStarts,[]);
+    assert.ok(Object.isFrozen(next.metrics.cmdStarts));
+    assert.equal(next.metrics.windowsJobMode,'normal');
+    assert.ok(metrics.jobCpuMs>=0 && metrics.jobPeakMiB>0);
   } finally { await scope.close(); }
   assert.throws(()=>process.kill(pid,0),{code:'ESRCH'});
   await assert.rejects(launch('late'),/無法借用/);
@@ -249,7 +281,7 @@ test('回退獨立納管、辨識隱藏 CMD 的直接來源，且不影響並行
   const f=fixture(t),other=fixture(t);
   await assert.rejects(guardedFallback('other',()=>openResidentSession(f.session,f)),/名稱不符/);
   const [runner,plain]=await Promise.all([
-    guardedFallback(f.session.name,async()=>openResidentSession(f.session,f)),
+    guardedFallback(f.session.name,async()=>openResidentSession(f.session,{...f,windowsJobMode:'normal'})),
     openResidentSession(other.session,other),
   ]);
   let reply;
@@ -396,6 +428,9 @@ test('輕量 Chrome 僅供明確選用的 Windows x64 功能測試，排除衝�
   const {cliPath}=fixture(t);
   const opt={lightweightChrome:true};
   const chrome={channel:'chrome',headless:true};
+  assert.throws(()=>residentLaunchOptions(cliPath,{compactChrome:true}),/選項/);
+  assert.throws(()=>residentLaunchOptions(cliPath,{...opt,compactChrome:1}),/選項/);
+  assert.deepEqual(residentLaunchOptions(undefined,{...opt,compactChrome:true}),chrome);
   assert.throws(()=>residentLaunchOptions(cliPath,{lightweightChrome:1}),/選項/);
   assert.throws(()=>residentLaunchOptions(cliPath,{...opt,allowHeadlessShell:true}),/選項/);
   assert.deepEqual(residentLaunchOptions(undefined,opt),chrome);
@@ -406,6 +441,14 @@ test('輕量 Chrome 僅供明確選用的 Windows x64 功能測試，排除衝�
   }
   assert.deepEqual(residentLaunchOptions(cliPath,opt),{...chrome,
     args:['--disable-background-mode','--disable-gpu','--disable-gpu-shader-disk-cache']});
+  const compact=residentLaunchOptions(cliPath,{...opt,compactChrome:true});
+  assert.deepEqual(compact.args.slice(-3),['--disable-component-extensions-with-background-pages',
+    '--disable-software-rasterizer','--renderer-process-limit=2']);
+  assert.ok(!compact.args.includes('--no-sandbox'));
+  assert.throws(()=>residentLaunchOptions(cliPath,{...opt,memorySaver:true}),/選項/);
+  assert.throws(()=>residentLaunchOptions(cliPath,{...opt,compactChrome:true,memorySaver:1}),/選項/);
+  const lean=residentLaunchOptions(cliPath,{...opt,compactChrome:true,memorySaver:true});
+  assert.deepEqual(lean.args,[...compact.args,'--js-flags=--optimize-for-size']);
   const prior=process.env.PLAYWRIGHT_MCP_BROWSER;
   try {
     process.env.PLAYWRIGHT_MCP_BROWSER='firefox';
@@ -649,6 +692,100 @@ for (const mode of ['exit', 'bad', 'error', 'wait']) {
     assert.deepEqual(f.events, ['close']);
   });
 }
+
+test('頁面核對並行啟動三個唯讀定位，等待期間開啟分頁必須拒絕', async () => {
+  const guard = {url:'http://localhost/', visible:'h1', absent:'.member', initialAbsent:'.dirty'};
+  const calls = [];
+  const pages = [{}];
+  let finish;
+  const visible = new Promise(resolve => { finish = resolve; });
+  const task = assertUiPage({
+    url: () => guard.url,
+    context: () => ({pages: () => pages}),
+    locator(selector) {
+      calls.push(selector);
+      return {isVisible: () => visible, count: () => 0};
+    },
+  }, guard);
+  assert.deepEqual(calls, ['css=h1','css=.member','css=.dirty']);
+  pages.push({});
+  finish(true);
+  await assert.rejects(task, /目標已改變/);
+});
+
+test('快速啟動只允許專屬管線，拒絕共用工作目錄與上層目錄', async t => {
+  const f=fixture(t);
+  for (const opts of [{fastBlank:true},{fastBlank:1},{cliCompileCache:f.cwd}]) {
+    await assert.rejects(openResidentSession(f.session,{...f,...opts}),/快速啟動/);
+  }
+  for (const cliCompileCache of [f.cwd,path.dirname(f.cwd),'relative']) {
+    await assert.rejects(openResidentSession(f.session,{...f,contextPipeline:true,windowsJob:true,cliCompileCache}),/快取目錄/);
+  }
+});
+
+test('靜態截圖只在完整穩定的範圍裁切，漂移不發布也不重拍', async t => {
+  for (const mode of ['ok','edge','animation','drift','detached','missing','remote','skip','allow','invalid','empty','postMask','group','complex']) {
+    const { cwd } = fixture(t);
+    const filename = '.bdd/run/evidence/static.png';
+    fs.mkdirSync(path.dirname(path.join(cwd,filename)), {recursive:true});
+    const selectors=mode==='group'?['.mask','form input','.group:first-child .item:nth-child(3) span']:
+      mode==='complex'?['.mask','input[type="email"]']:['.mask'];
+    fs.writeFileSync(path.join(cwd,'.bdd/config.json'), JSON.stringify({mask:{selectors}}));
+    let shots=0, disposed=false, clip;
+    const url='http://localhost/faq';
+    const element={
+      isConnected:true,
+      getAnimations:()=>mode==='animation'?[{playState:'running'}]:[],
+      getBoundingClientRect:()=>({x:mode==='edge'?-1:1.25,y:2,width:mode==='drift' && shots?8:7,height:10}),
+    };
+    const window={}; window.top=window;
+    const document={fonts:{status:'loaded'},querySelectorAll:selector=>{
+      assert.equal(selector,'.area');
+      return [mode==='detached' && shots?{}:element];
+    }};
+    const handle={
+      evaluate:(fn,selector)=>vm.runInNewContext('('+fn.toString()+')',{
+        window,document,getComputedStyle:()=>({visibility:'visible'}),
+      })(element,selector),
+      dispose:()=>{disposed=true;},
+    };
+    function save(opts) {
+      shots++;
+      assert.deepEqual(Array.from(opts.mask,loc=>loc.selector),mode==='complex'?selectors:[selectors.join(', ')]);
+      assert.equal(opts.maskColor,'#000000');
+      clip=opts.clip;
+      fs.writeFileSync(opts.path,Buffer.from('89504e470d0a1a0a00000000','hex'));
+    }
+    const locator={
+      first(){return this;}, filter(){return this;}, count:()=>0, isVisible:()=>true,
+      elementHandle:()=>handle, screenshot:save,
+    };
+    const page={url:()=>url,context:()=>({pages:()=>[1]}),
+      locator:selector=>selector.startsWith('css=.mask') || selector.includes('input[')
+        ? {...locator,selector:selector.slice(4),or(){return this;},isVisible:()=>!(mode==='postMask' && shots)} : locator,
+      viewportSize:()=>({width:100,height:100}),screenshot:save};
+    const session={async run(cmd,source) {
+      return {result:JSON.stringify(await vm.runInNewContext('('+source+')')(page))};
+    }};
+    const guard={url:mode==='remote'?'https://example.org/':url,visible:'h1',absent:'.member',timed:true,verifyHost(){}};
+    const staticClipTargets={skip:['.unknown'],allow:['.area'],invalid:[''],empty:[]}[mode];
+    const task=captureEvidence(session,cwd,{filename,target:mode==='missing'?undefined:'.area',staticClip:true,staticClipTargets},guard);
+    if (['drift','detached','missing','remote','invalid','postMask'].includes(mode)) {
+      await assert.rejects(task,/靜態|mask/);
+      assert.equal(fs.existsSync(path.join(cwd,filename)),false);
+    } else {
+      const {timing}=await task;
+      const clipped=['ok','allow','group','complex'].includes(mode);
+      assert.equal(timing.clipped,clipped);
+      assert.equal(timing.clipPath,clipped?'clip':['skip','empty'].includes(mode)?'skipped':'element');
+      if (clipped) assert.deepEqual({...clip},{x:1,y:2,width:8,height:10});
+      else assert.equal(clip,undefined);
+    }
+    const attempted=!['missing','remote','invalid'].includes(mode);
+    assert.equal(shots,attempted?1:0);
+    assert.equal(disposed,attempted && !['skip','empty'].includes(mode));
+  }
+});
 
 test('單次取證前後核對目標與匿名狀態，主機核實失敗不能發布暫存圖', async t => {
   for (const mode of ['ok','url','member','extra','hidden','host','after','mask']) {

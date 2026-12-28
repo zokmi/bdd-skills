@@ -15,13 +15,27 @@ function digest(data) {
   return createHash('sha256').update(data).digest('hex');
 }
 
+/** 逐塊雜湊大型 Framework 組件，避免多份完整檔案同時佔用宿主記憶體。 */
+function fileDigest(file,buffer) {
+  const hash=createHash('sha256');
+  const fd=fs.openSync(file,'r');
+  try {
+    for (;;) {
+      const size=fs.readSync(fd,buffer,0,buffer.length,null);
+      if (!size) return hash.digest('hex');
+      hash.update(buffer.subarray(0,size));
+    }
+  } finally { fs.closeSync(fd); }
+}
+
 /** 由工具來源、平台、編譯選項、編譯器與實際參考組件建立版本識別。 */
-function fingerprint() {
+function fingerprint(buffer) {
   const compiler=windowsCompiler(name);
   const files=[source,compiler,...['mscorlib.dll',...references].map(file=>path.join(path.dirname(compiler),file))];
   if (fs.existsSync(compiler+'.config')) files.push(compiler+'.config');
+  // 依固定順序使用同一緩衝區，僅雜湊此次實際讀取的內容。
   return digest(JSON.stringify([1,process.arch,compiler,windowsCompilerArgs(references),
-    files.map(file=>digest(fs.readFileSync(file)))]));
+    files.map(file=>fileDigest(file,buffer))]));
 }
 
 /** 僅接受本機宿主預先建立的實體目錄。 */
@@ -43,12 +57,13 @@ function readArtifact(root,key,receipt) {
 
 /** 快取只是加速用途。讀取或保存失敗時仍使用本機編譯結果，不覆寫既有檔案。 */
 async function prepare(cache) {
-  let root,key;
+  let root,key,buffer;
   if (cache) {
     try {
       root=cacheRoot(cache.directory);
       if (root) {
-        key=fingerprint();
+        buffer=Buffer.allocUnsafe(1024*1024);
+        key=fingerprint(buffer);
         const bytes=readArtifact(root,key,cache.receipt);
         if (bytes) {
           const exe=temporaryWindowsTool(name);
@@ -62,7 +77,7 @@ async function prepare(cache) {
   const exe=await compileWindowsTool(name,source,references);
   const compileMs=performance.now()-start;
   if (root && key) {
-    if (fingerprint()!==key) throw Error('監控工具編譯期間來源已改變');
+    if (fingerprint(buffer)!==key) throw Error('監控工具編譯期間來源已改變');
     try {
       const bytes=fs.readFileSync(exe);
       if (bytes.length>0 && bytes.length<=maxBytes) {

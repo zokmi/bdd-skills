@@ -18,20 +18,24 @@ function fixture(t, mode = 'ok') {
   fs.mkdirSync(path.join(root, '.bdd/run/evidence'), { recursive: true });
   fs.writeFileSync(path.join(root, '.bdd/config.json'), JSON.stringify({ mask: { selectors: ['.user'] } }));
   const log = [];
-  let reset = false, taken = false;
+  let reset = false, taken = false, restoredLate = false;
   const page = {
     url: () => mode === 'wrong' ? target.url + '/other' : target.url,
     context: () => ({
       pages: () => mode === 'extra' ? [1,2] : [1],
       cookies: () => mode === 'cookies' ? [{}] : [],
     }),
-    evaluate: () => mode === 'storage' ? 1 : 0,
+    evaluate: async () => {
+      await Promise.resolve();
+      if (mode === 'late' && reset) restoredLate = true;
+      return mode === 'storage' ? 1 : 0;
+    },
     locator(selector) {
       return {
         isVisible() { return mode !== 'hidden'; },
         count() {
           if (selector === 'css=.member') return Number(mode === 'member' || (mode === 'after' && reset));
-          return Number(selector === 'css=.open' && (mode === 'initial' || (mode === 'dirty' && reset)));
+          return Number(selector === 'css=.open' && (restoredLate || mode === 'initial' || (mode === 'dirty' && reset)));
         },
         waitFor() {}, click() { log.push('click'); },
         first() { return this; }, filter() { return this; },
@@ -118,6 +122,13 @@ test('頁面、登入、額外分頁與標題不符時不執行點擊', async t 
     await assert.rejects(runUiScenarios(options), e => e.completed?.length === 0);
     assert.deepEqual(log, ['run','close']);
   }
+});
+
+test('儲存核對期間延遲恢復展開狀態時不能進入下一案', async t => {
+  const { options, log } = fixture(t, 'late');
+  await assert.rejects(runUiScenarios(options), e => e.completed?.length === 1);
+  assert.equal(log.filter(e => e === 'click').length, 1);
+  assert.equal(log.filter(e => e === 'image').length, 1);
 });
 
 test('殘留儲存、重載異常及版本漂移保留前案，不執行下一案', async t => {

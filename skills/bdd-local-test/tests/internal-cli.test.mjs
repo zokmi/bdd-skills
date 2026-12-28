@@ -260,7 +260,7 @@ test('CLI evidence capture applies locator masks and saves only the requested We
   const { root, output } = screenshotFixture(t);
   const filename = '.bdd/run/evidence/IC-05_結帳.webp';
   const rendered = [];
-  let visibilityChecks = 0;
+  const checksAtCaptureCount = [];
   const page = {
     locator(selector) {
       return {
@@ -268,7 +268,11 @@ test('CLI evidence capture applies locator masks and saves only the requested We
         or(other) { assert.equal(other.selector, 'css=.avatar'); return this; },
         filter({ visible }) { assert.equal(visible, true); return this; },
         first() { return this; },
-        async isVisible() { visibilityChecks++; return selector === 'css=[data-pii]'; },
+        /** 記錄核對時已完成的截圖數，區分截圖前後。 */
+        async isVisible() {
+          checksAtCaptureCount.push(rendered.length);
+          return selector === 'css=[data-pii]';
+        },
         screenshot: async options => {
           assert.equal(selector, 'css=#summary');
           assert.equal(options.type, 'webp');
@@ -276,11 +280,11 @@ test('CLI evidence capture applies locator masks and saves only the requested We
           assert.equal(options.scale, 'css');
           assert.equal(options.maskColor, '#000000');
           assert.equal(Array.from(options.mask, loc => loc.selector).join(','), 'css=[data-pii],css=.avatar');
-          rendered.push(options.path);
           fs.writeFileSync(options.path, 'RIFF\x00\x00\x00\x00WEBP', 'latin1');
           const topic = path.dirname(output);
           assert.equal((await archiveCommandJson(t, maskCommand, ['--dir', topic, '--status'])).total, 0);
           assert.deepEqual(await sourceFiles(topic), []);
+          rendered.push(options.path);
         },
       };
     },
@@ -291,10 +295,32 @@ test('CLI evidence capture applies locator masks and saves only the requested We
   } };
   assert.deepEqual(await captureEvidence(session, root, { filename, target: '#summary' }), { filename, type: 'webp' });
   assert.equal(rendered.length, 1);
-  assert.equal(visibilityChecks, 1);
+  assert.deepEqual(checksAtCaptureCount, [0, 1]);
   assert.deepEqual(fs.readdirSync(output), ['IC-05_結帳.webp']);
   await assert.rejects(captureEvidence(session, root, { filename, target: '#summary' }), /already exists/);
   assert.equal(rendered.length, 1);
+});
+
+test('截圖後遮罩消失時拒絕發布、清除暫存且不重拍', async t => {
+  const { root, output } = screenshotFixture(t);
+  const filename = '.bdd/run/evidence/IC-06.png';
+  let captures = 0;
+  const mask = {
+    or() { return this; }, filter() { return this; }, first() { return this; },
+    isVisible: async () => captures === 0,
+  };
+  const page = {
+    locator: () => mask,
+    screenshot({ path: stagedPath }) {
+      captures++;
+      fs.writeFileSync(stagedPath, Buffer.from('89504e470d0a1a0a0000000d', 'hex'));
+    },
+  };
+  const session = { run: (_, code) => vm.runInNewContext(`(${code})`)(page) };
+  await assert.rejects(captureEvidence(session, root, { filename }), /No configured screenshot mask is visible/);
+  assert.equal(captures, 1);
+  assert.deepEqual(fs.readdirSync(output), []);
+  assert.deepEqual(fs.readdirSync(path.join(root, '.bdd')).sort(), ['config.json', 'run']);
 });
 
 test('CLI evidence capture leaves no file when masks do not match or capture fails', async t => {

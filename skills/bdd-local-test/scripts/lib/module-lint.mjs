@@ -27,6 +27,11 @@ export function visitLintProblems({ modules, orphans }, add, { retainFeatures = 
     const retain = typeof retainFeatures === 'function' ? retainFeatures(m) : retainFeatures;
     for (const file of retain ? m.features() : m.iterateFeatures(false)) {
       const feature = file.feature;
+      for (const { scenario, referenced, assertion } of file.design ?? []) {
+        if (scenario && referenced && assertion && !scenario.tags.includes('@樣式驗證')) {
+          add('missing-style-tag', m.name, feature, scenario.line, '警告：設計依據及樣式斷言缺少 @樣式驗證：' + scenario.title);
+        }
+      }
       for (const { line, title, ids, tags, methods } of reviewableScenarios(file)) {
         const report = (rule, message) => add(rule, m.name, feature, line, message);
         if (ids.length !== 1) {

@@ -5,7 +5,7 @@ description: 獨立唯讀審核本機 BDD 實測報告，對照核准範圍、�
 
 # 審核本機實測報告
 
-需求涉及外觀時，依[樣式驗收](../bdd-local-test/references/ui-style-verification.md)逐項查原始量測。僅文字或截圖無法證明數值符合。
+執行[設計覆蓋檢查](../bdd-local-test/references/design-check.md)。需求涉及外觀時，依[樣式驗收](../bdd-local-test/references/ui-style-verification.md)逐項查原始量測。僅文字或截圖無法證明數值符合。
 
 交[審核結果](../bdd-local-test/references/review-result.md)及[失敗明細](../bdd-local-test/references/review-failure.md)。
 

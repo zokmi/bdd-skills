@@ -206,7 +206,59 @@ function scanFeature(bytes, feature, hashFeatures, declared) {
   if (docString) result.unterminatedDocString = true;
   if (unindexedScenarios.length || !scenarios.length || docString) result.requiresFullFeature = true;
   if (hashFeatures) result.sha256 = createHash('sha256').update(bytes).digest('hex').toUpperCase();
+  // 僅供本機 lint 與設計覆蓋檢查使用，不把註解帶入索引或交接 JSON。
+  if (designBasis.test(text) || unresolved.test(text)) {
+    Object.defineProperty(result, 'design', { value: designSignals(text, reviewableScenarios(result)) });
+  }
   return result;
+}
+
+const designBasis = /(?<![@\w])UI-\d+\b|設計(?:稿|基準|規格|原型|規範)|原型|線框圖|[Ff]igma/;
+const unresolved = /待確認|尚待核准|未決/;
+const mismatch = /不同|不符|不一致|落差|差異/;
+const appearance = /(?:字(?:型|級|體)|邊框|圓角|間距|內距|外距|行高|顏色|背景色|寬度|高度|尺寸|對齊|字重|(?<![\w-])(?:font(?:-size|-weight)?|border|gap|padding|margin|color|background|width|height|display|line-height)\b|\d(?:px|rem|em)\b)/i;
+
+/** 以既有情境標頭切分前置註解、標籤及步驟。無情境時掃描模組本文。 */
+export function designSignals(text, scenarios = []) {
+  let delimiter;
+  const lines = text.split(/\r\n?|\n/).map(raw => {
+    const line = raw.trim();
+    const marker = line.slice(0, 3);
+    if (delimiter) {
+      if (marker === delimiter) delimiter = undefined;
+      return '';
+    }
+    if (marker !== '"""' && marker !== '```') return line;
+    delimiter = marker;
+    return '';
+  });
+  const starts = scenarios.map(({ line }) => {
+    let start = line - 1;
+    while (start && /^(?:#|@|$)/.test(lines[start - 1])) start--;
+    return start;
+  });
+  const groups = [];
+  for (let i = -1; i < scenarios.length; i++) {
+    const start = starts[i] ?? 0;
+    const group = lines.slice(start, starts[i + 1]);
+    const content = group.join('\n');
+    const idPattern = /(?<![@\w])UI-\d+\b/g;
+    const ids = [...new Set(content.match(idPattern) ?? [])];
+    const notes = [];
+    let assertion = false;
+    for (const [index, note] of group.entries()) {
+      const comment = note.startsWith('#') || note.startsWith('@');
+      const basis = designBasis.test(note);
+      if ((unresolved.test(note) && (i < 0 || comment || basis)) || (basis && mismatch.test(note))) {
+        notes.push({ line: start + index + 1, note, ids: note.match(idPattern) ?? [] });
+      }
+      if (!comment && /^(?:那麼|那麽|則|並且|而且|且|但是|同時|Then\b|And\b|But\b|\|)/i.test(note) && appearance.test(note)) assertion = true;
+    }
+    if (designBasis.test(content) || notes.length) {
+      groups.push({ scenario: scenarios[i], ids, notes, referenced: designBasis.test(content), assertion });
+    }
+  }
+  return groups;
 }
 
 // Include supported tagged headings that required full-file review in the quick index.

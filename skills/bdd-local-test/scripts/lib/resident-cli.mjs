@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
 import os from 'node:os';
 import { fork } from 'node:child_process';
+import { prepareResidentTool } from './resident-job-cache.mjs';
 import { guardResidentWorker } from './resident-job.mjs';
 import { createRequire } from 'node:module';
 import { isDeepStrictEqual } from 'node:util';
@@ -36,14 +37,32 @@ function isWindowedShell(file) {
 }
 
 /**
+ * 首案準備時並行預熱監控工具。只回傳計時和可信回執，不建立 Job、CLI 或瀏覽器。
+ * @param {object} [cache] 可信宿主提供的 directory 及可選 receipt，與開啟時一致。
+ * @returns {Promise<object>} 實際準備耗時、編譯耗時、命中狀態與可用的快取回執。
+ */
+export async function prewarmResidentJob(cache) {
+  if (process.platform!=='win32' || (cache!==undefined && typeof cache?.directory!=='string')) {
+    throw Error('預熱需要 Windows 及有效的監控工具設定');
+  }
+  const metrics={};
+  await prepareResidentTool(cache,metrics);
+  return Object.freeze(metrics);
+}
+
+/**
  * 建立匿名隔離測試的啟動選項，兩種最佳化互斥。
  * @param {string} cliPath 已核對的本機 CLI 路徑。
  * @param {object} [options] 瀏覽器啟動策略。
  * @param {boolean} [options.allowHeadlessShell] 允許同版且無主控台的 Shell。
+ * @param {boolean} [options.memorySaver] 精簡 Chrome 是否要求 V8 優先節省記憶體。
+ * @param {boolean} [options.compactChrome] 只限輕量、單頁、無 WebGL 的匿名功能測試。
  * @param {boolean} [options.lightweightChrome] 僅用於無 GPU、擴充功能或視覺驗收需求的 Chrome 功能測試。
  */
-export function residentLaunchOptions(cliPath, { allowHeadlessShell = false, lightweightChrome = false } = {}) {
+export function residentLaunchOptions(cliPath, { allowHeadlessShell = false, lightweightChrome = false, compactChrome = false, memorySaver = false } = {}) {
   if (typeof allowHeadlessShell !== 'boolean' || typeof lightweightChrome !== 'boolean' ||
+      typeof memorySaver !== 'boolean' || (memorySaver && !compactChrome) ||
+      typeof compactChrome !== 'boolean' || (compactChrome && !lightweightChrome) ||
       (allowHeadlessShell && lightweightChrome)) throw Error('瀏覽器選項不符');
   const chrome = { channel:'chrome', headless:true };
   if ((!allowHeadlessShell && !lightweightChrome) || process.platform !== 'win32' ||
@@ -51,7 +70,12 @@ export function residentLaunchOptions(cliPath, { allowHeadlessShell = false, lig
   if (process.env.PLAYWRIGHT_MCP_EXECUTABLE_PATH || process.env.PLAYWRIGHT_MCP_BROWSER ||
       process.env.PWTEST_CLI_EXECUTABLE_PATH) throw Error('啟動選項與瀏覽器環境設定衝突');
   if (lightweightChrome) {
-    return { ...chrome, args:['--disable-background-mode','--disable-gpu','--disable-gpu-shader-disk-cache'] };
+    const args=['--disable-background-mode','--disable-gpu','--disable-gpu-shader-disk-cache'];
+    // 控制頁及一個操作頁。保留 Chrome 自身的跨站隔離與必要的額外程序。
+    if (compactChrome) args.push('--disable-component-extensions-with-background-pages',
+      '--disable-software-rasterizer','--renderer-process-limit=2');
+    if (memorySaver) args.push('--js-flags=--optimize-for-size');
+    return { ...chrome, args };
   }
   try {
     const require = createRequire(cliPath);
@@ -99,8 +123,9 @@ const fallbackScope=new AsyncLocalStorage();
 const origins=new WeakMap();
 
 /** 只載入 CLI 套件，未取得本次票據與 Job 前不執行任何瀏覽器命令。 */
-function startWorker(entry,cwd,pipeline,name) {
+function startWorker(entry,cwd,pipeline,name,cliCompileCache) {
   const env={...process.env,NO_UPDATE_NOTIFIER:'1',
+    ...(cliCompileCache?{NODE_COMPILE_CACHE:cliCompileCache}:{}),
     ...(pipeline?{PLAYWRIGHT_MCP_TIMEOUT_SETTLE:'0'}:{})};
   const start=performance.now();
   const child=fork(new URL('./resident-worker.mjs',import.meta.url),name?[entry,name]:[entry],{
@@ -180,10 +205,28 @@ export async function openResidentSession(session, options) {
 }
 
 /** 依工作階段所有權區分既有瀏覽器及完整生命週期模式。 */
-function clientFor(session, { cliPath, cwd, timeoutMs = 90000, contextPipeline = false, windowsJob = false, windowsJobCache, chromeExitGraceMs=0, serviceCloseTimeoutMs=0 }, owned = false) {
+function clientFor(session, { cliPath, cwd, timeoutMs = 90000, contextPipeline = false, fastBlank = false, cliCompileCache, windowsJob = false, windowsJobCache, chromeExitGraceMs=0, serviceCloseTimeoutMs=0, closeBudgetMs=0, windowsJobMode='normal' }, owned = false) {
   const name = session?.name;
+  if (typeof fastBlank!=='boolean' || ((fastBlank || cliCompileCache!==undefined) &&
+      (!owned || !contextPipeline || !windowsJob))) throw Error('快速啟動限專屬 Job 及命令管線');
+  if (cliCompileCache!==undefined) {
+    // 只接受可信宿主在工作樹外提供的專用目錄，避免沿用專案內的快取。
+    if (typeof cliCompileCache!=='string' || !/^[A-Za-z]:[\\/]/.test(cliCompileCache) ||
+        process.env.NODE_COMPILE_CACHE!==undefined || process.env.NODE_DISABLE_COMPILE_CACHE!==undefined ||
+        !fs.lstatSync(cliCompileCache).isDirectory() ||
+        fs.realpathSync.native(cliCompileCache).toLowerCase()!==path.resolve(cliCompileCache).toLowerCase() ||
+        !path.relative(fs.realpathSync.native(cwd),cliCompileCache).startsWith('..'+path.sep) ||
+        !path.relative(cliCompileCache,fs.realpathSync.native(cwd)).startsWith('..'+path.sep)) throw Error('CLI 編譯快取目錄不符');
+  }
+  if (!['normal','diagnostic'].includes(windowsJobMode) || (windowsJobMode==='diagnostic' && !windowsJob)) {
+    throw Error('Job 監控模式不符');
+  }
   if (serviceCloseTimeoutMs!==0 && (!windowsJob || !owned || !Number.isSafeInteger(serviceCloseTimeoutMs) ||
       serviceCloseTimeoutMs<1000 || serviceCloseTimeoutMs>60000)) throw Error('服務關閉逾時設定不符');
+  if (closeBudgetMs!==0 && (!serviceCloseTimeoutMs || !Number.isSafeInteger(closeBudgetMs) ||
+      closeBudgetMs<serviceCloseTimeoutMs || closeBudgetMs>=timeoutMs || chromeExitGraceMs!==0)) {
+    throw Error('關閉預算設定不符');
+  }
   if (chromeExitGraceMs!==0 && (!windowsJob || !owned || !Number.isSafeInteger(chromeExitGraceMs) ||
       chromeExitGraceMs<1000 || chromeExitGraceMs>=Math.min(timeoutMs,30000))) throw Error('Chrome 退出寬限設定不符');
   if (windowsJobCache!==undefined && (!windowsJob || typeof windowsJobCache?.directory!=='string')) {
@@ -234,22 +277,43 @@ function clientFor(session, { cliPath, cwd, timeoutMs = 90000, contextPipeline =
   /** 確認 Chrome 已退出且 Job 無額外程序後，保留退出後寬限並再查一次。 */
   async function checkService(command) {
     if (pending!==command || !drainJob) return;
-    let exited;
-    try { exited=await drainJob.browserExit(); }
+    const at=performance.now();
+    let status;
+    try { status=await drainJob.browserExit(); }
     catch { if (pending===command) stop('無法驗證瀏覽器退出'); return; }
     if (pending!==command) return;
+    /** 核心狀態探測次數與累計等待毫秒，不含探測間隔。 */
+    metrics.closeProbes=(metrics.closeProbes??0)+1;
+    metrics.closeProbeMs=(metrics.closeProbeMs??0)+performance.now()-at;
+    const exited=status?.exited;
     if (!Number.isSafeInteger(exited) || exited<metrics.stopUtcMs || exited>Date.now()) {
+      /** 未取得安全退出證明的次數，包含仍有其他程序時。 */
+      metrics.closeUnconfirmed=(metrics.closeUnconfirmed??0)+1;
       command.confirmExit=undefined;
       command.watch=setTimeout(checkService,500,command);
       return;
     }
-    if (command.confirmExit!==exited) {
+    // 兩次必須是同一個主程序退出時間及同一個主控台宿主。
+    const now=performance.now();
+    const elapsed=Date.now()-exited;
+    const left=closeBudgetMs ? closeBudgetMs-(now-command.sent) : Infinity;
+    const changed=command.confirmExit!==exited || command.consoleId!==status.consoleId;
+    if (changed || now-command.confirmAt<1000 || (left>0 && elapsed<serviceCloseTimeoutMs)) {
+      if (changed) {
+        command.confirmAt=now;
+        /** 最後一次連續有效退出核對的起點，從送出 close 算起。 */
+        metrics.closeQuietMs=now-command.sent;
+      }
+      command.consoleId=status.consoleId;
       command.confirmExit=exited;
-      const elapsed=Math.max(0,Date.now()-exited);
-      command.watch=setTimeout(checkService,Math.max(1000,serviceCloseTimeoutMs-elapsed),command);
+      const delay=Math.max(command.confirmAt+1000-now,Math.min(left,serviceCloseTimeoutMs-elapsed));
+      command.watch=setTimeout(checkService,Math.ceil(delay),command);
       return;
     }
     /** 主程序退出且宿主未收到完成回執，改由本組 Job 排空。 */
+    /** 回退決策依據與從命令送出至確認可回收的毫秒數。 */
+    metrics.closeTimeoutReason=left<=0 ? 'budget' : 'service';
+    metrics.closeDecisionMs=now-command.sent;
     metrics.serviceTimedOut=true;
     metrics.stopAcknowledged=false;
     stop('CLI 服務關閉逾時');
@@ -260,7 +324,7 @@ function clientFor(session, { cliPath, cwd, timeoutMs = 90000, contextPipeline =
   function launch() {
     const start = performance.now();
     const warm=owned && windowsJob && !contextPipeline && fallbackScope.getStore()?.workers?.take(entry,cwd);
-    const worker=warm || startWorker(entry,cwd,contextPipeline,name);
+    const worker=warm || startWorker(entry,cwd,contextPipeline,name,cliCompileCache);
     client=worker.child;
     stopped=worker.stopped;
     client.on('error', () => stop('常駐 CLI 無法通訊'));
@@ -278,7 +342,12 @@ function clientFor(session, { cliPath, cwd, timeoutMs = 90000, contextPipeline =
         /** 初次建立關閉管線的毫秒數。 */
         if (Number.isFinite(reply.closeConnectMs)) metrics.closeConnectMs=reply.closeConnectMs;
         if (serviceCloseTimeoutMs && drainJob && serviceCloseTimeoutMs<timeoutMs) {
-          pending.watch=setTimeout(checkService,serviceCloseTimeoutMs,pending);
+          /** 從宿主派送至收到寫入通知，包含工作端及 IPC。 */
+          metrics.stopReceiptMs=performance.now()-pending.sent;
+          // 讓第一秒的兩次核對間隔與服務寬限重疊。決策仍須滿足退出後寬限或完整預算。
+          const first=Math.max(1000,serviceCloseTimeoutMs-1000);
+          const delay=closeBudgetMs ? Math.min(first,closeBudgetMs-metrics.stopReceiptMs-1000) : first;
+          pending.watch=setTimeout(checkService,Math.max(0,delay),pending);
         }
         if (chromeExitGraceMs && drainJob) {
           pending.release=setTimeout(()=>{
@@ -317,14 +386,23 @@ function clientFor(session, { cliPath, cwd, timeoutMs = 90000, contextPipeline =
         metrics.workerWaitMs=Math.max(0,worker.ready-start);
         /** CLI 套件載入毫秒數。 */
         metrics.workerLoadMs=worker.loadMs;
+        /** 派送開啟前已與準備工作重疊的工作端等待，排除借用前的預熱。 */
+        metrics.workerOverlapMs=Math.max(0,Math.min(worker.ready,pending.sent)-start);
+        /** 派送後仍需等工作端就緒的毫秒數。 */
+        metrics.workerAfterDispatchMs=Math.max(0,worker.ready-pending.sent);
+        /** 工作端啟動與 IPC 耗時，扣除 CLI 套件載入。 */
+        metrics.workerBootMs=Math.max(0,metrics.workerReadyMs-worker.loadMs);
         /** 是否取得本輪候補。 */
         metrics.workerPrewarmed=Boolean(warm);
         /** 服務建立、監聽時間、管線連線及連線至空白頁回執。 */
-        for (const key of ['daemonReadyMs','listeningUtcMs','cliConnectMs','blankReadyMs']) {
+        for (const key of ['daemonStartWaitMs','daemonReadyMs','listeningUtcMs','connectWaitMs','cliConnectMs','blankReadyMs']) {
           if (Number.isFinite(reply.open[key])) metrics[key]=reply.open[key];
         }
         metrics.workerOverheadMs = performance.now()-start-reply.open.commandMs;
         metrics.openCommandMs = reply.open.commandMs;
+        /** 是否實際使用具名空白頁核對，及是否要求 Node 編譯快取。 */
+        metrics.blankProbed=reply.open.blankProbed===true;
+        metrics.cliCacheRequested=cliCompileCache!==undefined;
       }
       if (pending.close && reply.close && reply.close.stopUtcMs===metrics.stopUtcMs) {
         /** 僅明確收到 stop 成功回覆為真。 */
@@ -332,6 +410,8 @@ function clientFor(session, { cliPath, cwd, timeoutMs = 90000, contextPipeline =
         /** stop 寫入後至服務回覆的毫秒數，缺少回覆時不填。 */
         if (metrics.stopAcknowledged && Number.isFinite(reply.close.serviceResponseMs)) {
           metrics.serviceResponseMs=reply.close.serviceResponseMs;
+          /** 服務確認 stop 至工作端完成 CLI 清理的時間。 */
+          if (Number.isFinite(reply.close.closeReplyTailMs)) metrics.closeReplyTailMs=reply.close.closeReplyTailMs;
         }
       }
       clearTimeout(pending.timer);
@@ -359,14 +439,21 @@ function clientFor(session, { cliPath, cwd, timeoutMs = 90000, contextPipeline =
     const start = performance.now();
     if (windowsJob) {
       launch();
-      drainJob=await guardResidentWorker(client,()=>stop('程序群組監控已中斷'),windowsJobCache,metrics);
+      drainJob=await guardResidentWorker(client,()=>stop('程序群組監控已中斷'),windowsJobCache,metrics,windowsJobMode);
       if (failed) throw Error('程序群組啟動失敗');
       /** 包含首次編譯及 Job 綁定的毫秒數。 */
       metrics.jobSetupMs=performance.now()-start;
     }
     dispatched=true;
-    const reply = await request({open:file,session:name});
+    /** 開始建立工作階段至準備派送 open，包括 Job 建立及綁定。 */
+    metrics.openDispatchMs=performance.now()-start;
+    const reply = await request({open:file,session:name,fastBlank});
     metrics.openMs = performance.now()-start;
+    /** 派送至回執的剩餘傳輸、排程與解析時間，不重複計算載入。 */
+    if (Number.isFinite(metrics.openCommandMs)) {
+      metrics.openTransportMs=Math.max(0,metrics.openMs-metrics.openDispatchMs-
+        metrics.workerAfterDispatchMs-metrics.openCommandMs);
+    }
     if (reply.session !== name || reply.result?.isError || !Number.isSafeInteger(reply.pid) || reply.pid<1) {
       throw Error('具名 CLI 啟動回執不符');
     }
@@ -407,6 +494,20 @@ function clientFor(session, { cliPath, cwd, timeoutMs = 90000, contextPipeline =
 
   /** 即使 CLI 或宿主清理失敗，也必須驗證這次工作階段的程序群組。 */
   async function cleanup() {
+    const start=performance.now();
+    try { await finishCleanup(); }
+    finally {
+      /** 單次完整關閉時間，涵蓋工作端退出、宿主回退及 Job 排空。 */
+      metrics.closeTotalMs=performance.now()-start;
+      if (closeBudgetMs) {
+        /** 預算只限制回執等待，不中斷必要的隔離檢查與回收。 */
+        metrics.closeOverrunMs=Math.max(0,metrics.closeTotalMs-closeBudgetMs);
+      }
+    }
+  }
+
+  /** 先關閉客戶端，失敗仍排空專屬 Job。 */
+  async function finishCleanup() {
     let problem;
     try { await closeClient(); } catch (error) { problem=error; }
     if (drainJob) {

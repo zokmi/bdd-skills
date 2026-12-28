@@ -71,8 +71,12 @@ async function reloadPage(page, { initialAbsent, ...guard }, check) {
   const context = page.context();
   const clean = async () => {
     await check(page, guard);
-    if ((await context.cookies()).length || await page.evaluate(async () =>
-      localStorage.length + sessionStorage.length + (await indexedDB.databases()).length + (await caches.keys()).length)) {
+    // 單次重設的儲存檢查互不相依，全部成功後才可繼續。
+    const [cookies, storage] = await Promise.all([context.cookies(), page.evaluate(async () => {
+      const [databases, cachesFound] = await Promise.all([indexedDB.databases(), caches.keys()]);
+      return localStorage.length + sessionStorage.length + databases.length + cachesFound.length;
+    })]);
+    if (cookies.length || storage) {
       throw Error('UI 工作階段有殘留狀態');
     }
   };
@@ -80,10 +84,11 @@ async function reloadPage(page, { initialAbsent, ...guard }, check) {
   const response = await page.reload({ waitUntil: 'domcontentloaded', timeout: 15000 });
   if (!response?.ok() || response.url() !== guard.url || response.request().redirectedFrom()) throw Error('UI 重載目標不符');
   await page.locator('css=' + guard.visible).waitFor({ state: 'visible', timeout: 15000 });
-  await clean();
+  // 等待服務與儲存核對完成後才檢查初始畫面，避免漏掉延遲恢復的狀態。
+  const [address] = await Promise.all([response.serverAddr(), clean()]);
   if (await page.locator('css=' + initialAbsent).count() !== 0) throw Error('UI 初始狀態不符');
   const headers = response.headers();
-  return { run: headers['x-run'], build: headers['x-build'], ip: (await response.serverAddr())?.ipAddress };
+  return { run: headers['x-run'], build: headers['x-build'], ip: address?.ipAddress };
 }
 
 /** 在下一案操作前由宿主獨立核實本次回應。無法驗證時不得回退重送。 */

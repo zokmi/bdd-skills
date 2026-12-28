@@ -56,7 +56,11 @@ function startMonitor(exe) {
 }
 
 /** 只在 Windows 專屬 CLI 開啟前綁定工作端。宿主結束時由 stdin EOF 觸發回收。 */
-export async function guardResidentWorker(worker,onFailure,cache,metrics={}) {
+export async function guardResidentWorker(worker,onFailure,cache,metrics={},mode="diagnostic") {
+  if (!['normal','diagnostic'].includes(mode)) throw Error('Job 監控模式不符');
+  /** 本次綁定的監控模式，重用時重新指定。 */
+  metrics.windowsJobMode=mode;
+  const diagnostic=mode==='diagnostic';
   const state=scope.getStore();
   const exe=await prepareResidentTool(cache,metrics);
   const start=performance.now();
@@ -76,7 +80,7 @@ export async function guardResidentWorker(worker,onFailure,cache,metrics={}) {
     guard.stdin.write(worker.pid+'\n');
     if ((await lines.next()).value!=='pinned') throw Error('無法識別工作端');
     await new Promise((resolve,reject)=>worker.send({probeJob:true},err=>err?reject(err):resolve()));
-    guard.stdin.write('bind\n');
+    guard.stdin.write(diagnostic?'diagnostic\n':'bind\n');
     if ((await lines.next()).value!=='ready') throw Error('無法建立專屬程序群組');
     /** 啟動監控、驗證 IPC 及綁定 Job 的毫秒數。 */
     metrics.jobBindMs=performance.now()-start;
@@ -97,12 +101,17 @@ export async function guardResidentWorker(worker,onFailure,cache,metrics={}) {
       const trace=(await lines.next()).value;
       if ((await lines.next()).value!=='idle' || !/^\d+$/.test(count)) throw Error('無法確認專屬程序已排空');
       if (!state) await monitor.close();
-      const [unknown,dropped,events,chrome,terminalDropped,terminals,exitUtcMs,forced,launcherDropped,launchers]=JSON.parse(trace);
-      /** wt.exe 啟動器的超額數，不能視為實際視窗數。 */
-      metrics.terminalLauncherDropped=launcherDropped;
-      /** 僅收集 Job 內的 wt.exe 直接來源，不推斷系統代開的要求者。 */
-      metrics.terminalLauncherStarts=Object.freeze(launchers.map(([pid,parentPid,source,startedUtc])=>
-        Object.freeze({pid,parentPid,source,startedUtc})));
+      const [unknown,dropped,events,chrome,terminalDropped,terminals,exitUtcMs,forced,launcherDropped,launchers,cpuTicks,peakBytes]=JSON.parse(trace);
+      if (diagnostic) {
+        /** Windows Job 累計核心毫秒與峰值提交量 MiB。 */
+        metrics.jobCpuMs=cpuTicks/10000;
+        metrics.jobPeakMiB=peakBytes/1048576;
+  /** wt.exe 啟動器的超額數，不能視為實際視窗數。 */
+        metrics.terminalLauncherDropped=launcherDropped;
+        /** 僅收集 Job 內的 wt.exe 直接來源，不推斷系統代開的要求者。 */
+        metrics.terminalLauncherStarts=Object.freeze(launchers.map(([pid,parentPid,source,startedUtc])=>
+          Object.freeze({pid,parentPid,source,startedUtc})));
+      }
       /** 是否在停止命令逾時後成功要求核心終止已核對的 Chrome。 */
       metrics.chromeForced=forced;
       if (chrome && chrome[1]===metrics.serverPid && exitUtcMs>=chrome[2]) {
@@ -115,11 +124,13 @@ export async function guardResidentWorker(worker,onFailure,cache,metrics={}) {
         /** 同一服務啟動的 Chrome 程序建立至服務回報監聽，含 Context 初始化。 */
         metrics.chromeStartupMs=metrics.listeningUtcMs-chrome[2];
       }
-      /** 超過上限的 Windows Terminal 啟動數。 */
-      metrics.terminalDropped=terminalDropped;
-      /** 僅此 Job 內的 Windows Terminal 來源，與桌面視窗事件分開記錄。 */
-      metrics.terminalStarts=Object.freeze(terminals.map(([pid,parentPid,source,startedUtc])=>
-        Object.freeze({pid,parentPid,source,startedUtc})));
+      if (diagnostic) {
+  /** 超過上限的 Windows Terminal 啟動數。 */
+        metrics.terminalDropped=terminalDropped;
+        /** 僅此 Job 內的 Windows Terminal 來源，與桌面視窗事件分開記錄。 */
+        metrics.terminalStarts=Object.freeze(terminals.map(([pid,parentPid,source,startedUtc])=>
+          Object.freeze({pid,parentPid,source,startedUtc})));
+      }
       /** 未能辨識名稱的 Job 程序數。 */
       metrics.jobUnidentified=unknown;
       /** 超過記錄上限的 CMD 次數。 */
@@ -146,8 +157,11 @@ export async function guardResidentWorker(worker,onFailure,cache,metrics={}) {
     if (checking) return checking;
     guard.stdin.write('status '+metrics.serverPid+'\n');
     checking=lines.next().then(({value})=>{
-      if (!/^exit [0-9]+$/.test(value)) throw Error('瀏覽器退出查詢回執不符');
-      return Number(value.slice(5));
+      if (!/^exit [0-9]+ (0|[1-9][0-9]*:[0-9]+)$/.test(value)) throw Error('瀏覽器退出查詢回執不符');
+      const [,time,consoleId]=value.split(' ');
+      /** 只記錄曾核對通過的主控台宿主，不以此推測視窗顯示。 */
+      if (diagnostic && consoleId!=='0') metrics.jobConsoleVerified=true;
+      return {exited:Number(time),consoleId};
     }).finally(()=>{ checking=undefined; });
     return checking;
   };

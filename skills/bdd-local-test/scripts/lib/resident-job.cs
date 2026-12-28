@@ -79,6 +79,43 @@ internal static class ResidentJob
         }
 
         [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(IntPtr process, uint milliseconds);
+        // 只接受同一 Job 中在工作端建立後啟動的系統主控台宿主。未知成員一律繼續等待。
+        internal string QuietMembers(IntPtr job, Process worker, int server)
+        {
+            var list = new byte[8 + 3 * IntPtr.Size];
+            if (!QueryInformationJobObject(job, 3, list, list.Length, IntPtr.Zero)) return null;
+            int count = BitConverter.ToInt32(list, 4);
+            if (count != BitConverter.ToInt32(list, 0) || count < 1 || count > 3) return null;
+            bool hasWorker = false, hasServer = false;
+            string console = "0";
+            for (int i = 0; i < count; i++)
+            {
+                int id = BitConverter.ToInt32(list, 8 + i * IntPtr.Size);
+                if (id == worker.Id) hasWorker = true;
+                if (id == server) hasServer = true;
+                if (id == worker.Id || id == server) continue;
+                if (console != "0" || id <= 0) return null;
+                var handle = OpenProcess(0x101000, false, id);
+                if (handle == IntPtr.Zero) return null;
+                try
+                {
+                    int size = 1024;
+                    var path = new System.Text.StringBuilder(size);
+                    if (!QueryFullProcessImageName(handle, 0, path, ref size) ||
+                        !String.Equals(path.ToString(), System.IO.Path.Combine(Environment.SystemDirectory, "conhost.exe"),
+                            StringComparison.OrdinalIgnoreCase)) return null;
+                    long created = Created(handle);
+                    bool member;
+                    if (!IsProcessInJob(handle, job, out member) || !member ||
+                        WaitForSingleObject(handle, 0) != 258 || created < Created(worker.Handle)) return null;
+                    console = id + ":" + created;
+                }
+                catch { return null; }
+                finally { CloseHandle(handle); }
+            }
+            return hasWorker && hasServer && !worker.HasExited && Active(job) == count ? console : null;
+        }
+
         // 查詢核心記錄的退出時刻，避免用監測取樣時間估算。
         long ExitUtcMs()
         {
@@ -102,15 +139,22 @@ internal static class ResidentJob
             return created;
         }
 
+        // 監聽與退出核對分屬不同執行緒，各自重用查詢緩衝區。
+        [ThreadStatic] static System.Text.StringBuilder _image;
+
         // 先固定控制代碼，再確認仍屬於本 Job。
         static string Name(IntPtr process, IntPtr job)
         {
             bool member;
             if (!IsProcessInJob(process, job, out member) || !member) throw new InvalidOperationException();
-            int size = 1024;
-            var path = new System.Text.StringBuilder(size);
+            var path = _image ?? (_image = new System.Text.StringBuilder(1024));
+            path.Clear();
+            int size = path.Capacity;
             if (!QueryFullProcessImageName(process, 0, path, ref size)) throw new InvalidOperationException();
-            return System.IO.Path.GetFileNameWithoutExtension(path.ToString()).ToLowerInvariant();
+            // 只複製檔名，避免為每個 Chrome 子程序配置整條路徑。
+            int start = size;
+            while (start > 0 && path[start - 1] != '\\' && path[start - 1] != '/') start--;
+            return System.IO.Path.GetFileNameWithoutExtension(path.ToString(start, size - start)).ToLowerInvariant();
         }
 
         // 父程序已退出或編號已重用時，不推測來源。
@@ -134,13 +178,19 @@ internal static class ResidentJob
         }
 
         // 收到停止訊號前持續接收 JOB_OBJECT_MSG_NEW_PROCESS。
-        internal void Read(IntPtr job, IntPtr port)
+        internal void Read(IntPtr job, IntPtr port, bool diagnostic)
         {
             uint message;
             IntPtr key, id;
             while (GetQueuedCompletionStatus(port, out message, out key, out id, uint.MaxValue))
             {
                 if (key.ToInt64() == 2) return;
+                // JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO 只喚醒等待者，仍以核心實際計數為準。
+                if (message == 4)
+                {
+                    lock (this) Monitor.PulseAll(this);
+                    continue;
+                }
                 if (message != 6) continue;
                 int pid = id.ToInt32();
                 var process = OpenProcess(0x1000, false, pid);
@@ -150,8 +200,12 @@ internal static class ResidentJob
                     var name = Name(process, job);
                     long created = Created(process);
                     var identity = Tuple.Create(pid, created);
+                    bool browser = name == "chrome" && _chrome == "null";
+                    bool trace = name == "cmd" || (diagnostic && (name == "windowsterminal" || name == "wt"));
+                    // 其餘子程序只需登記一次；來源查詢失敗仍保留為未辨識。
+                    if (!browser && !trace) { _seen.Add(identity); continue; }
                     if (_seen.Contains(identity)) continue;
-                    if (name == "chrome" && _chrome == "null")
+                    if (browser)
                     {
                         _serverPid = Parent(process).ToInt32();
                         _browserPid = pid;
@@ -160,7 +214,7 @@ internal static class ResidentJob
                         Interlocked.Exchange(ref _browser, process);
                         process = IntPtr.Zero;
                     }
-                    if (name == "cmd" || name == "windowsterminal" || name == "wt")
+                    if (trace)
                     {
                         var start = DateTime.FromFileTimeUtc(created);
                         int parent = Parent(process).ToInt32();
@@ -179,13 +233,22 @@ internal static class ResidentJob
         }
 
         // 回報未辨識數與超出上限的事件，避免把缺測當成零次。
-        internal void Report(IntPtr job)
+        internal void Report(IntPtr job, bool diagnostic)
         {
             var info = new byte[48];
             if (!QueryInformationJobObject(job, 1, info, info.Length, IntPtr.Zero)) throw new InvalidOperationException();
-            Console.WriteLine("[{0},{1},[{2}],{3},{4},[{5}],{6},{7},{8},[{9}]]", Math.Max(0, BitConverter.ToInt32(info, 36) - _seen.Count),
+            // 一般模式不查擴充效能資料，未追蹤的程序數不得視為零。
+            long cpuTicks = 0, peakBytes = 0;
+            if (diagnostic)
+            {
+                var ext = new byte[IntPtr.Size == 8 ? 144 : 112];
+                if (!QueryInformationJobObject(job, 9, ext, ext.Length, IntPtr.Zero)) throw new InvalidOperationException();
+                cpuTicks = BitConverter.ToInt64(info, 0) + BitConverter.ToInt64(info, 8);
+                peakBytes = IntPtr.Size == 8 ? BitConverter.ToInt64(ext, 136) : BitConverter.ToUInt32(ext, 108);
+            }
+            Console.WriteLine("[{0},{1},[{2}],{3},{4},[{5}],{6},{7},{8},[{9}],{10},{11}]", Math.Max(0, BitConverter.ToInt32(info, 36) - _seen.Count),
                 _dropped, String.Join(",", _events.ToArray()), _chrome, _terminalDropped, String.Join(",", _terminals.ToArray()),
-                ExitUtcMs(), _forced ? "true" : "false", _launcherDropped, String.Join(",", _launchers.ToArray()));
+                ExitUtcMs(), _forced ? "true" : "false", _launcherDropped, String.Join(",", _launchers.ToArray()), cpuTicks, peakBytes);
             if (_browser != IntPtr.Zero) CloseHandle(_browser);
         }
     }
@@ -200,13 +263,21 @@ internal static class ResidentJob
     }
 
     // 給瀏覽器輔助程序自然退出的時間，不搜尋或終止其他工作階段。
-    static int Drain(IntPtr job, int milliseconds)
+    static int Drain(IntPtr job, Trace trace, int milliseconds)
     {
         var timer = Stopwatch.StartNew();
-        int count;
-        while ((count = Active(job)) != 0 && timer.ElapsedMilliseconds < milliseconds)
-            Thread.Sleep(25);
-        return count;
+        lock (trace)
+        {
+            int count;
+            while ((count = Active(job)) != 0)
+            {
+                int left = milliseconds - (int)timer.ElapsedMilliseconds;
+                if (left <= 0) break;
+                // 完成通訊埠可能漏報，保留原來的最長輪詢間隔和逾時界線。
+                Monitor.Wait(trace, Math.Min(25, left));
+            }
+            return count;
+        }
     }
 
     // 宿主驗證 IPC 仍連到原工作端後才授權綁定，成功後才可啟動 CLI。
@@ -235,15 +306,18 @@ internal static class ResidentJob
         {
             if (Parent(worker.Handle) != Parent(self.Handle)) return 1;
             Console.WriteLine("pinned");
-            if (Console.ReadLine() != "bind" || worker.HasExited) return 1;
+            // 宿主核對 IPC 時先準備空 Job 及通知埠，確認綁定前不加入任何程序。
             var job = CreateJobObject(IntPtr.Zero, null);
             if (job == IntPtr.Zero) return 1;
             var port = CreateIoCompletionPort(new IntPtr(-1), IntPtr.Zero, IntPtr.Zero, 1);
             try
             {
                 if (port == IntPtr.Zero || !SetInformationJobObject(job, 7, new[] { new IntPtr(1), port }, 2 * IntPtr.Size)) return 1;
+                string bind = Console.ReadLine();
+                bool diagnostic = bind == "diagnostic";
+                if ((!diagnostic && bind != "bind") || worker.HasExited) return 1;
                 var trace = new Trace();
-                var listener = new Thread(() => trace.Read(job, port)) { IsBackground = true };
+                var listener = new Thread(() => trace.Read(job, port, diagnostic)) { IsBackground = true };
                 listener.Start();
                 // JobObjectExtendedLimitInformation，LimitFlags = KILL_ON_JOB_CLOSE。
                 var limits = new byte[IntPtr.Size == 8 ? 144 : 112];
@@ -261,8 +335,8 @@ internal static class ResidentJob
                     {
                         // 主程序退出後，額外的 Chrome 輔助程序仍可能在清理。此時不授權逾時回收。
                         long exited = worker.HasExited ? 0L : trace.BrowserExit(server, job);
-                        int expected = server == pid ? 1 : 2;
-                        Console.WriteLine("exit " + (exited > 0 && Active(job) == expected ? exited : 0L));
+                        string members = exited > 0 ? trace.QuietMembers(job, worker, server) : null;
+                        Console.WriteLine(members == null ? "exit 0 0" : "exit " + exited + " " + members);
                     }
                     else if (!released && command.StartsWith("release ", StringComparison.Ordinal) &&
                         int.TryParse(command.Substring(8), out server))
@@ -274,11 +348,11 @@ internal static class ResidentJob
                     command = Console.ReadLine();
                 }
                 if (command != "drain") return 1;
-                int remaining = Drain(job, 1500);
-                if (remaining > 0 && (!TerminateJobObject(job, 1) || Drain(job, 5000) != 0)) return 1;
+                int remaining = Drain(job, trace, 1500);
+                if (remaining > 0 && (!TerminateJobObject(job, 1) || Drain(job, trace, 5000) != 0)) return 1;
                 Console.WriteLine(remaining);
                 if (!PostQueuedCompletionStatus(port, 0, new IntPtr(2), IntPtr.Zero) || !listener.Join(1000)) return 1;
-                trace.Report(job);
+                trace.Report(job, diagnostic);
                 return 0;
             }
             finally { CloseHandle(job); if (port != IntPtr.Zero) CloseHandle(port); }

@@ -1,5 +1,11 @@
 # 首次派工與 UI 批次操作
 
+## v5.43 專屬 CLI 啟動與遮罩
+
+僅在 Windows 全新隔離工作階段同時開啟 windowsJob 與 contextPipeline 時，可向 openResidentSession 傳入 fastBlank 或 cliCompileCache。兩者預設關閉。fastBlank 僅在已驗證 CLI 服務建立後，將首次預設空白導覽換成核對唯一頁面、about:blank 與空 Cookie。缺介面沿用原流程，核對失敗中止並清理，不重送。
+cliCompileCache 接受可信宿主預先建立、限本次執行帳號寫入的專用絕對路徑。請使用工作樹外同磁碟的獨立目錄，禁止共用其他來源快取。只給子程序設定 NODE_COMPILE_CACHE，由宿主負責清理。blankProbed 表示已核對，cliCacheRequested 只代表要求快取，不能推定命中。首次建立與後續樣本分開分析。
+簡單 CSS 遮罩以聯集定位，保留取證前後的可見核對及黑色遮罩。複雜選擇器保留各自的 Locator。
+
 多頁或不同操作類型先依[混合情境策略](ui-strategy.md)分組，再選用適用的執行方式。
 
 適用可信本機、同一組、同一 URL 的唯讀互動，例如 FAQ 展開與收合。主代理先固定需求、版本、範圍與驗收項目，核實可用代理名額和瀏覽器隔離。僅能提前準備工作程序與專屬空白頁。依賴未達成、權限不明或執行權尚未取得時，禁止導覽、還原身分、登入、送出請求或提早登記正式操作。可安全預備時，讓同一代理在環境準備期間接收本組必要指引，放行後接續實測。
@@ -222,3 +228,47 @@ const localToggle = { scope: '.faq-container', initialAbsent: '.faq-answer' };
 Windows 專屬 Job 預設停用服務逾時回收。可用 `serviceCloseTimeoutMs` 指定 1000 至 60000 整數毫秒，0 停用。命令總逾時優先。stop 寫入後等待指定時長，再核對同一服務的 Chrome 主程序已退出、退出時間不早於 stop，且 Job 程序數符合工作端與服務數量。從退出起至少等待相同時長，兩次核對至少相隔 1 秒。宿主仍無完成回執時停止工作端，改由專屬 Job 排空，不重送 stop。此路徑記錄 `serviceTimedOut=true`、`stopAcknowledged=false`，不填服務回應時間。只有驗證排空後才標記 closed 與 fallback。這個計時器不終止仍在執行的 Chrome，獨立的 Chrome 提前回收仍預設停用。
 
 `terminal-source.ps1` 依活動識別與時間交叉查詢 TWinUI、Shell-Core 及 AppModel 事件。request.candidates 僅保留明示要求端的欄位與來源識別。只有要求端一致、具明確目標且通道可讀才填 requesterPid。此 PID 可能仍是中介者，缺少證據時原始要求者未知。使用 unavailableChannels 核對缺測。不會變更事件稽核設定。
+
+### Windows Job 監控模式（5.37.0）
+
+使用專屬工作階段時，在每個 openResidentSession（含回退工廠）指定 `windowsJob: true`。一般模式 `windowsJobMode: 'normal'` 為預設。保留 Job 隔離、主程序退出時間、清理驗證及宿主斷線回收。一般模式也核對新增程序的名稱與建立時間，回報 cmdStarts、cmdDropped、jobUnidentified。Terminal 明細及 Job 資源統計限 diagnostic。
+
+效能診斷模式 `windowsJobMode: 'diagnostic'` 另外提供原有程序來源與遺漏數、`jobCpuMs`（本 Job 累計核心毫秒）、`jobPeakMiB`（峰值提交量）及 `jobConsoleVerified`（查詢時曾認出系統主控台宿主）。此 Job 不含外部測試宿主及監控程序。重用監控工具會逐組重新選擇模式並建立新 Job。確認是否顯示視窗仍須另用桌面事件。
+
+`serviceCloseTimeoutMs` 預設仍為 0。明確設定 8000 時，兩次確認須有相同的 Chrome 退出時間，且成員清單須有工作端與通過身分檢查的服務。只容許額外一個由本 Job 納管、建立時間不早於工作端、仍存活且完整路徑等於系統目錄 conhost.exe 的程序。兩次的 PID 與建立時間必須相同。清單不完整、其他成員仍在或無法核實時繼續等候。這項核對不會單獨終止 conhost.exe。服務逾時表示宿主仍未收到完成回執，可能包含工作端處理時間。
+
+### v5.38 首案預熱、精簡 Chrome 與排空
+
+在 Windows 可信宿主已決定使用專屬 Job 後，可呼叫 `prewarmResidentJob(cache)`，與首案設定或本機環境核對並行。預熱僅準備監控工具，沒有建立工作階段或瀏覽器。與 `openResidentSession` 傳入相同的 `windowsJobCache`，同一宿主沿用第一次準備。用 Promise.all 或明確的錯誤處理等待預熱結果。預熱回傳的 jobCompileMs、jobToolMs 和 jobCacheState 必須另記，不能用後續借用的 memory 及零編譯時間取代。預熱與啟動時間重疊，不能相加。跨宿主快取仍需由可信宿主交付原始回執，不從快取目錄讀取回執。驗證大型組件使用單一 1 MiB 緩衝區，保留完整內容摘要和快取失效檢查。
+
+`residentLaunchOptions(cliPath,{lightweightChrome:true,compactChrome:true})` 限已核對的 Windows x64 Chrome、單一操作頁、無 WebGL、擴充功能或視覺驗收需求的匿名功能測試。減少元件背景頁，停用軟體光柵器並提示 Chrome 限制 renderer 數量，實際數量仍取決於 Chrome 隔離需求。不適用時沿用原啟動設定。此選項預設關閉。
+
+Chrome 關閉仍經同名 CLI stop、工作端退出和 Job 歸零核對。收到 Job 的零程序通知即喚醒排空等待，未收到則最長每 25 ms 重查。通知本身不代表已清空，不縮短原本的 1500 ms 自然退出及 5000 ms 補回收界線。
+
+### v5.39 關閉預算與來源
+
+Windows 專屬 Job 可選用 serviceCloseTimeoutMs: 8000、closeBudgetMs: 12000。後者預設 0，若啟用須為不小於服務逾時且小於命令逾時的整數，禁止搭配提前終止 Chrome。預算從發出 close 起算，收到 stop 寫入通知後才探測。即使預算已到，仍需兩次相隔至少一秒確認同一主程序退出及主控台歸屬，期間若收到回執就取消回退。預算可縮短退出後的服務等待，無法中斷未退出的 Chrome、阻塞的事件迴圈或必要清理。原命令逾時仍為最後防線。
+
+closeTotalMs 含回退及排空。closeOverrunMs 是超出預算的時間，不能視為提前終止。stopReceiptMs、closeProbes、closeProbeMs、closeDecisionMs 與 closeTimeoutReason 依實際發生階段填寫。CMD 僅記直接來源，不收命令列。未辨識、漏報及視窗顯示須分開判定。
+
+### v5.40 工具與 UI 核對
+
+Windows 空快取預熱以同一個 1 MiB 緩衝區同步分段讀取，編譯前後仍各自核對完整摘要。這段會佔用宿主事件迴圈，勿計成完全重疊的等待時間。監控端以每個執行緒專用的緩衝區查詢檔名，保留 Job 成員、建立時間與父程序核對。
+
+同一核對點的可見、匿名和初始狀態定位可並行，前後均須符合網址與單一頁面限制。重設時 Cookie 與站台儲存並行查詢。案例、點擊、取證及發布仍依序執行；任一核對失敗不得繼續。
+
+### v5.41 匿名頁面的選用設定
+
+已核對的 Windows x64 無頭 Chrome 可在 lightweightChrome、compactChrome 均開啟時指定 memorySaver: true，要求 V8 以記憶體為優先。這是引擎提示，沒有記憶體硬上限。小批啟動在 IPC 驗證期間準備空 Job 與通知埠，仍須先確認工作端再綁定。
+
+僅在可信任且版面固定的本機匿名頁面，以 staticClip: true 配合 CSS target、PNG、css 比例及頁面核對使用。不可用於視覺驗收、動畫、跨框架或敏感資料。目標超出視窗、頁面已捲動或不符合靜態條件時，擷取前沿用元素截圖。兩條路徑均套用遮罩。裁切後身分或邊界不符即停止發布，不重拍。計時回執的 clipped 表示是否實際採用，shotMs 含選擇及驗證成本。
+
+局部還原沿用原按鈕，依序失焦、恢復捲動並驗證指紋。重載並行核對服務位址、頁面及儲存狀態，完成後才檢查初始畫面，全部通過才可開始下一案。
+
+### v5.42 裁切名單與首案等待
+
+可信宿主可在 staticClip: true 的單案截圖選項傳入 staticClipTargets，最多 128 個非空 CSS 目標，每個最多 256 字元。依已驗證頁面及視窗尺寸設定，與 target 字串完全相符才進入原動態核對。省略時沿用原判定，空陣列全部使用元素截圖。名單不能跳過本機限制、元素身分、邊界及遮罩核對。計時回執 clipPath 為 clip、element 或 skipped，依序代表實際裁切、動態回退或名單排除。前後分別並行檢查匿名頁面及可見遮罩，任一失敗不發布。
+
+首案 openDispatchMs 含工具與 Job 綁定。workerBootMs 是工作端就緒扣除模組載入的差額；workerOverlapMs 與 workerAfterDispatchMs 分拆借用後的就緒等待，只有後者額外阻塞開啟。openTransportMs 是派送後扣除就緒等待與命令執行的估算，受 IPC 排程影響。daemonStartWaitMs、connectWaitMs 分別是啟動服務前、監聽至連線前的等待，不能再加回 openCommandMs。未觀察到的階段不補零。
+
+關閉服務的首次退出探測最多提早一秒，讓核對間隔與既有寬限重疊。不縮短服務寬限與整體等待預算，不略過兩次相隔至少一秒的退出及 Job 核對。closeUnconfirmed 記錄無法證實安全退出次數，closeQuietMs 記錄最近一次連續核對起點，closeReplyTailMs 記錄收到服務回覆至 CLI 完成的額外時間。

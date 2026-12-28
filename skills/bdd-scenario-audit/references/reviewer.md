@@ -6,6 +6,8 @@
 
 ## 確認審查對象
 
+執行[設計覆蓋檢查](../../bdd-local-test/references/design-check.md)，逐畫面查數量、順序與外觀。尚未實測時區分情境缺漏及待測項。
+
 有具體規則時獨立依[自動查漏](../../bdd-local-test/references/scenario-gaps.md)核對來源、例表值及斷言。按受審範圍查同義步驟與未比對區域，工具建議不直接決定審核結論。
 
 - 先讀受測 repo 的 `AGENTS.md`／`CLAUDE.md` 與情境規約，記規範位置、版本及候選工作區狀態。依指定檔案或模組審查；未指定時盤點 `.bdd/modules/`，另列舊 issue 目錄與 `docs/bdd/` 的 Feature 位置、數量及是否納入。範圍無情境時記「無可審查情境」，結論待確認。

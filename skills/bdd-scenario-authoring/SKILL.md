@@ -5,6 +5,8 @@ description: 依需求新增、改寫或整併 BDD／Gherkin Feature，維護所
 
 # 撰寫 BDD 情境
 
+依[設計比對](../bdd-local-test/references/design-check.md)分畫面引用規格。標題、說明、按鈕列須斷言區域內數量與順序，例如「頁籤內只有一個二級標題」，只驗文字存在會漏掉重複區塊。
+
 確認需求與模組後，依[業務規則與反例](../bdd-local-test/references/scenario-coverage.md#業務規則與反例)核對同功能既有斷言。送審附承諾對照及缺口，Feature 只寫具體行為與可觀察結果。有 PDD 排程原件時依[反例轉回歸](../bdd-local-test/references/pdd-regression.md)核對後再選列。
 
 先讀受測專案的指引與需求原件，核對本批異動及既有情境。依[模組規格](../bdd-local-test/references/modules.md)定位 `.bdd/modules/<portal>/<主路由>/`。依[情境標籤](../bdd-local-test/references/feature-guide.md#情境標籤)撰寫，修改沿用原 ID 並移除舊工單標籤；新增依模組前綴取下一號，退役的 ID 留在 `removed`。模組歸屬有疑義時依[範圍與來源](../bdd-local-test/references/workflow-and-scenarios.md)處理。

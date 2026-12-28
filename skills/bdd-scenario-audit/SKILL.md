@@ -5,6 +5,8 @@ description: 唯讀檢核 BDD／Gherkin／Feature 文件的業務邏輯與 UI �
 
 # BDD 情境合規檢查
 
+依[設計覆蓋檢查](../bdd-local-test/references/design-check.md)交接情境缺口與待測 ID。
+
 交[審核結果](../bdd-local-test/references/review-result.md)及[失敗明細](../bdd-local-test/references/review-failure.md)。
 
 已受派的獨立審核者直接依[審核清單](references/reviewer.md)執行 lint，逐項核對業務與 UI 承諾的斷言。主代理負責以下交接與修正。
