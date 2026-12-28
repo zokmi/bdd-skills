@@ -751,12 +751,31 @@ test('本機 HTML 區域驗收', { skip: !process.env.BDD_STYLE_PLAYWRIGHT }, as
     assert.notEqual((await check(body.replace('12', '13'))).status, 'PASS');
   });
   await t.test('同稿、不同包裝及 iframe', async () => {
-    assert.equal((await check(html)).status, 'PASS');
-    // 讓框內外視窗完全相同，框線、裁切及位移另由捲動矩陣驗證。
-    const frame = fixture('frame', '<!doctype html><style>body{margin:0}iframe{display:block;border:0}</style>' +
+    const failures = [];
+    /** 跑完各組再彙整，只顯示階段及差異類型，不輸出畫面文字、網址或截圖。 */
+    function expectMatch(stage, result, expected = 'PASS') {
+      if (result.status === expected) return;
+      const types = (result.differences ?? []).map(d => d.kind + '/' + d.property);
+      failures.push([stage, result.status, result.error, ...types].filter(Boolean).join(' '));
+    }
+    const wrapped = '<div class="other">' + title + '</div>';
+    expectMatch('同稿', await check(html));
+    expectMatch('不同包裝', await check(html.replace(title, wrapped)));
+    // 外距折疊會讓標題的 em 外距成為截圖起點。固定整像素邊界，保留框內外完整的文字與按鈕。
+    const page = html.replace('<style>', '<style>main{display:flow-root;background:white;padding:8px}' +
+      'h2,p{margin:16px 0}main,button{line-height:32px}');
+    fixture('inside', page);
+    const frame = fixture('frame', '<!doctype html><meta charset=utf-8><style>body{margin:0}iframe{display:block;border:0}</style>' +
+      '<iframe width=800 height=600 src="inside.html"></iframe>');
+    const framed = { prototype: { ...side, frame: 'iframe' } };
+    expectMatch('跨框同稿', await check(page, framed, frame));
+    expectMatch('跨框不同包裝', await check(page.replace(title, wrapped), framed, frame));
+    expectMatch('跨框改字', await check(page.replace('全部', '其他'), framed, frame), 'FAIL');
+    const original = fixture('original', '<!doctype html><style>body{margin:0}iframe{display:block;border:0}</style>' +
       '<iframe width=800 height=600 src="prototype.html"></iframe>');
-    assert.equal((await check(html.replace(title, '<div class="other">' + title + '</div>'),
-      { prototype: { ...side, frame: 'iframe' } }, frame)).status, 'PASS');
+    expectMatch('預設外距跨框同稿', await check(html, framed, original));
+    expectMatch('預設外距跨框不同包裝', await check(html.replace(title, wrapped), framed, original));
+    assert.deepEqual(failures, [], failures.join('；'));
   });
   await t.test('嵌入頁重複標題及說明攔下整體', async () => {
     const implementation = fixture('embedded', html + html.slice(html.indexOf('<main')).replace('main class', 'main id="tab" class').replace(title, title + title));
