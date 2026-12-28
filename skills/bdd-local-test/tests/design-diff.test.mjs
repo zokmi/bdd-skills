@@ -258,7 +258,8 @@ test('本機 HTML 區域驗收', { skip: !process.env.BDD_STYLE_PLAYWRIGHT }, as
     ['彈性單欄', '<div style="display:flex"><span>甲</span></div>', '<div style="display:flex"><div>甲</div></div>'],
     ['無綁定標籤', '<div><span>甲</span><button>乙</button></div>', '<div><label>甲</label><button>乙</button></div>'],
     ['連結底線', '<a href="x">甲</a>', '<a href="x"><span>甲</span></a>'],
-    ['區塊連結', '<a href="x">甲</a>', '<a href="x"><div>甲</div></a>'],
+    // 用同一字型的字形比較區塊包裝，避免後備字型改變行盒高度。
+    ['區塊連結', '<a href="x">A</a>', '<a href="x"><div>A</div></a>'],
     ['區塊按鈕', '<button>甲</button>', '<button><div>甲</div></button>'],
     ['區塊標題', '<h3>甲</h3>', '<h3><div>甲</div></h3>'],
     ['區塊清單', '<ul><li>甲</li></ul>', '<ul><li><div>甲</div></li></ul>'],
@@ -316,11 +317,13 @@ test('本機 HTML 區域驗收', { skip: !process.env.BDD_STYLE_PLAYWRIGHT }, as
     await t.test('中性包裝及文字歸屬：' + name, async () => {
       const exclusions = before.includes('count')
         ? [{ prototype: '#count', implementation: '#count', reason: '測資', approval: '核准甲' }] : [];
+      // 行內連結與區塊子元素須使用相同行盒高度。
+      const cell = name === '區塊連結' ? '<td style="font:16px/17px Arial">' : '<td>';
       /** 阻止標題外距折疊，讓截圖邊界落在整像素，避免截入一列外層底色。 */
       const page = body => name.startsWith('複審')
         ? '<!doctype html><meta charset=utf-8><main class="done" style="display:flow-root">' + body + '</main>'
         : html.replace('<main ', '<main style="background:white;display:flow-root;height:300px" ').replace(controls,
-        '<table><tr><td>' + body + '</td></tr></table>');
+        '<table><tr>' + cell + body + '</td></tr></table>');
       assert.equal((await check(page(after), { exclusions }, fixture('plain', page(before)))).status, 'PASS');
       if (name.startsWith('複審')) {
         assert.equal((await check(page(before), { exclusions }, fixture('reverse', page(after)))).status, 'PASS');
@@ -418,16 +421,18 @@ test('本機 HTML 區域驗收', { skip: !process.env.BDD_STYLE_PLAYWRIGHT }, as
       else assert.ok(!result.prototype && !result.implementation);
     });
   }
-  const inlineParts = '<div><span style="display:inline-block">總數</span><span style="display:inline-block">12</span></div>';
-  const flexParts = inlineParts.replace('<div>', '<div style="display:flex">');
+  // 固定字型與字集，避免中英混排時基線對齊與 flex 拉伸產生真實像素差。
+  const line = '<div style="font:16px Arial">';
+  const inlineParts = line + '<span style="display:inline-block">Qty</span><span style="display:inline-block">12</span></div>';
+  const flexParts = inlineParts.replace('font:', 'display:flex;font:');
   for (const [name, a, b, same] of [
     ['行內對彈性', inlineParts, flexParts, true], ['彈性對行內', flexParts, inlineParts, true],
-    ['一般文字對彈性', '<div>總數12</div>', flexParts, true],
+    ['一般文字對彈性', line + 'Qty12</div>', flexParts, true],
     ['多片段', inlineParts.replace('12', '1</span><span style="display:inline-block">2'),
       flexParts.replace('12', '1</span><span style="display:inline-block">2'), true],
     ['間距', inlineParts, flexParts.replace('display:flex', 'display:flex;gap:8px'), false],
     ['字色', flexParts, flexParts.replace('inline-block">12', 'inline-block;color:red">12'), false],
-    ['換序', inlineParts, flexParts.replace('總數', 'temp').replace('12', '總數').replace('temp', '12'), false],
+    ['換序', inlineParts, flexParts.replace('Qty', 'temp').replace('12', 'Qty').replace('temp', '12'), false],
     ['換行', inlineParts, flexParts.replace('display:flex', 'display:flex;flex-direction:column'), false],
     ['改字', inlineParts, flexParts.replace('12', '13'), false],
     ['改角色', inlineParts, flexParts.replace('<span', '<span role="heading"'), false],
@@ -747,7 +752,9 @@ test('本機 HTML 區域驗收', { skip: !process.env.BDD_STYLE_PLAYWRIGHT }, as
   });
   await t.test('同稿、不同包裝及 iframe', async () => {
     assert.equal((await check(html)).status, 'PASS');
-    const frame = fixture('frame', '<iframe width=800 height=600 src="prototype.html"></iframe>');
+    // 讓框內外視窗完全相同，框線、裁切及位移另由捲動矩陣驗證。
+    const frame = fixture('frame', '<!doctype html><style>body{margin:0}iframe{display:block;border:0}</style>' +
+      '<iframe width=800 height=600 src="prototype.html"></iframe>');
     assert.equal((await check(html.replace(title, '<div class="other">' + title + '</div>'),
       { prototype: { ...side, frame: 'iframe' } }, frame)).status, 'PASS');
   });
