@@ -785,6 +785,66 @@ test('本機 HTML 區域驗收', { skip: !process.env.BDD_STYLE_PLAYWRIGHT }, as
       '<iframe width=800 height=600 src="prototype.html"></iframe>';
     expectMatch('原稿雙框不同包裝', await check(embed.replace('prototype.html', 'wrapped.html'),
       { ...framed, implementation: framed.prototype }, fixture('embedded-original', embed)));
+    const host = fixture('original-host', embed);
+    const actual = html.replace(title, wrapped);
+    expectMatch('原稿單邊跨框同稿', await check(html, framed, host));
+    const result = await check(actual, framed, host);
+    expectMatch('原稿單邊跨框不同包裝', result);
+    if (result.differences?.some(d => d.property === 'visualHash')) {
+      // 僅診斷本檔合成資料，保留第一次失敗。每個對照僅改一項，不回傳畫面內容。
+      const { captureRegion } = await import('../scripts/lib/design-region.mjs');
+      const images = [];
+      for (const [url, target] of [[host, framed.prototype], [fixture('diagnostic', actual), side]]) {
+        const { pixels } = await captureRegion(browser, url, target, spec.viewport, [], spec.publicText, 'fixture', false);
+        images.push(pixels.toString('base64'));
+      }
+      const viewer = await browser.newPage();
+      try {
+        const bounds = await viewer.evaluate(async sources => {
+          const sizes = [];
+          const [a, b] = await Promise.all(sources.map(async (source, i) => {
+            const img = new Image();
+            img.src = 'data:image/png;base64,' + source;
+            await img.decode();
+            const canvas = document.createElement('canvas');
+            const w = canvas.width = img.width, h = canvas.height = img.height;
+            sizes[i] = [w, h];
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0);
+            return ctx.getImageData(0, 0, w, h).data;
+          }));
+          const [w, h] = sizes[0];
+          if (w !== sizes[1][0] || h !== sizes[1][1]) return { sizes };
+          let count = 0, left = w, top = h, right = -1, bottom = -1, maxDelta = 0;
+          const rows = new Set();
+          for (let i = 0; i < a.length; i += 4) {
+            const delta = Math.max(...[0, 1, 2, 3].map(c => Math.abs(a[i + c] - b[i + c])));
+            if (!delta) continue;
+            const x = i / 4 % w, y = Math.floor(i / 4 / w);
+            left = Math.min(left, x);
+            right = Math.max(right, x);
+            top = Math.min(top, y);
+            bottom = Math.max(bottom, y);
+            rows.add(y);
+            count++;
+            maxDelta = Math.max(maxDelta, delta);
+          }
+          return { sizes, count, left, top, right, bottom, rows: rows.size, maxDelta };
+        }, images);
+        failures.push('重測像素 ' + JSON.stringify(bounds));
+      } finally { await viewer.close(); }
+      for (const [name, css] of [
+        ['只隔離外距', 'main{display:flow-root}'], ['只設白底', 'main{background:white}'],
+        ['標題上距整數', 'h2{margin-top:20px}'], ['標題上距半像素', 'h2{margin-top:19.5px}'],
+        ['整數行高', 'main,button{line-height:32px}'], ['隱去文字墨色', '*{color:transparent}'],
+      ]) {
+        const control = html.replace('<style>', '<style>' + css);
+        fixture('control', control);
+        const url = fixture('control-host', embed.replace('prototype.html', 'control.html'));
+        const probe = await check(control.replace(title, wrapped), framed, url);
+        failures.push(name + '=' + probe.status + '/' + probe.differences.map(d => d.property).join(','));
+      }
+    }
     assert.deepEqual(failures, [], failures.join('；'));
   });
   await t.test('嵌入頁重複標題及說明攔下整體', async () => {
