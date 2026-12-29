@@ -198,6 +198,7 @@ function snapshot(root, { exclusions, properties, publicText, masks, bodyViewpor
           node.getAttribute('aria-label') || node.alt;
       const text = (label || '').replace(/\s+/g, ' ').trim();
       const decorated = css.backgroundColor !== 'rgba(0, 0, 0, 0)' || css.backgroundImage !== 'none' ||
+        css.backdropFilter !== 'none' || css.mixBlendMode !== 'normal' ||
         css.boxShadow !== 'none' || css.outlineStyle !== 'none' || css.opacity !== '1' ||
         ['Top', 'Right', 'Bottom', 'Left'].some(side => css['border' + side + 'Width'] !== '0px');
       const layout = /flex|grid/.test(css.display);
@@ -402,7 +403,7 @@ async function ready(page, frame, target) {
 }
 
 /** 偵測區域和其外框上的外部內容，含不接收指標事件的浮層。無法排除遮擋時停止取證。 */
-function rejectOverlap(root) {
+function rejectOverlap(root, crossFrame) {
   const area = root.getBoundingClientRect();
   if (root.localName === 'iframe') {
     for (let n = root; n; n = n.parentElement) {
@@ -431,8 +432,15 @@ function rejectOverlap(root) {
         css.filter !== 'none' || css.outlineStyle !== 'none' || css.backdropFilter !== 'none'))) throw Error();
     if (other.shadowRoot || ['::before', '::after', '::marker'].some(p =>
       !['none', 'normal'].includes(getComputedStyle(other, p).content))) throw Error();
-    for (const pseudo of ['::first-letter', '::first-line', '::placeholder', '::marker', '::backdrop']) {
+    // 偽元素沒有自己的量測框，無法獨立核對混色底圖。遇到背景效果時拒絕產生通過證據。
+    const pseudos = ['::first-letter', '::first-line', '::placeholder', '::marker', '::backdrop'];
+    if (crossFrame && other.localName === 'details') pseudos.push('::details-content');
+    if (crossFrame && other.matches('input[type=file]')) pseudos.push('::file-selector-button');
+    for (const pseudo of pseudos) {
       const effect = getComputedStyle(other, pseudo);
+      if (crossFrame && ((effect.backdropFilter && effect.backdropFilter !== 'none') ||
+          (effect.mixBlendMode && effect.mixBlendMode !== 'normal'))) throw Error('偽元素背景效果無法確認');
+      if (!effect.length && (pseudo === '::details-content' || pseudo === '::file-selector-button')) continue;
       if (effect.textShadow !== 'none' || effect.filter !== 'none' || effect.webkitTextStrokeWidth !== '0px' ||
         /url\(|image-set\(/i.test(effect.backgroundImage)) throw Error();
     }
@@ -455,7 +463,7 @@ function privateDigest(value, key) {
 
 /** 僅在暫存記憶體中比對圖像像素的 PNG 摘要，不保存原始圖像或來源。 */
 async function measure(region, options, key, capture) {
-  await region.evaluate(rejectOverlap);
+  await region.evaluate(rejectOverlap, options.crossFrame);
   const result = await region.evaluate(snapshot, options);
   for (const item of result.elements) {
     // 原始片段不入證據；僅用於已確認改字後的差異歸類。
@@ -525,7 +533,7 @@ async function masksFor(region, selectors, elements) {
 }
 
 /** 由內而外定位，框架外只核對投影後的區域。截圖後只複查，不再移動。 */
-function regionBounds(root, { position, child }) {
+function regionBounds(root, { position, child, crossFrame }) {
   const html = document.documentElement, body = document.body;
   const style = getComputedStyle(html);
   const quirks = document.compatMode === 'BackCompat';
@@ -634,16 +642,35 @@ function regionBounds(root, { position, child }) {
   const defaultLight = ['normal', 'light', 'only light'].includes(style.colorScheme) &&
     !document.querySelector('meta[name="color-scheme" i]') &&
     !matchMedia('(prefers-color-scheme: dark), (forced-colors: active)').matches;
-  return { bodyViewport, overflow, locks, defaultLight, area: embedded ? { left, top, right, bottom } : null };
+  // 混色與背景濾鏡依賴實際底色。內外文件都要檢查，含區域外的祖先與重疊圖層。
+  let backdrop = false;
+  if (crossFrame) {
+    // 原生控制項的內部偽元素無法靠列舉節點完整取得。僅在能排除樣式表效果時移除底色。
+    // CSSOM 會序列化巢狀規則。外部匯入或讀取受限時保留原生底色，不另行載入或輸出樣式。
+    try {
+      backdrop = [...document.styleSheets, ...document.adoptedStyleSheets].some(sheet =>
+        Array.from(sheet.cssRules).some(rule => rule.type === CSSRule.IMPORT_RULE ||
+          /(?:backdrop-filter|mix-blend-mode)\s*:/i.test(rule.cssText)));
+    } catch { backdrop = true; }
+    for (const element of document.querySelectorAll('*')) {
+      if (backdrop) break;
+      const css = getComputedStyle(element);
+      if (css.backdropFilter !== 'none' || css.mixBlendMode !== 'normal') {
+        backdrop = true;
+        break;
+      }
+    }
+  }
+  return { bodyViewport, overflow, locks, defaultLight, backdrop, area: embedded ? { left, top, right, bottom } : null };
 }
 
 /** 框內須在原視窗，框外可捲動至目標。兩層均檢查，且不把頁面文字帶回。 */
-async function checkRegion(region, host, position) {
-  const inner = await region.evaluate(regionBounds, { position: position && !host });
+async function checkRegion(region, host, position, crossFrame) {
+  const inner = await region.evaluate(regionBounds, { position: position && !host, crossFrame });
   if (!host) return { inner };
   if (!inner.area) throw Error('框架區域無法定位');
-  const outer = await host.evaluate(regionBounds, { position, child: inner.area });
-  await host.evaluate(rejectOverlap);
+  const outer = await host.evaluate(regionBounds, { position, child: inner.area, crossFrame });
+  await host.evaluate(rejectOverlap, crossFrame);
   return { inner, outer };
 }
 
@@ -668,13 +695,13 @@ export async function captureRegion(browser, url, target, viewport, exclusions, 
     const region = frame.locator(target.region);
     await region.waitFor({ state: 'visible' });
     const host = target.frame ? page.locator(target.frame) : null;
-    const options = { exclusions, properties, publicText, masks: target.masks ?? [] };
+    const options = { exclusions, properties, publicText, masks: target.masks ?? [], crossFrame };
     await ready(page, frame, target);
-    const initial = await checkRegion(region, host, true);
+    const initial = await checkRegion(region, host, true, crossFrame);
     options.bodyViewport = initial.inner.bodyViewport;
     // 只移除瀏覽器預設底色，保留頁面自身的背景與透明度，完整 PNG（含 alpha）參與摘要。
-    const capture = { scale: 'css', omitBackground: crossFrame && initial.inner.defaultLight &&
-      (!initial.outer || initial.outer.defaultLight) };
+    const capture = { scale: 'css', omitBackground: crossFrame &&
+      Object.values(initial).every(layer => layer.defaultLight && !layer.backdrop) };
     const result = await measure(region, options, key, capture);
     if (failed || result.viewport.width !== viewport.width || result.viewport.height !== viewport.height) throw Error();
     // 量測未涵蓋的渲染差異也不可通過。只在記憶體摘要，核准的動態文字另以定位遮罩。
@@ -689,7 +716,7 @@ export async function captureRegion(browser, url, target, viewport, exclusions, 
       if (!isDeepStrictEqual(result, await measure(region, options, key, capture))) throw Error();
     }
     await ready(page, frame, target);
-    if (!isDeepStrictEqual(initial, await checkRegion(region, host, false))) throw Error('視窗裁切條件改變');
+    if (!isDeepStrictEqual(initial, await checkRegion(region, host, false, crossFrame))) throw Error('視窗裁切條件改變');
     if (failed || sourceHash(address) !== hash) throw Error();
     return { image, pixels, data: { region: target.region, frame: target.frame, sourceHash: hash, visualHash,
       entryHash: digest(address.href), ...result } };

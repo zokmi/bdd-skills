@@ -213,6 +213,72 @@ test('捲動定位矩陣：框架', { skip: !process.env.BDD_STYLE_PLAYWRIGHT },
   }
 });
 
+test('單邊跨框保留背景效果', { skip: !process.env.BDD_STYLE_PLAYWRIGHT }, async t => {
+  const { browser, fixture } = await htmlFixture(t);
+  const { compareDesign } = await import('../scripts/lib/design-diff.mjs');
+  const framed = { ...side, frame: 'iframe' };
+  const host = fixture('host', '<!doctype html><style>body{margin:0}iframe{display:block;border:0}</style>' +
+    '<iframe width="800" height="600" src="inside.html"></iframe>');
+  /** 普通容器不帶角色、框線或間距，效果是唯一差異。 */
+  const page = css => '<!doctype html><main class="done" style="padding:16px"><div style="' + css + '">Sample</div></main>';
+  const failures = [];
+  for (const css of ['backdrop-filter:invert(1)', 'mix-blend-mode:difference']) {
+    for (const applied of ['內', '外', '無']) {
+      fixture('inside', page(applied === '內' ? css : ''));
+      const flat = fixture('outside', page(applied === '外' ? css : ''));
+      for (const reverse of [false, true]) {
+        const pair = reverse ? { prototype: side, implementation: framed } : { prototype: framed, implementation: side };
+        const urls = reverse ? { prototype: flat, implementation: host } : { prototype: host, implementation: flat };
+        const [row] = (await compareDesign(browser, [{ ...spec, ...pair }], urls)).results;
+        const expected = applied === '無' ? 'PASS' : 'FAIL';
+        if (row.status !== expected || !row.prototype || !row.implementation ||
+            (expected === 'FAIL' && !row.differences.length)) {
+          failures.push([css, applied, reverse ? '反向' : '正向', row.status]);
+        }
+      }
+    }
+  }
+  // 偽元素不一定有獨立 DOM 節點。對照組也必須確實載入，不能以找不到區域代替攔截。
+  const popover = '<div popover id="panel" style="inset:auto 0 0 auto">Menu</div>' +
+    '<script>document.getElementById("panel").showPopover()</script>';
+  const carrier = '<!doctype html><style>body{margin:0}iframe{display:block;border:0}</style>' +
+    '<iframe width="800" height="600" src="inside.html"></iframe>';
+  /** 控制項與文字共存，讓空內容或無法辨認的頁面不能冒充成功。 */
+  const control = markup => page('').replace('</main>', markup + '</main>');
+  for (const [selector, body, outer] of [
+    ['[popover]::backdrop', page('') + popover, false],
+    ['[popover]::backdrop', page(''), true],
+    ['details::details-content', page('').replace('<div style="">Sample</div>',
+      '<details open><summary>Title</summary>Sample</details>'), false],
+    ['input::file-selector-button', control('<input type="file">'), false],
+    ['input::-webkit-slider-runnable-track', control('<input type="range">'), false],
+    ['progress::-webkit-progress-bar', control('<progress value="1" max="2"></progress>'), false],
+    ['meter::-webkit-meter-bar', control('<meter value="0.5"></meter>'), false],
+  ]) {
+    for (const effect of ['', 'backdrop-filter:brightness(.5)', 'mix-blend-mode:difference']) {
+      const rule = '<style>' + selector + '{' + effect + '}</style>';
+      fixture('inside', outer ? body : body + rule);
+      // 外框 popover 本體須避開整個 iframe，否則無效果對照也會先被遮擋檢查攔下。
+      const nested = fixture('pseudo-host', carrier + (outer ? popover.replace('auto 0 0 auto', '0 auto auto 810px') + rule : ''));
+      const flat = fixture('pseudo-flat', body);
+      for (const reverse of [false, true]) {
+        const pair = reverse ? { prototype: side, implementation: framed } : { prototype: framed, implementation: side };
+        const urls = reverse ? { prototype: flat, implementation: nested } : { prototype: nested, implementation: flat };
+        const [row] = (await compareDesign(browser, [{ ...spec, ...pair }], urls)).results;
+        if (effect ? row.status === 'PASS' : row.status !== 'PASS') {
+          failures.push([selector, outer, effect, reverse, row.status]);
+        }
+      }
+    }
+  }
+  const closed = control('<dialog>Hidden</dialog><style>dialog::backdrop{backdrop-filter:blur(4px)}</style>');
+  const same = await compareDesign(browser, [spec], {
+    prototype: fixture('closed-a', closed), implementation: fixture('closed-b', closed),
+  });
+  assert.equal(same.status, 'PASS', JSON.stringify(failures));
+  assert.deepEqual(failures, []);
+});
+
 test('本機 HTML 區域驗收', { skip: !process.env.BDD_STYLE_PLAYWRIGHT }, async t => {
   const { browser, fixture, root } = await htmlFixture(t);
   const prototype = fixture('prototype', html);
