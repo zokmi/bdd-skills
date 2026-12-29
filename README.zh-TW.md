@@ -1,82 +1,75 @@
-<!-- markdown-translator:70912ae0f71c3153c360c3ffb8e991c4dc43ebfa94b47c4746b31a89ae4d731e -->
+<!-- markdown-translator:57cf92b06fc30023d4f5949fec243a8cc3ec4cff3e3399100deb0a5c4c3f385a -->
 # BDD Skills
 
-[English](README.md)·[繁體中文](README.zh-TW.md)
+[English](README.md) · [繁體中文](README.zh-TW.md)
 
-一個 Claude Code 和 Codex 插件，用於編寫繁體中文 Gherkin 場景、規劃和運行本地驗收測試以及審查或存檔其證據。
+這套 Claude Code 與 Codex 插件可用繁體中文撰寫 Gherkin 情境、規劃及執行本機驗收測試，並審查或封存測試證據。
 
 ## 安裝
 
-**克勞德代碼 2.1.275+**· 在互動式會話中運作。
+**Claude Code 2.1.275+** · 在互動式工作階段執行。
 
 ```text
 /plugin install bdd-skills --marketplace zokmi/bdd-skills
 ```
 
-**法典**· 在終端機中運作。
+**Codex** · 在終端機執行。
 
 ```sh
 codex plugin marketplace add zokmi/bdd-skills
 codex plugin add bdd-skills@zokmi-bdd-skills
 ```
 
-預覽[只讀運行查詢](skills/bdd-local-test/references/run-query.md)和`run status`或者`run next`。這些命令檢查本地批次而不聲明工作。
-對於協調批次，請使用[本地保留和復原](skills/bdd-local-test/references/run-coordination.md)。
-使用[運行時間、角色總結和 Markdown 報告](skills/bdd-local-test/references/run-insights.md)追蹤第一個操作和最長的等待時間。
+使用[唯讀查詢](skills/bdd-local-test/references/run-query.md)查看批次狀態。`bdd run status` 和 `bdd run next` 都不會領取工作。
+需要協調多組工作時，請參閱[本機資源保留與復原](skills/bdd-local-test/references/run-coordination.md)。
+使用[耗時分析、角色摘要與 Markdown 報告](skills/bdd-local-test/references/run-insights.md)追查首次操作及最長等待時間。
 
 ## 先決條件
 
-* 在可信的插件根目錄執行 `npm install -g . --ignore-scripts` 安裝 CLI，需 Node.js 20 以上與 Git。更新後重新安裝，核對 `bdd --version` 與插件版本。
-* 所有 BDD 指令一律使用 `bdd`，例如 `bdd modules --lint`。用 `Get-Command bdd` 或 `command -v bdd` 核對安裝路徑。命令缺失或版本不符時停止並修復安裝，禁止直接執行入口腳本。Windows 效能試跑工具需要 PowerShell 7。
-* 在 Windows 上，Node.js CLI 也指派工作樹 IP、準備隔離的 Playwright CLI 會話​​並停止經過驗證的工作樹程序。它使用 Windows .NET Framework C# 編譯器編譯一個小助手，用於本機檔案鎖定和進程檢查。
-* 使用`bdd mask-evidence`註冊並檢查螢幕截圖掩碼，`bdd archive`建立 ZIP，以及`bdd extract`來恢復它們。 ZIP 運作時隨插件一起提供。使用 Windows System.Drawing 將矩形蒙版套用至現有影像。
-* 使用`bdd archive-index`列出、匯入或標記檔案，`bdd recompress`轉換存檔的螢幕截圖，以及`bdd prune`預覽證據清理。經過`--apply`執行經過驗證的清理計劃。
-* 本地 UI 測試使用 Microsoft 的 Playwright CLI 和 Node.js 20 或更高版本以及 Chrome。安裝 CLI`npm install -g @playwright/cli@0.1.25`並檢查它`playwright-cli --help`。即時 BDD 運行還需要子代理支援。[Playwright CLI 安裝](https://github.com/microsoft/playwright-cli#installation)
-* 在 Node.js 18.2+ 上將內建路由和 API 工具導入為 ES 模組。對於使用的現有腳本`require()`，參見[測試套件遷移說明](skills/bdd-local-test/references/test-kit.md)。安裝`mssql`在使用捆綁的 SQL Server 工具進行測試的專案中。無損 WebP 存檔轉換需要具有 Pillow 13.0.0+ 和 WebP 支援的 Python。
+- 在受信任的插件根目錄執行 `npm install -g . --ignore-scripts` 安裝 CLI，需 Node.js 20 以上及 Git。每次更新後核對 `bdd --version` 與插件版本。
+- 一律使用 `bdd` 執行 BDD 命令，例如 `bdd modules --lint`。用 `Get-Command bdd` 或 `command -v bdd` 核對路徑。命令不存在或版本不符時先修復安裝。Windows 效能測試工具需要 PowerShell 7。
+- 在 Windows 上，CLI 會分配工作樹 IP、準備隔離的 Playwright CLI 工作階段，並停止已確認歸屬的工作樹程序。原生檔案鎖與程序檢查工具由 Windows .NET Framework C# 編譯器建置。
+- 用 `bdd mask-evidence` 登記及檢查截圖遮罩、`bdd archive` 建立 ZIP、`bdd extract` 還原封存檔。插件已內含 ZIP 執行環境，套用矩形遮罩至既有影像則使用 Windows System.Drawing。
+- 用 `bdd archive-index` 列出、匯入或標記封存檔，`bdd recompress` 轉換封存截圖，`bdd prune` 預覽證據清理。確認清理計畫後才加上 `--apply` 執行。
+- 本機 UI 測試使用 Microsoft Playwright CLI、Node.js 20 以上及 Chrome。執行 `npm install -g @playwright/cli@0.1.25` 安裝，再以 `playwright-cli --help` 核對。實際 BDD 驗收另需支援子代理。[Playwright CLI 安裝說明](https://github.com/microsoft/playwright-cli#installation)
+- 內建路由和 API 工具可在 Node.js 18.2 以上以 ES 模組匯入。既有腳本使用 `require()` 時請參閱[測試工具遷移說明](skills/bdd-local-test/references/test-kit.md)。使用內建 SQL Server 工具時，在受測專案安裝 `mssql`。無損 WebP 封存轉換需要 Python、Pillow 13.0.0 以上及 WebP 支援。
 
 ## v6 實測工作流程
 
-主控用 [`bdd run plan` 與 `bdd run finish`](skills/bdd-local-test/references/run-closeout.md) 串接選測與整輪送審。結案預覽逐案核對證據及釋放狀態，明示套用才新建報告草稿。
+主控用 [`bdd run plan` 與 `bdd run finish`](skills/bdd-local-test/references/run-closeout.md) 串接選測與整輪送審。預覽會核對證據及資源釋放狀態，明示套用才新建報告草稿，既有報告不會被覆寫。
 
-使用 [bdd run prepare 與 bdd run execute](skills/bdd-local-test/references/workflow-cli.md) 串接服務就緒、測資查補、API 批次和登入後動態 UI 驗證。單獨操作可用 [bdd env prepare](skills/bdd-environment-prepare/references/start-service.md)、[bdd fixture batch](skills/bdd-local-test/references/fixture-cli-batch.md)、[bdd api batch](skills/bdd-local-test/references/api-cli-batch.md)、[bdd ui batch](skills/bdd-local-test/references/ui-cli-batch.md)。除單獨準備服務外，這些批次預設只預覽。測資補建與 API 新增分別授權，API 寫入須取得獨占執行權，每筆回查後才繼續。
+使用 [bdd run prepare 與 bdd run execute](skills/bdd-local-test/references/workflow-cli.md) 串接整輪流程，也可分別執行 [bdd env prepare](skills/bdd-environment-prepare/references/start-service.md)、[bdd fixture batch](skills/bdd-local-test/references/fixture-cli-batch.md)、[bdd api batch](skills/bdd-local-test/references/api-cli-batch.md) 和 [bdd ui batch](skills/bdd-local-test/references/ui-cli-batch.md)。先預覽 JSON 計畫，確認後再套用。已授權的 POST 批次須先取得獨占執行權，每筆寫入經回查後才繼續。動態 UI 批次會重驗登入身分，只允許核准的讀取操作。補建測資須另取得授權。
 
-在受測專案使用已安裝的 `bdd`。以下以 R1 為例，目錄須指向同一輪原件。
+請使用已安裝的 `bdd`，執行 `bdd run --help` 查閱可用操作。
 
-```sh
-bdd run --help
-bdd run schedule --dir "<派工根目錄>" --run-id R1 --slots 3 --preview
-bdd run batch --dir "<派工根目錄>" --run-id R1 --file queries.json
-bdd run explain --dir "<派工根目錄>" --run-id R1
-```
+- [整輪調度](skills/bdd-local-test/references/run-schedule.md)使用 `bdd run schedule --dir DIR --run-id R1 --slots 3 --preview` 預覽派工。主控確認後將 `--preview` 換成 `--apply TOKEN` 批次領取。工作端仍須核對派工並登記開始。
+- [批次查詢](skills/bdd-local-test/references/run-batch.md)使用 `bdd run batch --dir DIR --run-id R1 --file queries.json` 在同一份快照執行唯讀查詢。
+- [整輪分析](skills/bdd-local-test/references/run-explain.md)使用 `bdd run explain --dir DIR --run-id R1` 查看各階段耗時、交接延遲及缺漏的量測。
 
-- [整輪調度](skills/bdd-local-test/references/run-schedule.md)按核准順序、剩餘名額及資源選組。主代理確認後用同一組參數將 `--preview` 換成 `--apply <token>` 批次領取。工作端仍須核對並執行 start。
-- [批次查詢](skills/bdd-local-test/references/run-batch.md)在同一份快照查詢進度、等待與報告，依清單逐項回傳結束碼及耗時。
-- [整輪分析](skills/bdd-local-test/references/run-explain.md)串接選測、核准、首案、末案與交付。缺少時刻以 null 表示，可先單獨分析 profile.json。
+## 功能
 
-## 特徵
-
-* 記錄業務規則（`@業務邏輯`）和使用者互動（`@UI流程`）在傳統的中國小黃瓜中。當某個功能同時包含兩者時，請涵蓋兩者。外部API、事件、定時作業可以單獨有業務場景。[功能指南和範例](skills/bdd-local-test/references/feature-guide.md)
-* 對於小型單模組有針對性的更改，一名規劃人員會選擇場景並記錄如何驗證每個斷言。獨立評審員在測試前檢查計畫。[範圍選擇](skills/bdd-local-test/references/scenario-planning.md)·[審查](skills/bdd-local-test/references/scenario-review.md)
-* 在本地驗證真實的 UI、API 和資料庫行為。隔離工作樹並保留可追蹤的報告和經過編輯的證據。
-* 獨立審核場景範圍、可驗證性、需求覆蓋範圍和格式。
+- 使用繁體中文 Gherkin 記錄業務規則（`@業務邏輯`）及使用者互動（`@UI流程`）。涉及兩者的功能須同時涵蓋，外部 API、事件和排程作業可只寫業務情境。[Feature 指引與範例](skills/bdd-local-test/references/feature-guide.md)
+- 小型單模組 TARGETED 變更由一名規劃者選測，逐項記錄斷言驗證方式。實測前由獨立審查者核對計畫。[選測範圍](skills/bdd-local-test/references/scenario-planning.md) · [審查](skills/bdd-local-test/references/scenario-review.md)
+- 在本機驗證 UI、API 及資料庫的實際行為。隔離工作樹並保留可追溯的報告及去敏證據。
+- 獨立審查情境範圍、可驗證性、需求覆蓋與格式。
 
 ## 技能
 
-* [`bdd-scenario-authoring`](skills/bdd-scenario-authoring/SKILL.md)— 編寫或修改功能檔案和模組規格。對於僅文件請求，請提供已審核的場景及其執行狀態。
-* [`bdd-test-plan`](skills/bdd-test-plan/SKILL.md)— 選擇變更的場景和工程檢查。提供候選人、選擇理由、主張和差距以供審查。
-* [`bdd-docker-config`](skills/bdd-docker-config/SKILL.md)— 為被測專案建立或修復 Dockerfile、Compose 檔案和環境範例。報告執行的靜態檢查。使用`bdd-local-test`當請求也要求進行現場驗收測試時。
-* [`bdd-environment-prepare`](skills/bdd-environment-prepare/SKILL.md)— 檢查現有服務、驗證 Docker 設定並移交經過驗證的端點。
-* [`bdd-fixture-prepare`](skills/bdd-fixture-prepare/SKILL.md)— 重複使用固定裝置並填補第一個場景的授權空白。
-* [`bdd-local-test`](skills/bdd-local-test/SKILL.md)— [自動選擇啟動模式](skills/bdd-environment-prepare/references/start-service.md)，依序共用、原生、Docker、Podman，也可用 `--mode` 指定。[驗證撰寫設置](skills/bdd-docker-config/references/compose-bdd.md#啟動前檢查)在開始服務之前。在經過驗證的測試環境中自動建立缺少的共用夾具。最終運行後，詢問一次是否保留新創建的燈具（如果有）。使用證據報告[診斷準備時間](skills/bdd-local-test/references/preparation-diagnosis.md).
-* [`bdd-verification-check`](skills/bdd-verification-check/SKILL.md)— 將先前的驗證輪次與目標結帳進行比較，並確定哪些內容可以重複使用或需要重新測試。
-* [`bdd-result-audit`](skills/bdd-result-audit/SKILL.md) — 依受測版本逐項核對斷言。用[證據分類](skills/bdd-local-test/references/reporting.md#證據分類)區分實測結果、假設與排除項目。即使測試失敗，證據仍可成立。
-* [`bdd-evidence-archive`](skills/bdd-evidence-archive/SKILL.md)— 尋找、建立或恢復 BDD 檔案，預覽證據清理並在需要時套用經過驗證的清理。
-* [`bdd-ui-design-spec`](skills/bdd-ui-design-spec/SKILL.md)— 將提供的設計轉換為 UI 規格。實現 UI 後，將渲染的螢幕和互動與該規範進行比較並報告差異。
-* [`bdd-scenario-audit`](skills/bdd-scenario-audit/SKILL.md) — 依需求核對業務規則與 UI 互動。透過[反例](skills/bdd-local-test/references/scenario-coverage.md#業務規則與反例)找出情境可能漏掉的錯誤，再確認選測清單涵蓋必要的例表列與斷言。
-* [`bdd-issue-reply-audit`](skills/bdd-issue-reply-audit/SKILL.md) — 在上傳之前查看完整的草稿，然後根據變更和 BDD 結果驗證已發佈的回覆及其附件，然後再停止服務或詢問如何處理分支。
+- [`bdd-scenario-authoring`](skills/bdd-scenario-authoring/SKILL.md) — 撰寫或修訂 Feature 檔和模組規格。只要求文件時，交付已審核情境及其執行狀態。
+- [`bdd-test-plan`](skills/bdd-test-plan/SKILL.md) — 依變更選出情境及工程檢查項目，交付受測候選、選測理由、斷言與缺口供審查。
+- [`bdd-docker-config`](skills/bdd-docker-config/SKILL.md) — 建立或修復受測專案的 Dockerfile、Compose 檔和環境範例，回報已執行的靜態檢查。需要實際驗收時另使用 `bdd-local-test`。
+- [`bdd-environment-prepare`](skills/bdd-environment-prepare/SKILL.md) — 檢查既有服務、驗證 Docker 設定並交接已查證的端點。
+- [`bdd-fixture-prepare`](skills/bdd-fixture-prepare/SKILL.md) — 重用既有測資，依授權補齊首案所需資料。
+- [`bdd-local-test`](skills/bdd-local-test/SKILL.md) — 自動[選擇啟動方式](skills/bdd-environment-prepare/references/start-service.md)（重用、原生、Docker、Podman），也可用 `--mode` 指定。啟動前先[驗證 Compose 設定](skills/bdd-docker-config/references/compose-bdd.md#啟動前檢查)。在已確認的測試環境中按授權補建共用測資。若有新增資料，最後一輪結束後一次確認是否保留。使用證據報告[診斷準備耗時](skills/bdd-local-test/references/preparation-diagnosis.md)。
+- [`bdd-verification-check`](skills/bdd-verification-check/SKILL.md) — 比對先前驗證輪次與目標工作樹，判定可重用與需複測的項目。
+- [`bdd-result-audit`](skills/bdd-result-audit/SKILL.md) — 依受測版本逐項核對斷言。用[證據分類](skills/bdd-local-test/references/reporting.md#證據分類)區分觀測結果、假設及排除項。測試失敗也可有有效證據。
+- [`bdd-evidence-archive`](skills/bdd-evidence-archive/SKILL.md) — 尋找、建立或還原 BDD 封存檔，預覽證據清理，受委託後套用已查證的清理計畫。
+- [`bdd-ui-design-spec`](skills/bdd-ui-design-spec/SKILL.md) — 將設計轉為 UI 規格，實作後逐項比對畫面及互動並回報差異。
+- [`bdd-scenario-audit`](skills/bdd-scenario-audit/SKILL.md) — 依需求核對業務規則與 UI 互動，用[反例](skills/bdd-local-test/references/scenario-coverage.md#業務規則與反例)找出可能遺漏的錯誤，再檢查計畫是否涵蓋必要範例列及斷言。
+- [`bdd-issue-reply-audit`](skills/bdd-issue-reply-audit/SKILL.md) — 上傳前審查完整草稿。發布後核對回覆和附件是否符合變更及 BDD 結果，再停止服務或詢問分支處理方式。
 
-## 及時回歸檢查
+## 提示詞回歸檢查
 
-後`npm ci`， 跑步`npm run check:prompts`或完整的`npm test`。添加`-- --files`每個文件的字元和標記計數或`-- --base e48db57`與預分割的 Git 樹進行比較。
+執行 `npm ci` 後，執行 `npm run check:prompts` 或完整的 `npm test`。加上 `-- --files` 可逐檔列出字元與 token 數量，加上 `-- --base e48db57` 可與拆分前的 Git 樹比較。
 
-這[閱讀清單和上限](tools/check-prompts.mjs)使用`o200k_base`以 LF 行結尾。每個角色對一個檔案計數一次。發現元資料是獨立的。三組範例包括調度、三個 API 工作人員和摘要。列表重疊，因此避免對行求和。這些數字不包括運行時訊息、證據、工具調用和模型輸出。
+統計採用的[閱讀清單與上限](tools/check-prompts.mjs)使用 `o200k_base` 與 LF 換行。每個角色對同一份檔案只計一次，探索用的中繼資料另計。三組範例包含派工、三名 API 工作端及彙整。清單彼此重疊，請勿直接合計各列。統計不含執行期間訊息、證據、工具呼叫與模型輸出。

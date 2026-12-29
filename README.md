@@ -19,7 +19,7 @@ codex plugin marketplace add zokmi/bdd-skills
 codex plugin add bdd-skills@zokmi-bdd-skills
 ```
 
-Preview the [read-only run queries](skills/bdd-local-test/references/run-query.md) with `run status` or `run next`. These commands inspect a local batch without claiming work.
+Preview the [read-only run queries](skills/bdd-local-test/references/run-query.md) with `bdd run status` or `bdd run next`. These commands inspect a local batch without claiming work.
 For coordinated batches, use [local reservations and recovery](skills/bdd-local-test/references/run-coordination.md).
 Use [run timing, role summaries and Markdown reporting](skills/bdd-local-test/references/run-insights.md) to trace the first action and the longest wait.
 
@@ -37,7 +37,7 @@ Use [run timing, role summaries and Markdown reporting](skills/bdd-local-test/re
 
 Use [`bdd run plan` and `bdd run finish`](skills/bdd-local-test/references/run-closeout.md) to check selection and prepare the round for independent review. Preview checks evidence and resource release. Apply saves a new draft without overwriting an earlier report.
 
-Use [bdd run prepare and bdd run execute](skills/bdd-local-test/references/workflow-cli.md) to combine service readiness, fixture lookup, API checks and a named browser session. Preview a JSON plan before applying it. Authorized POST batches require an exclusive claim and verify each write before continuing. Dynamic UI batches recheck the signed-in identity and allow only approved reads. Fixture creation requires separate authorization. See the guide for the local service contracts and failure handling.
+Use [bdd run prepare and bdd run execute](skills/bdd-local-test/references/workflow-cli.md) for an end-to-end workflow, or run [bdd env prepare](skills/bdd-environment-prepare/references/start-service.md), [bdd fixture batch](skills/bdd-local-test/references/fixture-cli-batch.md), [bdd api batch](skills/bdd-local-test/references/api-cli-batch.md) and [bdd ui batch](skills/bdd-local-test/references/ui-cli-batch.md) separately. Preview the JSON plan before applying it. Authorized POST batches require an exclusive claim and verify each write before continuing. Dynamic UI batches recheck the signed-in identity and allow only approved reads. Fixture creation requires separate authorization.
 
 Use the installed `bdd` command. See `bdd run --help` for the available actions.
 
