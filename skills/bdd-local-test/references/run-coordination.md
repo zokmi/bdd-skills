@@ -6,6 +6,8 @@
 
 ## 每組取得執行權
 
+主代理[批次領取](run-schedule.md)後，工作端核對本次組別、attempt 和指紋，直接接續第 2 步。
+
 1. 沿用本輪最新就緒建議，勿逐組重查整批。情境先[記前置時刻](run-clock.md)。各組加 `--group <組別>`。先 `claim --assignment-sha256 <本組 assignmentSha256>`。只接受本次成功回執的 claimId。競爭失敗或回執遺失先重查，不能拿別人的 claimId 開跑。
 2. 後續操作都帶 `--claim-id <claimId>`。保持 idle，重核前置後 `start` 成功才執行，隨即更新觀察為 running。獨立組各自取得，毋須等別組完成。狀態改變須更新快照。過期、版本漂移或失聯時保留占用。
 3. 獨占 data 寫入前必讀[寫入查證](run-write.md)，先 begin-write，未確認不得送出或重送。首個正式情境操作後在 finish 或 interrupt 前依[計時](run-clock.md)登記 first-operation。

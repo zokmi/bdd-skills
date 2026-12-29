@@ -7,7 +7,7 @@
 從 owner 的[本輪就緒證據](service-readiness.md#交付就緒資訊)核對監聽程序、版本、IP 與有效埠，再從本組受測 worktree 執行：
 
 ```sh
-node "<skill 目錄>/scripts/bdd.mjs" cli-session ".bdd/.playwright-cli/<本輪-組別>/prepared.json"
+bdd cli-session ".bdd/.playwright-cli/<本輪-組別>/prepared.json"
 ```
 
 命令開啟具名瀏覽器並從該 session 導覽隨機探測網址，核對請求後才載入指定的登入狀態。瀏覽器保持開啟。記下 `status=ready`、`session`、`probe.status=matched`、`isolationId`、IP 與探測埠。失敗時查安裝、權限、設定與本機路由後重試。仍無法驗證的 UI 記阻塞，獨立 API／DB 可繼續。
@@ -27,6 +27,6 @@ playwright-cli -s="<isolationId>" snapshot
 
 ### 手動驗證 CLI session 的 localhost 路由
 
-1. 在受測 worktree 執行 `node "<skill 目錄>/scripts/bdd.mjs" cli-probe ".bdd/.playwright-cli/<本輪-組別>/prepared.json"`。探測器只監聽分配 IP 的臨時埠。
+1. 在受測 worktree 執行 `bdd cli-probe ".bdd/.playwright-cli/<本輪-組別>/prepared.json"`。探測器只監聽分配 IP 的臨時埠。
 2. 收到 `status=ready` 後 60 秒內，從同一 worktree 的另一終端用實測 session 執行 `playwright-cli -s=<名稱> goto "<ready.url>"`，再用 `playwright-cli -s=<名稱> snapshot` 讀取頁面 JSON。
 3. 比對頁面與探測器的 `status=matched`、`isolationId`、`ip`、`port` 及本輪 ready 資訊。探測器收到隨機路徑及 localhost Host 的 GET 後關閉，逾時以非零狀態退出。

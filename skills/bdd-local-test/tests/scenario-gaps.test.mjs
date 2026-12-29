@@ -11,7 +11,7 @@ import { parseExamples } from '../scripts/lib/scenario-examples.mjs';
 import { scheduleRules } from '../../../experiments/pdd-schedule/coverage/rules.mjs';
 
 const folder = fileURLToPath(new URL('../../bdd-scenario-audit/evals/fixtures/schedule/', import.meta.url));
-const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
+const cli = fileURLToPath(new URL('../scripts/cli.mjs', import.meta.url));
 const rejected = fs.readFileSync(path.join(folder, '01-rejected.feature'), 'utf8');
 const accepted = fs.readFileSync(path.join(folder, '02-accepted.feature'), 'utf8');
 const before = '      | BDD-甲 | 08:00 | 09:00 |';

@@ -3,7 +3,7 @@
 在儲存庫根目錄執行，使用 Node.js 及本機樣本。無須 PDD Kit、雲端帳號或已啟動的產品服務。
 
 ```sh
-node experiments/pdd-schedule/coverage/rules.mjs | node skills/bdd-local-test/scripts/bdd.mjs scenario-gaps --rules - --dir skills/bdd-scenario-audit/evals/fixtures/schedule
+node experiments/pdd-schedule/coverage/rules.mjs | bdd scenario-gaps --rules - --dir skills/bdd-scenario-audit/evals/fixtures/schedule
 node --test skills/bdd-local-test/tests/scenario-gaps.test.mjs
 ```
 

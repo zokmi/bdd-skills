@@ -16,7 +16,7 @@ import { pruneCommand } from '../scripts/lib/prune.mjs';
 import { writeZip } from '../scripts/lib/zip-io.mjs';
 import { openReader } from '../scripts/lib/zip-runtime.mjs';
 
-const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
+const cli = fileURLToPath(new URL('../scripts/cli.mjs', import.meta.url));
 const run = promisify(execFile);
 const sha = data => createHash('sha256').update(data).digest('hex').toUpperCase();
 const payload = Buffer.from('已封存的證據');

@@ -26,13 +26,32 @@ codex plugin add bdd-skills@zokmi-bdd-skills
 
 ## 先決條件
 
-* Git 和 Node.js 用於模組檢查、品質計劃、驗證記錄和平行測試摘要。透過運行這些命令`skills/bdd-local-test/scripts/bdd.mjs`.
-* 從 v3.3.0 升級自動化時，請使用 Node 子指令取代 PowerShell 包裝器的呼叫。例如，`bdd-modules.ps1 -Lint`變成`node skills/bdd-local-test/scripts/bdd.mjs modules --lint`.
+* 在可信的插件根目錄執行 `npm install -g . --ignore-scripts` 安裝 CLI，需 Node.js 20 以上與 Git。更新後重新安裝，核對 `bdd --version` 與插件版本。
+* 所有 BDD 指令一律使用 `bdd`，例如 `bdd modules --lint`。用 `Get-Command bdd` 或 `command -v bdd` 核對安裝路徑。命令缺失或版本不符時停止並修復安裝，禁止直接執行入口腳本。Windows 效能試跑工具需要 PowerShell 7。
 * 在 Windows 上，Node.js CLI 也指派工作樹 IP、準備隔離的 Playwright CLI 會話​​並停止經過驗證的工作樹程序。它使用 Windows .NET Framework C# 編譯器編譯一個小助手，用於本機檔案鎖定和進程檢查。
-* 使用`bdd.mjs mask-evidence`註冊並檢查螢幕截圖掩碼，`bdd.mjs archive`建立 ZIP，以及`bdd.mjs extract`來恢復它們。 ZIP 運作時隨插件一起提供。使用 Windows System.Drawing 將矩形蒙版套用至現有影像。
-* 使用`bdd.mjs archive-index`列出、匯入或標記檔案，`bdd.mjs recompress`轉換存檔的螢幕截圖，以及`bdd.mjs prune`預覽證據清理。經過`--apply`執行經過驗證的清理計劃。
+* 使用`bdd mask-evidence`註冊並檢查螢幕截圖掩碼，`bdd archive`建立 ZIP，以及`bdd extract`來恢復它們。 ZIP 運作時隨插件一起提供。使用 Windows System.Drawing 將矩形蒙版套用至現有影像。
+* 使用`bdd archive-index`列出、匯入或標記檔案，`bdd recompress`轉換存檔的螢幕截圖，以及`bdd prune`預覽證據清理。經過`--apply`執行經過驗證的清理計劃。
 * 本地 UI 測試使用 Microsoft 的 Playwright CLI 和 Node.js 20 或更高版本以及 Chrome。安裝 CLI`npm install -g @playwright/cli@0.1.25`並檢查它`playwright-cli --help`。即時 BDD 運行還需要子代理支援。[Playwright CLI 安裝](https://github.com/microsoft/playwright-cli#installation)
 * 在 Node.js 18.2+ 上將內建路由和 API 工具導入為 ES 模組。對於使用的現有腳本`require()`，參見[測試套件遷移說明](skills/bdd-local-test/references/test-kit.md)。安裝`mssql`在使用捆綁的 SQL Server 工具進行測試的專案中。無損 WebP 存檔轉換需要具有 Pillow 13.0.0+ 和 WebP 支援的 Python。
+
+## v6 實測工作流程
+
+主控用 [`bdd run plan` 與 `bdd run finish`](skills/bdd-local-test/references/run-closeout.md) 串接選測與整輪送審。結案預覽逐案核對證據及釋放狀態，明示套用才新建報告草稿。
+
+使用 [bdd run prepare 與 bdd run execute](skills/bdd-local-test/references/workflow-cli.md) 串接服務就緒、測資查補、API 批次和登入後動態 UI 驗證。單獨操作可用 [bdd env prepare](skills/bdd-environment-prepare/references/start-service.md)、[bdd fixture batch](skills/bdd-local-test/references/fixture-cli-batch.md)、[bdd api batch](skills/bdd-local-test/references/api-cli-batch.md)、[bdd ui batch](skills/bdd-local-test/references/ui-cli-batch.md)。除單獨準備服務外，這些批次預設只預覽。測資補建與 API 新增分別授權，API 寫入須取得獨占執行權，每筆回查後才繼續。
+
+在受測專案使用已安裝的 `bdd`。以下以 R1 為例，目錄須指向同一輪原件。
+
+```sh
+bdd run --help
+bdd run schedule --dir "<派工根目錄>" --run-id R1 --slots 3 --preview
+bdd run batch --dir "<派工根目錄>" --run-id R1 --file queries.json
+bdd run explain --dir "<派工根目錄>" --run-id R1
+```
+
+- [整輪調度](skills/bdd-local-test/references/run-schedule.md)按核准順序、剩餘名額及資源選組。主代理確認後用同一組參數將 `--preview` 換成 `--apply <token>` 批次領取。工作端仍須核對並執行 start。
+- [批次查詢](skills/bdd-local-test/references/run-batch.md)在同一份快照查詢進度、等待與報告，依清單逐項回傳結束碼及耗時。
+- [整輪分析](skills/bdd-local-test/references/run-explain.md)串接選測、核准、首案、末案與交付。缺少時刻以 null 表示，可先單獨分析 profile.json。
 
 ## 特徵
 

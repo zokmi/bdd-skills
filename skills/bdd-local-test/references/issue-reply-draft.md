@@ -36,7 +36,7 @@ phase 用 stage、final 或 correction。body 只填待送的 issue 全文，含
 上傳前及正式寫入前，將同一獨立回執從 stdin 交給下列命令。參數取自派工。
 
 ```sh
-node "<skill 目錄>/scripts/bdd.mjs" review-check --repo "<受測工作區>" --subject "<草稿.json>" --gate issue-reply-draft --run-id R1 --attempt 1
+bdd review-check --repo "<受測工作區>" --subject "<草稿.json>" --gate issue-reply-draft --run-id R1 --attempt 1
 ```
 
 只有 valid 和 eligibleToProceed 均為 true，且人工確認審核獨立、項目齊全及原件相符才可送出。CLI 核對回執、版本、草稿與檔案，不能判讀敘述真偽。可交同一份 PASS 給平台寫入者核對，須確認同一草稿、附件及證據版本，仍遵守站台預覽與寫入規則。只從受審 body 產生送出內容，僅按核准映射替換上傳回傳的附件識別及內嵌引用。逐一比對預覽，其他異動或證據變更均停止並重審。回讀後另做[線上審核](issue-reply.md#issue-回覆內容審核)，不得沿用草稿回執。

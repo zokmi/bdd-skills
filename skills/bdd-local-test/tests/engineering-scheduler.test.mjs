@@ -35,7 +35,7 @@ function fixture(t, agents = ['A','A','A'], edit = () => {}) {
   });
   const file = path.join(dir, 'batch.json');
   write(file, { version: 1, runId, groups });
-  const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
+  const cli = fileURLToPath(new URL('../scripts/cli.mjs', import.meta.url));
   const args = [cli, 'run', 'handoff', '--dir', dir, '--run-id', runId];
   const { tickets } = JSON.parse(execFileSync(process.execPath, [...args, '--batch', file]));
   return { jobs: tickets.map(ticket => ({ ticket, assignmentFile: path.join(dir, ticket.groupId + '.json') })),

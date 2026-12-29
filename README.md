@@ -25,13 +25,25 @@ Use [run timing, role summaries and Markdown reporting](skills/bdd-local-test/re
 
 ## Prerequisites
 
-- Git and Node.js for module checks, quality plans, verification records, and parallel test summaries. Run these commands through `skills/bdd-local-test/scripts/bdd.mjs`.
-- When upgrading automation from v3.3.0, replace calls to the PowerShell wrappers with Node subcommands. For example, `bdd-modules.ps1 -Lint` becomes `node skills/bdd-local-test/scripts/bdd.mjs modules --lint`.
+- Install the CLI from the trusted plugin root with `npm install -g . --ignore-scripts` (Node.js 20+ and Git). Check `bdd --version` against the plugin version after each upgrade.
+- Use only `bdd` for BDD commands, e.g. `bdd modules --lint`. Verify the installed path with `Get-Command bdd` or `command -v bdd`. If unavailable or mismatched, stop and repair the installation. The Windows performance pilot requires PowerShell 7.
 - On Windows, the Node.js CLI also allocates worktree IPs, prepares isolated Playwright CLI sessions, and stops verified worktree processes. It compiles a small helper with the Windows .NET Framework C# compiler for native file locks and process inspection.
-- Use `bdd.mjs mask-evidence` to register and check screenshot masks, `bdd.mjs archive` to create ZIPs, and `bdd.mjs extract` to restore them. The ZIP runtime ships with the plugin. Applying rectangle masks to existing images uses Windows System.Drawing.
-- Use `bdd.mjs archive-index` to list, import, or mark archives, `bdd.mjs recompress` to convert archived screenshots, and `bdd.mjs prune` to preview evidence cleanup. Pass `--apply` to carry out a verified cleanup plan.
+- Use `bdd mask-evidence` to register and check screenshot masks, `bdd archive` to create ZIPs, and `bdd extract` to restore them. The ZIP runtime ships with the plugin. Applying rectangle masks to existing images uses Windows System.Drawing.
+- Use `bdd archive-index` to list, import, or mark archives, `bdd recompress` to convert archived screenshots, and `bdd prune` to preview evidence cleanup. Pass `--apply` to carry out a verified cleanup plan.
 - Local UI tests use Microsoft’s Playwright CLI with Node.js 20 or newer and Chrome. Install the CLI with `npm install -g @playwright/cli@0.1.25` and check it with `playwright-cli --help`. Live BDD runs also require subagent support. [Playwright CLI installation](https://github.com/microsoft/playwright-cli#installation)
 - Import the built-in routing and API tools as ES modules on Node.js 18.2+. For existing scripts that use `require()`, see the [test kit migration notes](skills/bdd-local-test/references/test-kit.md). Install `mssql` in the project under test when using the bundled SQL Server tool. Lossless WebP archive conversion requires Python with Pillow 13.0.0+ and WebP support.
+
+## v6 local runs
+
+Use [`bdd run plan` and `bdd run finish`](skills/bdd-local-test/references/run-closeout.md) to check selection and prepare the round for independent review. Preview checks evidence and resource release. Apply saves a new draft without overwriting an earlier report.
+
+Use [bdd run prepare and bdd run execute](skills/bdd-local-test/references/workflow-cli.md) to combine service readiness, fixture lookup, API checks and a named browser session. Preview a JSON plan before applying it. Authorized POST batches require an exclusive claim and verify each write before continuing. Dynamic UI batches recheck the signed-in identity and allow only approved reads. Fixture creation requires separate authorization. See the guide for the local service contracts and failure handling.
+
+Use the installed `bdd` command. See `bdd run --help` for the available actions.
+
+- [Schedule](skills/bdd-local-test/references/run-schedule.md) with `bdd run schedule --dir DIR --run-id R1 --slots 3 --preview`. A coordinator can replace `--preview` with `--apply TOKEN` to claim the selected groups. Each worker still verifies its assignment and runs start.
+- [Batch](skills/bdd-local-test/references/run-batch.md) read-only queries against one snapshot with `bdd run batch --dir DIR --run-id R1 --file queries.json`.
+- [Explain](skills/bdd-local-test/references/run-explain.md) elapsed intervals, handoff delays and missing measurements with `bdd run explain --dir DIR --run-id R1`.
 
 ## Features
 

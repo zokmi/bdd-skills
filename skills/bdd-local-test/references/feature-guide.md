@@ -54,7 +54,7 @@
 
 ## 編號
 
-每個模組在 `MODULE.md` 登記唯一的 2–3 個大寫字母前綴。新增用 `node bdd.mjs modules --next-id --module <模組>` 取號，刪除登記於 `removed`。已用編號不重排、不重用。分支撞號依[合併改號規則](module-maintenance.md#並行分支撞號)。
+每個模組在 `MODULE.md` 登記唯一的 2–3 個大寫字母前綴。新增用 `bdd modules --next-id --module <模組>` 取號，刪除登記於 `removed`。已用編號不重排、不重用。分支撞號依[合併改號規則](module-maintenance.md#並行分支撞號)。
 
 ## 寫法要點
 

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { runDaily } from '../scripts/lib/daily-run.mjs';
+import * as batch from '../scripts/lib/fixture-batch.mjs';
 
 /** 模擬專用測試 API，查回故意反序，以業務鍵核實。 */
 function setup(t) {
@@ -28,6 +29,39 @@ function setup(t) {
   };
   return {input,session,calls,ids,start:fn=>runDaily({dir,runId:'R'},fn??(run=>run.fixtures(input)))};
 }
+
+test('預覽保留原需求順序，查詢同鍵去重，拒絕越界、越權與互斥條件',t=>{
+  const {input:{requests,scope},calls}=setup(t);
+  const [first,second]=requests;
+  assert.equal(typeof batch.validateFixtureRequests,'function');
+  const {keys,queries}=batch.validateFixtureRequests(requests,scope);
+  assert.deepEqual(keys.map(key=>queries.get(key)),requests);
+  assert.deepEqual([...queries.values()],[first,second]);
+  assert.equal(batch.validateFixtureRequests(Array(128).fill(first),scope).keys.length,128);
+  for(const items of [[],Array(129).fill(first)]){
+    assert.throws(()=>batch.validateFixtureRequests(items,scope),/批次大小/);
+  }
+  for(const change of [{resourceId:'other'},{extra:true}]){
+    assert.throws(()=>batch.validateFixtureRequests([{...first,...change}],scope),/需求欄位/);
+  }
+  for(const change of [{owner:'other'},{requiredState:'closed'}]){
+    assert.throws(()=>batch.validateFixtureRequests([first,{...first,...change}],scope),/條件互斥/);
+  }
+  assert.deepEqual(calls,[]);
+});
+
+test('唯讀查詢只回報核實的缺口及證據，不含完整回應或重複項目',async t=>{
+  const {input,calls,start}=setup(t);
+  input.requests.push(input.requests[1]);
+  const read=input.readMany;
+  input.readMany=keys=>read(keys).map(row=>({...row,detail:'private'}));
+  input.createOne=undefined;
+  await assert.rejects(start(),error=>{
+    assert.deepEqual(error.missing,[{item:input.requests[1],missing:true,evidence:'read-1'}]);
+    return true;
+  });
+  assert.deepEqual(calls,['a,b']);
+});
 
 test('同鍵去重、批次查補、查回後依需求順序交付，下一批重新核實',async t=>{
   const {input,calls,start}=setup(t);

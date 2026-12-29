@@ -7,7 +7,7 @@ import { snapshotFixture } from './fixture-snapshot.mjs';
 import { fileURLToPath } from 'node:url';
 import { verificationCommand } from '../scripts/lib/verification.mjs';
 
-export const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
+export const cli = fileURLToPath(new URL('../scripts/cli.mjs', import.meta.url));
 
 export function localVerification(t, repo, output, trace) {
   return async (code, ...options) => {

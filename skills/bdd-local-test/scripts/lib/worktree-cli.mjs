@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { browserEnvironment } from './windows-background.mjs';
 import { measureWorker } from './run-handoff.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -8,6 +9,7 @@ import { readManifest, startProbe, validateIsolation } from '../probe-cli-route.
 const execute = promisify(execFile);
 const cliTimeoutMs = 90000;
 
+/** 使用核准的 CLI 入口或依平台查找原有命令。 */
 function launchSpec(cliPath) {
   if (cliPath !== undefined) {
     if (!path.isAbsolute(cliPath)) throw new Error('Expected an absolute Playwright CLI entry point');
@@ -16,36 +18,44 @@ function launchSpec(cliPath) {
     return [process.execPath, [cliPath]];
   }
   if (process.platform !== 'win32') return ['playwright-cli', []];
+  return [process.execPath, [windowsPlaywrightCliPath()]];
+}
 
-  // Windows npm uses a .cmd shim. Invoke its package with argv intact instead of a shell.
+/** Windows 一般與常駐命令都從 PATH 首個可用的 npm shim 解析同一入口，不經 Shell。 */
+export function windowsPlaywrightCliPath() {
   for (const dir of (process.env.PATH ?? '').split(path.delimiter).filter(Boolean)) {
     if (!fs.existsSync(path.join(dir, 'playwright-cli.cmd'))) continue;
     const entry = '@playwright/cli/playwright-cli.js';
     for (const file of [path.join(dir, 'node_modules', entry), path.resolve(dir, '..', entry)]) {
-      if (fs.existsSync(file)) return [process.execPath, [file]];
+      if (fs.existsSync(file)) return file;
     }
   }
   throw new Error('Cannot find playwright-cli on PATH. Install @playwright/cli or supply --cli-path to its playwright-cli.js.');
 }
 
-function cliRunner(sessionName, cwd, cliPath) {
+/** 僅接受由內部批次計算的有限次數，一般操作維持一次的上限。 */
+function cliRunner(sessionName, cwd, cliPath, units = 1) {
+  if (!Number.isInteger(units) || units < 1 || units > 8) throw Error('CLI 操作數不符');
   if (typeof sessionName !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(sessionName)) {
     throw new Error('Expected a named Playwright CLI session using letters, numbers, hyphens or underscores');
   }
   const [command, prefix] = launchSpec(cliPath);
-  return (...args) => executePlaywright(command, prefix, sessionName, cwd, args);
+  return (...args) => executePlaywright(command, prefix, sessionName, cwd, args, units);
 }
 
-export async function runPlaywrightCli(sessionName, args, { cwd = process.cwd(), cliPath } = {}) {
-  return cliRunner(sessionName, cwd, cliPath)(...args);
+/** 以具名 CLI 執行工作，只有合併的動態操作可保留多份時間額度。 */
+export async function runPlaywrightCli(sessionName, args, { cwd = process.cwd(), cliPath, units = 1 } = {}) {
+  if (units !== 1 && args[0] !== 'run-code') throw Error('僅合併操作可指定額度');
+  return cliRunner(sessionName, cwd, cliPath, units)(...args);
 }
 
-async function executePlaywright(command, prefix, sessionName, cwd, args) {
+/** 由受限內部額度設定子程序期限，不延長任何單一步驟的等待。 */
+async function executePlaywright(command, prefix, sessionName, cwd, args, units) {
   let stdout;
   try {
     ({ stdout } = await execute(command, [...prefix, '-s=' + sessionName, ...args, '--json'], {
-      cwd, windowsHide: true, maxBuffer: 16 * 1024 * 1024, timeout: cliTimeoutMs,
-      env: { ...process.env, NO_UPDATE_NOTIFIER: '1' },
+      cwd, windowsHide: true, maxBuffer: 16 * 1024 * 1024, timeout: cliTimeoutMs * units,
+      env: browserEnvironment({ ...process.env, NO_UPDATE_NOTIFIER: '1' }),
     }));
   } catch (error) {
     let detail;
@@ -72,6 +82,10 @@ export async function openWorktreeCli(manifest, { cliPath = manifest?.cliPath } 
     throw new Error('Expected absolute config and worktree paths');
   }
   const { browser } = readManifest(configPath);
+  const headless = browser?.launchOptions?.headless;
+  if (process.platform === 'win32' && headless !== undefined && headless !== true) {
+    throw new Error('Windows 背景執行要求 headless 為 true');
+  }
   const resolver = '--host-resolver-rules=MAP localhost ' + preflight.ip;
   const args = browser?.launchOptions?.args;
   if (browser?.browserName !== 'chromium' || browser.isolated !== true || !Array.isArray(args) ||

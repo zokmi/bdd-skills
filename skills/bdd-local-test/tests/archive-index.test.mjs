@@ -15,7 +15,7 @@ import { archiveIndexCommand } from '../scripts/lib/archive-manager.mjs';
 import { archiveCommandJson } from './archive-command-fixture.mjs';
 
 const exec = promisify(execFile);
-const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
+const cli = fileURLToPath(new URL('../scripts/cli.mjs', import.meta.url));
 const appendExisting = fs.constants.O_RDWR | fs.constants.O_APPEND | (fs.constants.O_NOFOLLOW ?? 0);
 
 test('chunk replay accepts split UTF-8, mixed delimiters and a final unterminated row', async t => {

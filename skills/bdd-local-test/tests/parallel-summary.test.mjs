@@ -13,7 +13,7 @@ import { briefSummary, parallelSummary, summarize } from '../scripts/lib/paralle
 import { parallelPlan } from '../scripts/lib/parallel-plan.mjs';
 import { checkModifiedPaths, checkSeparateDirectories, evidenceChecker, groupEvidenceChecker } from '../scripts/lib/summary-evidence.mjs';
 
-const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
+const cli = fileURLToPath(new URL('../scripts/cli.mjs', import.meta.url));
 
 test('brief summary resolves displayed result paths in one bounded pass', () => {
   const size = 256;
@@ -338,6 +338,12 @@ test('parallel summary checks masking hashes and verification rounds, deduplicat
   assert.equal(independent.counts.passed, 2);
   assert.deepEqual(independent.groups.map(g => g.version.repo.name), [path.basename(temp), path.basename(linked)]);
   assert.deepEqual(independent.groups.map(g => g.version.repo.url), ['', secondRound.repo.url]);
+  const cleanUrl = secondRound.repo.url;
+  secondRound.repo.url += '?token=fixture';
+  const sensitive = summarizePair('linked-unsafe', 1);
+  assert.match(sensitive.issues.join('\n'), /sensitive repository URL/);
+  assert.doesNotMatch(JSON.stringify(sensitive), /token=fixture/);
+  secondRound.repo.url = cleanUrl;
   const discovery = fs.readFileSync(trace, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line))
     .filter(event => event.event === 'start' && event.argv.includes('--git-common-dir'));
   assert.equal(discovery.length, 2);

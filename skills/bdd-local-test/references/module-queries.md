@@ -5,7 +5,7 @@
 只需分派模組並確認缺口數時，用下式。指定檔案改用可重複的 `--path <路徑>`。
 
 ```sh
-node "<skill 目錄>/scripts/bdd.mjs" modules --base HEAD --brief --count-unmatched
+bdd modules --base HEAD --brief --count-unmatched
 ```
 
 `modules --base`、無單號的 `quality-plan --base` 及整單檢查從共同祖先計算差異。`quality-plan --issue` 的本批選測以指定的回饋前 commit 為基準。兩者都納入暫存、工作區及未忽略的未追蹤檔，搬移按新舊路徑各自映射。

@@ -1,9 +1,11 @@
 # 唯讀派工查詢
 
+[批次查詢](run-batch.md)／[自動選組](run-schedule.md)／[耗時分析](run-explain.md)。
+
 限可信本機，不授權。3 換成空缺數。
 
 ```sh
-node "<skill 目錄>/scripts/bdd.mjs" run summary --role coordinator --brief --limit 3 --dir "<派工根目錄>" --run-id "<本輪 ID>"
+bdd run summary --role coordinator --brief --limit 3 --dir "<派工根目錄>" --run-id "<本輪 ID>"
 ```
 
 - ready 按核准順序列組、attempt、雜湊及首項，omitted 為餘數。counts、gapCount 計全輪。firstGap 依待查寫入、中斷、核准順序排序。--gap-limit N 列前 N 筆處置與原因統計。交接加 [--needs](run-needs.md)。

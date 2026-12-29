@@ -145,7 +145,7 @@ async function timedClose(args,singleSocket) {
   }
 }
 
-/** 使用 CLI 自身的參數解析與工作階段查找，限制輸出大小並隔離錯誤原文。 */
+/** 使用 CLI 自身的參數解析與工作階段查找，允許開啟前的唯讀清單，限制輸出大小並隔離錯誤原文。 */
 async function execute(message) {
   // 綁定 Job 前只驗證私有 IPC，不執行 CLI 命令。
   if (message?.probeJob===true) return;
@@ -162,6 +162,7 @@ async function execute(message) {
       text += value;
     };
     const command = typeof source === 'string' ? ['run-code',source]
+      : source.list === true ? ['list']
       : source.open ? ['open','about:blank','--config='+source.open] : ['close'];
     const args = parseArgs(['-s=' + name, ...command, '--json']);
     const start = performance.now();

@@ -16,13 +16,12 @@ import { maskLocator } from './evidence-mask-fixture.mjs';
 import { compactGitignoreResult, ensureGitignore } from '../scripts/lib/gitignore.mjs';
 import { resolveNewOutput } from '../scripts/lib/write-new-file.mjs';
 import { copyEmptyGitDir } from './empty-git-fixture.mjs';
-import { runCli } from '../scripts/bdd.mjs';
+import { runCli } from '../scripts/cli.mjs';
 import { checkRelease } from '../../../tools/check-release.mjs';
 import { checkSkillFiles } from '../../../tools/check-skill-files.mjs';
 import { attachmentErrors, checkReviewFailures } from '../scripts/lib/review-check.mjs';
 
-const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
-const compatibilityCli = fileURLToPath(new URL('../scripts/bdd.cjs', import.meta.url));
+const cli = fileURLToPath(new URL('../scripts/cli.mjs', import.meta.url));
 
 function reviewExample(t) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-review-')));
@@ -206,15 +205,14 @@ test('documented Playwright CLI install commands select the release-tested versi
   }
 });
 
-for (const entry of [cli, compatibilityCli]) {
-  test(`${path.basename(entry)} cli-session reports a blocked preflight in JSON`, () => {
-    const result = spawnSync(process.execPath, [entry, 'cli-session'], { encoding: 'utf8' });
-    assert.equal(result.status, 1);
-    const { status, error } = JSON.parse(result.stderr);
-    assert.equal(status, 'blocked');
-    assert.match(error, /<prepared\.json>/);
-  });
-}
+
+test(`bdd cli-session reports a blocked preflight in JSON`, () => {
+  const result = spawnSync(process.execPath, [cli, 'cli-session'], { encoding: 'utf8' });
+  assert.equal(result.status, 1);
+  const { status, error } = JSON.parse(result.stderr);
+  assert.equal(status, 'blocked');
+  assert.match(error, /<prepared\.json>/);
+});
 
 test('standalone ESM commands run through a linked installation directory', async t => {
   const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd linked cli-'));
@@ -222,7 +220,7 @@ test('standalone ESM commands run through a linked installation directory', asyn
   t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
   fs.symlinkSync(path.dirname(cli), link, 'junction');
   const commands = [
-    ['bdd.mjs', 1], ['route-snippet.mjs', 2], ['probe-cli-route.mjs', 1],
+    ['cli.mjs', 1], ['route-snippet.mjs', 2], ['probe-cli-route.mjs', 1],
     ['worktree-cli-session.mjs', 1], ['lib/archive-index.mjs', 1],
   ];
   const execute = promisify(execFile);

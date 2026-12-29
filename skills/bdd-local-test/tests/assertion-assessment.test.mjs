@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import { assessReport, assessAssertions } from '../scripts/lib/assertion-assessment.mjs';
 import { scheduleSample, writeSample } from '../../../experiments/pdd-schedule/assessment/sample.mjs';
 
-const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
+const cli = fileURLToPath(new URL('../scripts/cli.mjs', import.meta.url));
 /** 從公開入口讀取固定交接資料。 */
 function run(root, sha) {
   return spawnSync(process.execPath, [cli, 'assess-assertions', '--root', root, '--sha256', sha], { encoding: 'utf8' });

@@ -1,12 +1,14 @@
 import { spawnSync } from 'node:child_process';
+import { childEnvironment } from './child-environment.mjs';
 
 const batchBytes = 8 * 1024 * 1024;
 // The existing single-blob Git reader accepts up to 64 MiB per Feature.
 const maxBlobBytes = 64 * 1024 * 1024;
 
+/** 核對 Git 歷史內容時不交付工作端的任何批次權杖。 */
 function catFile(repo, args, options) {
   const result = spawnSync('git', ['-C', repo, '--no-optional-locks', '-c', 'core.quotepath=false', 'cat-file', ...args], {
-    windowsHide: true, ...options,
+    windowsHide: true, ...options, env: childEnvironment(),
   });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(result.stderr.toString('utf8').trim() || 'git cat-file ' + args[0] + ' failed');

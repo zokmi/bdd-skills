@@ -3,7 +3,7 @@
 本機以同份回執的 `verificationPath`、零起算 `roundIndex` 與受測 SHA 選輪，只交所需 stdout。寫入回執取 `head`，含 `commitExceptions` 的比對回執取 `recorded.head`。
 
 ```sh
-node "<skill 目錄>/scripts/bdd.mjs" verification-round --file "<verificationPath>" --index "<roundIndex>" --head "<受測 SHA>" --part counts
+bdd verification-round --file "<verificationPath>" --index "<roundIndex>" --head "<受測 SHA>" --part counts
 ```
 
 | 交接目的 | `--part` 與可選篩選 | 回傳內容 |

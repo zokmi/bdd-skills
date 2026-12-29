@@ -26,7 +26,7 @@
 將範例替換為本輪實際資料。assignmentSha256 用核准派工原件的 SHA-256。只有同組純工程合併才填 engineeringChecks，按核准順序逐一列 ID。一般組留空陣列。批次限 128 組、512 KiB，單組摘要限 4096 位元組，引用代碼限 96 個英數、點、連字號或底線，首字限英數或底線。
 
 ```sh
-node "<skill>/scripts/bdd.mjs" run handoff --dir "<本輪目錄>" --run-id R1 --batch "<批次清單.json>"
+bdd run handoff --dir "<本輪目錄>" --run-id R1 --batch "<批次清單.json>"
 ```
 
 僅於結束碼 0 才使用回傳的 tickets。按 groupId 和 attempt 配對，僅交付本組 ticket、實測指引及原件位置。它與單組 --dispatch 擇一，不會取得執行權。發生寫入中斷或競爭時保留原件，先核對各組有無實際送出，勿直接重派。

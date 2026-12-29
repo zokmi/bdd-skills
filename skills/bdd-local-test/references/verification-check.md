@@ -5,7 +5,7 @@
 預設比對最後一輪。指定輪次加 `--index <零起算索引> --head <完整受測 SHA>`，同 HEAD 的各輪以索引區別。只加 `--head` 時核對最後一輪。版本或索引不符以退出碼 2 停止。
 
 ```bash
-node "<skill 目錄>/scripts/bdd.mjs" verification --check --brief-rerun --dir "<輸出資料夾>"
+bdd verification --check --brief-rerun --dir "<輸出資料夾>"
 ```
 
 工具依 origin、第一個 remote 的 URL 辨識 repo。兩端皆無 remote 才核對工作區名稱與 Git 歷史。比對受測檔與目前 HEAD 的內容，受測時或現在有相關未提交異動皆須重測。Commit 先查原 SHA 是否可達（`same`），再依紀錄路徑找非合併提交，依序判 patch ID 相符（`patch`）、僅標題相符（`subject`）或 `missing`。`--search-depth` 預設 3,000 筆。
@@ -30,4 +30,4 @@ node "<skill 目錄>/scripts/bdd.mjs" verification --check --brief-rerun --dir "
 - 同批即使有效仍依清單完成未結項。新回饋重建範圍，只計本次實測。舊問題保留原狀，直接涉及、再次失敗或相關阻塞解除才列入複測。
 - 最終完整驗證重跑該輪閘門選定的全部情境，開發回饋可依階段限縮。相同 patch 的周邊程式仍可能影響行為。
 - `missing` 核對來源與目標，仍跑所需情境。確有缺漏在報告〈同步對照〉列 commit 與實測結果供決定補同步。`subject` 須比對實際 diff，跨 repo 無法直接比對則逐檔檢查。
-- 跨 repo **執行複測時**重新[確認環境、資料庫與帳號](environment-confirmation.md)。新證據以 `R<輪次>_` 命名並保留舊檔。舊 `evidence.zip` 依封存指引保留核對。接續本機封存用 `node "<skill 目錄>/scripts/bdd.mjs" extract --archive <封存檔> --to <repo>/.bdd`。[還原既有封存](archive-maintenance.md#還原既有封存)
+- 跨 repo **執行複測時**重新[確認環境、資料庫與帳號](environment-confirmation.md)。新證據以 `R<輪次>_` 命名並保留舊檔。舊 `evidence.zip` 依封存指引保留核對。接續本機封存用 `bdd extract --archive <封存檔> --to <repo>/.bdd`。[還原既有封存](archive-maintenance.md#還原既有封存)

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { childEnvironment } from './child-environment.mjs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { transform } from './test-account-cipher.mjs';
@@ -23,7 +24,7 @@ export function keyOperation(action, id, input, purpose = 'bdd-state-v1') {
   const shell = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const script = fileURLToPath(new URL('./auth-state-key.ps1', import.meta.url));
   const result = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-File', script, action, id, purpose], {
-    input: input.toString('base64'), windowsHide: true, timeout: 90000,
+    input: input.toString('base64'), windowsHide: true, timeout: 90000, env: childEnvironment(),
   });
   if (result.status !== 0 || !result.stdout.length) throw new Error('State key unavailable');
   try { return Buffer.from(result.stdout.toString('ascii'), 'base64'); }
@@ -141,6 +142,7 @@ export async function loadState(file, run) {
   throw new Error('Login state expired. Sign in again.');
 }
 
+/** 依共用 Git 目錄、前後端網址與帳號範圍計算登入狀態檔路徑。 */
 function stateFile(values) {
   const labels = ['environment', 'tenant', 'role', 'account'].map(k => values[k]);
   if (labels.some(v => !v?.trim())) throw new Error('Missing scope');
@@ -153,7 +155,7 @@ function stateFile(values) {
     return url;
   });
   const git = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], {
-    encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+    encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, env: childEnvironment(),
   }).trim();
   const scope = [fs.realpathSync.native(git), front.origin, api.href, ...labels];
   return path.join(directory(), createHash('sha256').update(JSON.stringify(scope)).digest('hex') + '.bddstate');

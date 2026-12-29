@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { requireUniqueReceiptOptions } from './receipt-options.mjs';
+import { safeRemoteUrl } from './verification-git.mjs';
 import { parseArgs } from 'node:util';
 
 const fullCommit = /^(?:[a-f\d]{40}|[a-f\d]{64})$/i;
@@ -42,11 +43,16 @@ export function parseVerificationIndex(rawIndex, head) {
   return index;
 }
 
+/** 驗明索引及受測版本，不得透過整筆或部分輸出帶出舊版保存的敏感網址。 */
 export function verifiedRound(rounds, index, head) {
   if (index < 0 || index >= rounds.length) throw new Error('roundIndex 無效');
   const recorded = rounds[index]?.head;
   if (typeof recorded !== 'string' || recorded.toLowerCase() !== head.toLowerCase()) {
     throw new Error('受測 HEAD 與回執不符');
+  }
+  const url = rounds[index].repo?.url;
+  if (url !== undefined && (typeof url !== 'string' || safeRemoteUrl(url) !== url)) {
+    throw new Error('舊紀錄含敏感遠端或無效網址，請保護原件並重新存證');
   }
   return rounds[index];
 }

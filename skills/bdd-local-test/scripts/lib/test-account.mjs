@@ -1,4 +1,5 @@
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
+import { childEnvironment } from './child-environment.mjs';
 import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { realpathSync } from 'node:fs';
@@ -130,19 +131,22 @@ function parseAccountArgs([action, ...args]) {
   return { action, url, values };
 }
 
+/** 管理測試帳號，僅儲存時需透過原有終端機安全輸入帳密。 */
 export async function testAccountCommand(args) {
   const { action, url, values } = parseAccountArgs(args);
   if (process.platform !== 'win32') throw new Error('Test-account storage requires Windows Credential Manager.');
   if (action === 'save' && !process.stdin.isTTY) throw new Error('Run test-account save in an interactive terminal.');
   const common = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], {
-    encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true,
+    encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, env: childEnvironment(),
   }).trim();
   const target = credentialTarget([realpathSync.native(common), url.origin, ...scopeOptions.map(key => values[key])]);
   const powershell = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const vaultArgs = operation => ['-NoProfile', '-File', vaultScript, operation, target, process.execPath];
 
   if (action !== 'login') {
-    const result = spawnSync(powershell, vaultArgs(action), { stdio: 'inherit' });
+    const result = spawnSync(powershell, vaultArgs(action), {
+      stdio: 'inherit', windowsHide: action !== 'save', env: childEnvironment(),
+    });
     if (result.status !== 0) throw new Error('Windows Credential Manager operation failed.');
     console.log(JSON.stringify({ status: action === 'save' ? 'saved' : 'forgotten' }));
     return 0;
@@ -151,7 +155,7 @@ export async function testAccountCommand(args) {
   const { runPlaywrightCli } = await import('./worktree-cli.mjs');
   const read = async () => {
     const { stdout } = await execute(powershell, ['-NonInteractive', ...vaultArgs('read')], {
-      windowsHide: true, encoding: 'utf8', timeout: 25000,
+      windowsHide: true, encoding: 'utf8', timeout: 25000, env: childEnvironment(),
     });
     return JSON.parse(stdout);
   };

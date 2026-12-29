@@ -11,7 +11,7 @@ import { measureWorker, recordTransition, summarizeWorker, workerCommand } from 
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'handoff-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
+  const cli = fileURLToPath(new URL('../scripts/cli.mjs', import.meta.url));
   const run = (...args) => spawnSync(process.execPath, [cli, 'run', 'handoff', '--dir', dir, '--run-id', 'R', ...args], { encoding: 'utf8' });
   const dispatch = (...args) => run('--dispatch', '--group', 'G', '--attempt', '1', ...args);
   const sent = dispatch();

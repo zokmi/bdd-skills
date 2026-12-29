@@ -1,6 +1,6 @@
 # 跨組測資盤點
 
-多組已有結構化清單時，用 `node "<skill 目錄>/scripts/bdd.mjs" fixture-summary --run-id batch1 --file A.json --file B.json` 唯讀彙整。單組可直接引用報告，無須另製檔案。
+多組已有結構化清單時，用 `bdd fixture-summary --run-id batch1 --file A.json --file B.json` 唯讀彙整。單組可直接引用報告，無須另製檔案。
 
 ```json
 {"runId":"batch1","items":[{"target":"db1","tenant":"t","type":"order","id":"01","owner":"a","proof":"REPORT.md#A","origin":"created","state":"ready"}]}

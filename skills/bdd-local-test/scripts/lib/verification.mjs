@@ -8,14 +8,13 @@ import { hasEngineeringCoverage, validateEngineeringChecks } from './engineering
 import { readGitBlob, readGitBlobs } from './git-blobs.mjs';
 import { commit, repoRoot } from './git-changes.mjs';
 import { checkScenarioIds, readDeclaredScenarioIds } from './module-index.mjs';
-import { checkoutMetadata, git, repoIdentity, sameRemoteUrl, treeEntriesAt, dirtyPaths, selectedCommitPaths, testedChanges, commitInfo, mapCommits, reachableCommits } from './verification-git.mjs';
+import { checkoutMetadata, git, recordRepoIdentity, repoIdentity, safeRemoteUrl, sameRemoteUrl, treeEntriesAt, dirtyPaths, selectedCommitPaths, testedChanges, commitInfo, mapCommits, reachableCommits } from './verification-git.mjs';
 import { captureWorktreeSnapshot, pinWorktreeSnapshot } from './worktree-snapshot.mjs';
 import { parseVerificationIndex, readVerificationDocument, verifiedRound } from './verification-round.mjs';
 export { readVerificationRound } from './verification-round.mjs';
 
-// Cooperating writers append under the same lock. Rename publishes the complete
-// JSON in one filesystem operation, so readers see either the old or new rounds.
-async function appendRound(file, round, root) {
+/** 同一把鎖內發布完整紀錄。調度管線僅允許首次存證，發布前再確認授權及原件。 */
+async function appendRound(file, round, root, beforeAppend) {
   const lock = file + '.lock';
   const deadline = Date.now() + 10000;
   let fd;
@@ -23,6 +22,8 @@ async function appendRound(file, round, root) {
     try { fd = fs.openSync(lock, 'wx', 0o600); }
     catch (error) {
       if (error.code !== 'EEXIST') throw error;
+      // 管線只准首次發布，若另一寫入者已取得鎖，禁止等候後沿用鎖前的版本。
+      if (beforeAppend) throw Error('存證進行中，請重新核對本輪狀態');
       if (Date.now() >= deadline) throw new Error('驗證紀錄鎖定中。若寫入程序仍在執行，請等待後重試。若程序已終止，先備份並檢查此鎖檔的未發布紀錄，再移走鎖檔重試：' + lock);
       await delay(40);
     }
@@ -30,6 +31,7 @@ async function appendRound(file, round, root) {
   let owned, published = false;
   try {
     owned = fs.fstatSync(fd, { bigint: true });
+    if (beforeAppend && fs.lstatSync(file, { throwIfNoEntry: false })) throw Error('已有驗證紀錄');
     let source, previous;
     try { source = fs.openSync(file, 'r'); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
@@ -38,6 +40,9 @@ async function appendRound(file, round, root) {
       try {
         previous = fs.fstatSync(source, { bigint: true });
         doc = readVerificationDocument(source);
+        if (doc.rounds.some(item => typeof item?.repo?.url === 'string' && safeRemoteUrl(item.repo.url) !== item.repo.url)) {
+          throw new Error('既有驗證紀錄含敏感遠端網址，請保護原件並改用新的輸出目錄');
+        }
       } finally { fs.closeSync(source); }
     }
     doc.rounds.push(round);
@@ -52,6 +57,7 @@ async function appendRound(file, round, root) {
     if (!staged || staged.ino !== owned.ino || staged.dev !== owned.dev || !staged.isFile()) {
       throw new Error('驗證紀錄鎖檔已更換，請重試：' + lock);
     }
+    beforeAppend?.(round);
     fs.renameSync(lock, file);
     published = true;
     return doc.rounds.length - 1;
@@ -181,6 +187,7 @@ async function assignedSources(file, ids, root, currentHead, head) {
   });
 }
 
+/** 依受測版本擷取工程來源、情境及工作樹快照，完成發布才回傳回執。 */
 async function record(file, opts) {
   const result = Object.fromEntries(['passed', 'failed', 'blocked', 'not-run'].map(name => {
     const count = intOption(opts[name] ?? '0', name);
@@ -206,10 +213,10 @@ async function record(file, opts) {
   const sources = opts['engineering-assignment']
     ? await assignedSources(opts['engineering-assignment'], opts['engineering-check'], root, currentHead, head) : [];
   let revision;
+  const cleanCapture = opts['capture-revision'] && head === currentHead &&
+    checkout.status?.head === head && checkout.status.entries.length === 0;
   if (opts['capture-revision']) {
-    // A clean status pinned to this HEAD already describes the initial revision.
-    revision = checkout.status?.head === head && checkout.status.entries.length === 0
-      ? { head, dirtySha256: null } : captureApprovedRevision(root);
+    revision = cleanCapture ? { head, dirtySha256: null } : captureApprovedRevision(root);
     if (revision.head !== head) throw new Error('記錄受測快照時，指定的 HEAD 須與實際 checkout 相同');
   }
   const base = opts.base ? (opts.base === opts.head ? head : resolveCommit(opts.base)) : null;
@@ -226,15 +233,21 @@ async function record(file, opts) {
     allPaths.add(selection.path);
     includeSizes?.add(selection.path);
   }
-  const tree = treeEntriesAt(root, head, allPaths, { includeSizes });
+  // 僅重疊獨立的唯讀查詢。快照與發布前的版本查驗仍依序執行。
+  const [repo, tree] = cleanCapture && !selections.length && allPaths.size
+    ? await Promise.all([recordRepoIdentity(root), (async () => treeEntriesAt(root, head, allPaths))()])
+    : [undefined, treeEntriesAt(root, head, allPaths, { includeSizes })];
   const { blobs, modes } = tree;
   const scenarios = scenarioRecords(root, selections, tree, historicalHead);
   // Current HEAD snapshots check all index flags before publication.
   const hiddenPaths = head === currentHead ? undefined : new Set();
-  const dirty = dirtyPaths(root, allPaths, hiddenPaths);
+  // 首尾兩次完整狀態涵蓋 HEAD 的一般追蹤檔。情境讀取、目錄、忽略檔與缺件仍須逐路徑核對。
+  const coveredByStatus = cleanCapture && !selections.length &&
+    [...allPaths].every(name => modes[name] === '100644' || modes[name] === '100755');
+  const dirty = coveredByStatus ? [] : dirtyPaths(root, allPaths, hiddenPaths);
   if (hiddenPaths?.size) throw new Error('受測路徑含有 assume-unchanged 或 skip-worktree：' + [...hiddenPaths].join('、'));
   const round = {
-    recordedAt: recordedAt(new Date()), repo: repoIdentity(root), branch,
+    recordedAt: recordedAt(new Date()), repo: repo ?? repoIdentity(root), branch,
     head, base, baseRef: opts.base || '', dirtyPaths: dirty, commits: await commitInfo(root, changes.shas, subjects, emptyCommits),
     fileScope: refs.length ? 'commits-first-parent' : 'base',
     fileModes: modes,
@@ -248,7 +261,7 @@ async function record(file, opts) {
   if (head === currentHead) {
     round.worktreeSnapshot = captureWorktreeSnapshot(root, head, file, opts.issue, checkout, revision);
   }
-  const roundIndex = await appendRound(file, round, root);
+  const roundIndex = await appendRound(file, round, root, opts.beforeAppend);
   if (!opts.brief) return round;
   return {
     verificationPath: path.resolve(file), roundIndex, head, result, dirtyPathCount: round.dirtyPaths.length,
@@ -290,7 +303,8 @@ async function check(last, depth, brief, summarizeRerun) {
   if (!hasEngineeringCoverage(last)) reasons.push('工程檢查缺少對應的受測來源與檔案版本，請依派工重新驗證');
   const sameRepo = repo.url && last.repo.url ? sameRemoteUrl(repo.url, last.repo.url) :
     repo.url === last.repo.url && last.repo.name === repo.name;
-  if (!sameRepo) reasons.push('repo 不同：紀錄於 ' + last.repo.name + '（' + last.repo.url + '），目前為 ' + repo.name + '（' + repo.url + '）');
+  const recordedRepo = { name: last.repo.name, url: safeRemoteUrl(last.repo.url) };
+  if (!sameRepo) reasons.push('repo 不同：紀錄於 ' + recordedRepo.name + '（' + recordedRepo.url + '），目前為 ' + repo.name + '（' + repo.url + '）');
   const reachable = reachableCommits(root, head, last.commits, last.head, sameRepo && last.fileScope === 'base');
   // A successful brief check returns a count. Build rows only if a rerun later needs them.
   const countOnly = brief && last.commits.every(entry => reachable.has(entry.sha));
@@ -339,7 +353,7 @@ async function check(last, depth, brief, summarizeRerun) {
   else if (last.revision?.dirtySha256) reasons.push('實測快照包含未提交內容，無法從 commit 確認相同的受測版本');
   const summary = {
     verdict: reasons.length ? 'rerun' : head === last.head ? 'current' : 'still-valid',
-    recorded: { repo: last.repo, branch: last.branch, head: last.head, recordedAt: last.recordedAt, result: last.result },
+    recorded: { repo: recordedRepo, branch: last.branch, head: last.head, recordedAt: last.recordedAt, result: last.result },
     current: { repo, branch, head },
   };
   if (countOnly && !reasons.length) return { ...summary, sameCommitCount: last.commits.length };
@@ -382,7 +396,8 @@ export function briefCheck(result, briefRerun, file, roundIndex, compactRound) {
   };
 }
 
-export async function verificationCommand(args) {
+/** 兩個 CLI 入口共用相同的記錄參數驗證及發布行為。 */
+export async function verificationCommand(args, { onRecord, beforeAppend } = {}) {
   const str = { type: 'string' };
   const list = { type: 'string', multiple: true };
   const flag = { type: 'boolean' };
@@ -407,7 +422,9 @@ export async function verificationCommand(args) {
   }
   const file = path.join(v.dir, 'verification.json');
   if (v.record) {
-    console.log(JSON.stringify(await record(file, v)));
+    const receipt = await record(file, { ...v, beforeAppend });
+    if (onRecord) onRecord(receipt);
+    else console.log(JSON.stringify(receipt));
     return 0;
   }
   const depth = intOption(v['search-depth'] ?? '3000', 'search-depth');

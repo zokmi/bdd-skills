@@ -31,9 +31,9 @@ export function workspace() {
   return files;
 }
 
-// Compare to a local Git tree without checking it out or writing temporary files.
+// 直接讀取本機 Git 樹進行比對，不切換工作目錄或寫入暫存檔。
 function revision(ref) {
-  const git = (args, input) => execFileSync('git', args, { cwd: root, input, maxBuffer: 16 * 1024 * 1024 });
+  const git = (args, input) => execFileSync('git', args, { cwd: root, input, windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
   const tree = git(['rev-parse', '--verify', '--end-of-options', ref + '^{tree}']).toString().trim();
   const entries = promptEntries(git(['ls-tree', '-rz', tree, '--', 'skills']).toString());
   if (!entries.size) throw Error('No prompts in ' + ref);

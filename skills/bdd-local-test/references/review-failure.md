@@ -36,7 +36,7 @@
 主代理逐項對照原件與版本。對可讀候選，在受信任的 worktree 用下列命令，從 stdin 傳入回執 JSON；不必另存檔。
 
 ```sh
-node "<插件根目錄>/skills/bdd-local-test/scripts/bdd.mjs" review-check --repo "<候選工作區>" --version "<派工版本識別>"
+bdd review-check --repo "<候選工作區>" --version "<派工版本識別>"
 ```
 
 0 只代表格式、版本字串與所引行文相符，仍須人工核實 SHA、工作區指紋、條號、因果及證據完整性。1 依 errors 欄位退補，2 查輸入及環境。缺列、版本漂移、無法檢查或只回文字時保留已知失敗與阻塞，退回補證，勿當 PASS。原件不可讀時仍須交付阻塞 JSON。依原授權在對話或 REPORT.md 對應審核節保留回執，複審按 gate、item 追加新版結論，不覆寫原失敗。外部回寫不直接貼內部原碼。

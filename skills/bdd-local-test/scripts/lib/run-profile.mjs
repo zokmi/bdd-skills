@@ -24,7 +24,7 @@ export function profileWorker(kind, operation) {
 }
 
 /** 限制回執欄位，避免誤將操作內容帶入摘要。 */
-function checkKeys(row, keys) {
+export function checkKeys(row, keys) {
   if (!row || typeof row !== 'object' || Array.isArray(row) ||
       Object.keys(row).some(k => !keys.includes(k))) throw Error('無效的耗時紀錄欄位');
 }
@@ -124,15 +124,20 @@ export function createProfile(runId) {
   };
 }
 
+/** 一次讀取本輪普通檔案，供查詢共用已驗證的原件與摘要。 */
+export function readProfile(dir, runId) {
+  const file = path.resolve(dir, 'profile.json');
+  if (!fs.lstatSync(dir).isDirectory() || !fs.lstatSync(file).isFile()) throw Error('需要本機耗時紀錄檔');
+  const data = parseContractJson(fs.readFileSync(file), file);
+  return { data, summary: analyzeProfile(data, runId) };
+}
+
 /** 從指定本機目錄讀取完整耗時紀錄，不更動派工狀態。 */
 export function profileCommand(args) {
   const options = { dir: { type: 'string' }, 'run-id': { type: 'string' } };
   const { tokens, values } = parseArgs({ args, options, tokens: true });
   requireUniqueReceiptOptions(tokens, Object.keys(options));
   if (!values.dir?.trim() || !values['run-id']?.trim()) throw Error('Expected run profile --dir DIR --run-id ID');
-  const file = path.resolve(values.dir, 'profile.json');
-  if (!fs.lstatSync(values.dir).isDirectory() || !fs.lstatSync(file).isFile()) throw Error('需要本機耗時紀錄檔');
-  const data = parseContractJson(fs.readFileSync(file), file);
-  console.log(JSON.stringify(analyzeProfile(data, values['run-id'])));
+  console.log(JSON.stringify(readProfile(values.dir, values['run-id']).summary));
   return 0;
 }

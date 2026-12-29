@@ -15,6 +15,6 @@ description: 依需求新增、改寫或整併 BDD／Gherkin Feature，維護所
 
 有具體規則時先跑[自動查漏](../bdd-local-test/references/scenario-gaps.md)。逐項確認範圍與語意，優先沿用原 ID 補例表或斷言，待確認項保留疑問。
 
-模組查詢與取號共用[插件 CLI](../bdd-local-test/scripts/bdd.mjs)。參考指引中的 `<skill 目錄>` 指插件的 `skills/bdd-local-test`。在受測 repo 執行 `node "<插件根目錄>/skills/bdd-local-test/scripts/bdd.mjs" modules --next-id --module <模組>`。多筆新增依序配置並核對衝突。
+模組查詢與取號共用[插件 CLI](../bdd-local-test/references/workflow-cli.md)。在受測 repo 執行 `bdd modules --next-id --module <模組>`。多筆新增依序配置並核對衝突。
 
 Feature 或模組規則變更後，把需求、候選版本、diff 與檔案位置交[獨立情境審核](../bdd-scenario-audit/SKILL.md)。同版合併審查時共用一次 lint 結果；依授權補正必修後複審。文件交付列出路徑、ID、審核結論與缺口，註明「產品未實測」。使用者只要檢查既有文件時直接走唯讀審核；同時委託實測時，將相同候選與審核紀錄交給[本機實測](../bdd-local-test/SKILL.md)接續。

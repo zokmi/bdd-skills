@@ -8,7 +8,7 @@
 
 ## 服務與 slot
 
-- **全輪純 API**　從受測根目錄執行 `node "<skill 目錄>/scripts/bdd.mjs" loopback-slot --ports "<所需原埠，逗號分隔>"`，保存 `slot`、`ip`、`occupied`、`portMappings`。
+- **全輪純 API**　從受測根目錄執行 `bdd loopback-slot --ports "<所需原埠，逗號分隔>"`，保存 `slot`、`ip`、`occupied`、`portMappings`。
 - **UI 或混合**　服務負責者從[本輪 CLI 準備回執](playwright-isolated.md)取 IP、占用資訊與有效埠對應。服務就緒後，同一工作樹的其他 UI 組[從該 manifest 沿用端點](playwright-shared.md)，包括因占用而另配的有效埠。
 - **分配異常**　多專案先核對共用 `preflight.registryPath` 與其他監聽者。Windows 無法讀 TCP 監聽表、slot 無效／重複／與登記不符時，依[登記排查](loopback-registry.md)處理。拿不到 IP 就阻塞，保留其他工作區的服務。
 

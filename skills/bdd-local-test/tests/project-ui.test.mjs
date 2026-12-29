@@ -12,7 +12,7 @@ import { buildUiSnippet } from '../scripts/ui-actions.mjs';
 const profile = JSON.parse(readFileSync(new URL('../assets/examples/project-ui.json', import.meta.url)));
 const origin = 'http://localhost:3000';
 const input = { id: '42', values: { title: 'sample' } };
-const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
+const cli = fileURLToPath(new URL('../scripts/cli.mjs', import.meta.url));
 
 /** 以各自的工作目錄測試探索，不依賴開發機或外部專案。 */
 function workspace(t) {

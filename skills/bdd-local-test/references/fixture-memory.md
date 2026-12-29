@@ -26,9 +26,9 @@ const { status } = await memory.reuse(request, useInCurrentPreparation);
 在目標 Git 工作樹執行。CLI 只接受管理動作，不接受測資輸入或解密匯出。
 
 ```sh
-node "<skill 目錄>/scripts/bdd.mjs" fixture-memory status
-node "<skill 目錄>/scripts/bdd.mjs" fixture-memory prune
-node "<skill 目錄>/scripts/bdd.mjs" fixture-memory forget-project
+bdd fixture-memory status
+bdd fixture-memory prune
+bdd fixture-memory forget-project
 ```
 
 status 只報索引分區數，不保證資料有效。prune 僅清理驗證過的到期項目。forget-project 依使用者明確要求移除目前專案所有分區，包含共用 Git 目錄的 worktree。命令不連產品、不清資料庫。busy、partial、unavailable 皆須查明原因。鎖檔不可因超時自行刪除。

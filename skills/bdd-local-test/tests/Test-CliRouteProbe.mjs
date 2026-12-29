@@ -24,8 +24,8 @@ test('one named CLI session probes before restoring state and reports command er
   const storageState = path.join(root, 'storage state.json');
   const cliPath = path.join(root, 'installed cli.mjs');
   const resolver = '--host-resolver-rules=MAP localhost ' + ip;
-  const writeConfig = args => fs.writeFileSync(configPath, JSON.stringify({ browser: {
-    browserName: 'chromium', isolated: true, launchOptions: { args },
+  const writeConfig = (args, headless) => fs.writeFileSync(configPath, JSON.stringify({ browser: {
+    browserName: 'chromium', isolated: true, launchOptions: { args, headless },
   } }));
   writeConfig([resolver]);
   fs.writeFileSync(storageState, '{}');
@@ -62,6 +62,13 @@ test('one named CLI session probes before restoring state and reports command er
     } else console.log(JSON.stringify({ result: 'done' }));
   `);
   const manifest = { isolationId, preflight: { ip, root, isolated: true }, configPath, cliPath, storageState };
+  if (process.platform === 'win32') {
+    for (const flag of [false, 'false', null]) {
+      writeConfig([resolver], flag);
+      await assert.rejects(openWorktreeCli({ ...manifest, cliPath:'relative.mjs' }), /headless/);
+    }
+    writeConfig([resolver], true);
+  }
   await assert.rejects(openWorktreeCli({ ...manifest, cliPath: 'relative.mjs' }), /absolute/);
   await assert.rejects(openWorktreeCli({ ...manifest, cliPath: path.join(root, 'missing.mjs') }), /missing or empty/);
   await assert.rejects(openWorktreeCli({ ...manifest, preflight: { ...manifest.preflight, ip: '127.0.0.5' } }), /resolver/);
@@ -158,7 +165,7 @@ test('probe requires the current localhost challenge on the isolated listener', 
   const isolationId = 'bdd-cli-' + 'a'.repeat(32);
   const ip = '127.0.0.4';
   fs.writeFileSync(manifest, JSON.stringify({ isolationId, preflight: { isolated: true, ip } }));
-  const script = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
+  const script = fileURLToPath(new URL('../scripts/cli.mjs', import.meta.url));
   const child = spawn(process.execPath, [script, 'cli-probe', manifest], { windowsHide: true });
   let stderr = '';
   child.stderr.setEncoding('utf8');

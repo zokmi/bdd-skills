@@ -4,11 +4,7 @@
 
 ## 測前
 
-同一可信宿主內，先核對[環境重用、測資查補與交接](preparation-batch.md)的條件。已就緒的獨立匿名讀取用 host.runReady，穩定前置主檔由單一負責者用 run.fixtures 查補，已核准的交接原件用 run.handoffs 建票。
-
-同輪多組公開靜態文字符合[瀏覽器共用與回執等待](read-groups.md)時，優先交給 run.readGroups。僅由可信宿主在核准共用程序後提供 shared。每組保留獨立回執、操作權、全新 Context 和逐項證據。
-
-同程序的可信 Node 宿主優先用[日常入口](run-profile.md#日常入口)包住選測至適用審核。已核准的混合 UI 清單交給 run.ui 自動分組。只有已核實的全新匿名工作階段、公開靜態頁，且全部需求都是同頁唯一 heading／status 的精確文字時，才用 run.readText 自動批次。需檢查可見性、互動、樣式、登入或留圖時沿用完整 UI 流程。未取得正式操作權不得導覽。失敗保留原件，禁止自動換模式重送。
+先使用 [bdd run plan](run-closeout.md) 核對選測與版本。核准後以[統一 CLI](workflow-cli.md)準備服務與測資，查核角色後逐組執行，收齊證據後用 bdd run finish --preview 產出待審草稿。共用資源仍依[測資查補與交接](preparation-batch.md)和[瀏覽器共用](read-groups.md)規則隔離。
 
 首組 UI 範圍核准且可隔離時，依[提前派工與批次操作](ui-batch.md)在環境準備期間派送。同組匿名唯讀情境可由宿主預開空白頁，環境與代理均確認後再核實目標並逐案重設。不得覆寫既有 session。
 
@@ -19,7 +15,7 @@
 1. 已定位同功能 Feature 時，依[查漏格式](scenario-gaps.md)將明確需求整理成有來源的規則，執行 `scenario-gaps --rules`。沒有可核對的規則，改用下列唯讀盤點。只選一種模式。已提供同功能舊版快照才加 `--baseline-dir`。沒有 Feature 可讀就回到需求選測，勿推定沒有缺口。
 
 ```sh
-node "<skill 目錄>/scripts/bdd.mjs" scenario-gaps --inventory --repo "<專案>" --module "<模組>"
+bdd scenario-gaps --inventory --repo "<專案>" --module "<模組>"
 ```
 
 2. 先看 unchecked、history 和 hints，再查 findings 與 repairs。逐項對照原文，分清補斷言、補列、新流程和待釐清。盤點只計成功解析的情境、展開列及純觀察列，無法證明規則齊全。新增項依原流程撰寫、送審，不能自行擴大核准範圍。

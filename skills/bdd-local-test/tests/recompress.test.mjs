@@ -17,7 +17,7 @@ import { archiveCommandJson } from './archive-command-fixture.mjs';
 import { writeZip } from '../scripts/lib/zip-io.mjs';
 
 const execute = promisify(execFile);
-const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
+const cli = fileURLToPath(new URL('../scripts/cli.mjs', import.meta.url));
 const helper = fileURLToPath(new URL('../scripts/lib/bdd_webp.py', import.meta.url));
 const sha = data => createHash('sha256').update(data).digest('hex').toUpperCase();
 

@@ -6,7 +6,7 @@
 
 ```powershell
 $sample = node experiments/pdd-schedule/assessment/sample.mjs | ConvertFrom-Json
-node skills/bdd-local-test/scripts/bdd.mjs assess-assertions --root $sample.root --sha256 $sample.sha256
+bdd assess-assertions --root $sample.root --sha256 $sample.sha256
 node --test skills/bdd-local-test/tests/assertion-assessment.test.mjs
 ```
 

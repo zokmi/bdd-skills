@@ -13,13 +13,13 @@
 每組只傳採用的 attempt，讀核准清單、派工檔、同目錄 `result.json` 及引用紀錄與證據。`--output-dir` 須為新目錄且與各組輸出互不包含。新建寫 `summary.json`、`SUMMARY.md`。已有原件只傳路徑、雜湊與查詢選項，勿重建。
 
 ```sh
-node "<skill 目錄>/scripts/bdd.mjs" parallel-summary --brief --plan "<本輪>/approved-plan.json" --assignment "<A組輸出>/coordination/attempt-1/assignment.json" --assignment "<B組輸出>/coordination/attempt-1/assignment.json" --output-dir "<本輪輸出>/summary-R1"
+bdd parallel-summary --brief --plan "<本輪>/approved-plan.json" --assignment "<A組輸出>/coordination/attempt-1/assignment.json" --assignment "<B組輸出>/coordination/attempt-1/assignment.json" --output-dir "<本輪輸出>/summary-R1"
 ```
 
-PowerShell 沿用派工參數。新工作階段從本輪目錄按[已存回執](parallel-dispatch-receipt.md#讀取已保存的派工路徑)還原 UTF-8 設定、`$cli`、`$plan` 與 `$files`。複測先換該組 attempt 再展開 `$assignmentArgs`。
+PowerShell 沿用派工參數。新工作階段從本輪目錄按[已存回執](parallel-dispatch-receipt.md#讀取已保存的派工路徑)還原 UTF-8 設定、`$plan` 與 `$files`。複測先換該組 attempt 再展開 `$assignmentArgs`。
 
 ```powershell
-node $cli parallel-summary --brief --plan $plan @assignmentArgs --output-dir ./summary-R1
+bdd parallel-summary --brief --plan $plan @assignmentArgs --output-dir ./summary-R1
 ```
 
 | 核對目的 | 最小可用輸出 |

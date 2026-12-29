@@ -10,8 +10,8 @@
 **預覽後套用**　`--topic` 逐字比對 `.bdd/` 直屬目錄完整名稱，無效或找不到即停止。省略會處理指定工作樹的全部主題。單一主題核對預覽後，用相同名稱套用。
 
 ```bash
-node "<skill 目錄>/scripts/bdd.mjs" prune --repo . --topic "5410-orders"
-node "<skill 目錄>/scripts/bdd.mjs" prune --repo . --topic "5410-orders" --apply
+bdd prune --repo . --topic "5410-orders"
+bdd prune --repo . --topic "5410-orders" --apply
 ```
 
 多主題可用 `prune --repo . --compact`。每筆取 `topic`、`action`、`bytes`，原因讀 `reasons[item.reasonIndex]`（從 0 起）。主題路徑為 `repo/.bdd/<topic>`。`coveredBy` 依原順序列封存，省略表示空陣列。`--apply --compact` 以相同格式回報實際結果。

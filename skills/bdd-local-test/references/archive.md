@@ -15,12 +15,12 @@
 
 | 用途 | Node.js 入口 |
 |---|---|
-| 登記、檢查及補套截圖遮罩 | `bdd.mjs mask-evidence` |
-| 建立封存並登記索引 | `bdd.mjs archive` |
-| [還原封存及別名](archive-maintenance.md#還原既有封存) | `bdd.mjs extract` |
-| [查詢與標記封存](archive-index.md)、[匯入](archive-maintenance.md#遷移舊資料使用者要求搬移時) | `bdd.mjs archive-index` |
-| 重新壓縮既有封存 | `bdd.mjs recompress` |
-| 預覽或執行證據清理 | `bdd.mjs prune` |
+| 登記、檢查及補套截圖遮罩 | `bdd mask-evidence` |
+| 建立封存並登記索引 | `bdd archive` |
+| [還原封存及別名](archive-maintenance.md#還原既有封存) | `bdd extract` |
+| [查詢與標記封存](archive-index.md)、[匯入](archive-maintenance.md#遷移舊資料使用者要求搬移時) | `bdd archive-index` |
+| 重新壓縮既有封存 | `bdd recompress` |
+| 預覽或執行證據清理 | `bdd prune` |
 
 ## 三層儲存
 
@@ -28,7 +28,7 @@
 
 | 層 | 位置 | 存什麼 | 生命週期 |
 |----|------|--------|----------|
-| 工作區 | `<worktree>/.bdd/<單號-主題>/` | `REPORT.md`、`verification.json`、`masking.json`、`evidence/`（模組情境在 `.bdd/modules/`，不在這裡） | 證據在封存並確認上傳後由 `bdd.mjs prune` 清掉；報告保留 |
+| 工作區 | `<worktree>/.bdd/<單號-主題>/` | `REPORT.md`、`verification.json`、`masking.json`、`evidence/`（模組情境在 `.bdd/modules/`，不在這裡） | 證據在封存並確認上傳後由 `bdd prune` 清掉；報告保留 |
 | 本機封存庫 | 預設 `<使用者目錄>/bdd-archives/<主 checkout 資料夾名>/` | `<單號>/<輸出資料夾名>-<短 SHA>-<時間戳>.zip` 與 `index.jsonl` | 長期保存，只增不改 |
 | issue 附件 | 對應 issue | 與本機封存庫同一個 ZIP | 正式紀錄 |
 
@@ -49,7 +49,7 @@
 執行封存命令前，依[封存前交付核對](archive-predelivery.md)完成本輪回讀、審核與證據保留判定。
 
 ```bash
-node "<skill 目錄>/scripts/bdd.mjs" archive --dir <最終 .bdd/單號-主題>
+bdd archive --dir <最終 .bdd/單號-主題>
 ```
 
 送出前若 `exceedsAttachmentLimit` 為 true，依[封存建立與交付大小](archive-creation.md)處理。查核證據、情境快照、圖片轉換和索引，或處理中斷後的鎖檔時，也依該指引。還原封存則依[還原既有封存及別名](archive-maintenance.md#還原既有封存)。

@@ -11,8 +11,9 @@ import { fileURLToPath } from 'node:url';
 import { initRegistry, readRegistry } from '../scripts/lib/run-registry.mjs';
 import { inspectRun, runQuery } from '../scripts/lib/run-query.mjs';
 import { contractExample } from './contract-example.mjs';
+import { Readable } from 'node:stream';
 
-const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
+const cli = fileURLToPath(new URL('../scripts/cli.mjs', import.meta.url));
 const hash = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 function write(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -24,25 +25,29 @@ function write(file, value) {
 // Snapshot the tiny, freshly committed fixture once per test process.
 // Restore independent files (including index and refs) without hard links.
 let seed;
+/** 固定情境與工程來源，供各自獨立的工作樹查證。 */
 function seedCheckout(repo, feature) {
   if (seed) {
     seed.restore(repo);
     return seed.head;
   }
   fs.mkdirSync(path.dirname(path.join(repo, feature)), { recursive: true });
-  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  /** 測試倉庫的 Git 指令不另開 Windows 主控台。 */
+  const git = (...args) => execFileSync('git', args, { cwd: repo, windowsHide: true, encoding: 'utf8' }).trim();
   git('init', '-q', '--template=');
   // Keep Git from creating a transient maintenance.lock during the seed snapshot.
   fs.appendFileSync(path.join(repo, '.git', 'config'), '[core]\n\tautocrlf = false\n[maintenance]\n\tauto = false\n');
   fs.writeFileSync(path.join(repo, feature), '@OR-01\nScenario: Product\n@OR-02\nScenario: Create order\n@OR-03\nScenario: Read order\n');
-  git('add', '-f', feature);
+  fs.writeFileSync(path.join(repo, 'source.ts'), 'export const value = 1;\n');
+  git('add', '-f', feature, 'source.ts');
   git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'seed');
   const head = git('rev-parse', 'HEAD');
   seed = { head, restore: snapshotFixture(repo) };
   return head;
 }
 
-function fixture(t) {
+/** 建立核准原件，允許依案例指定首組的實際組名。 */
+function fixture(t, firstGroup = 'product') {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-read-run-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
   const repo = path.join(root, 'checkout');
@@ -51,7 +56,7 @@ function fixture(t) {
   const plan = contractExample('approved-plan');
   delete plan.selections;
   plan.scope = 'non-batch';
-  const groupIds = ['product', 'create', 'read'];
+  const groupIds = [firstGroup, 'create', 'read'];
   const revision = { head, dirtySha256: null };
   plan.groups = groupIds.map((groupId, i) => ({
     groupId, revision, repo, scenarios: [{
@@ -105,7 +110,9 @@ function fixture(t) {
   }
   save();
   const inspect = () => inspectRun(root, plan.runId);
-  const run = (action, ...args) => spawnSync(process.execPath, [cli, 'run', action, '--dir', root, '--run-id', plan.runId, ...args], { encoding: 'utf8' });
+  /** 反覆測試 CLI 時只擷取回執，避免跳出主控台視窗。 */
+  const run = (action, ...args) => spawnSync(process.execPath, [cli, 'run', action, '--dir', root, '--run-id', plan.runId, ...args],
+    { windowsHide: true, encoding: 'utf8' });
   function query(action, ...args) {
     const output = [];
     const log = t.mock.method(console, 'log', line => output.push(line));
@@ -280,8 +287,9 @@ test('run never releases a shared writer from a reported pass alone', t => {
 });
 
 
-function coordinated(t) {
-  const f = fixture(t);
+/** 建立共用登記、獨占資料與隔離的實測群組。 */
+function coordinated(t, firstGroup) {
+  const f = fixture(t, firstGroup);
   const previous = process.env.BDD_RUN_REGISTRY_DIR;
   t.after(() => {
     if (previous === undefined) delete process.env.BDD_RUN_REGISTRY_DIR;
@@ -318,6 +326,703 @@ function coordinated(t) {
   }
   return { ...f, query, call, args, initialize, writer, registry: () => readRegistry(f.state.coordination.registryId) };
 }
+
+test('v6 寫入必須綁定已啟動的獨占組、服務、測試者、租戶及資料庫，查證後方可繼續', async t => {
+  const { bindApiClaim } = await import('../scripts/lib/api-write-claim.mjs');
+  const f = coordinated(t);
+  const target = 'http://127.0.0.4:5410';
+  Object.assign(f.writer.environment, { apiUrl: target, databaseTarget: 'shop' });
+  f.state.coordination.targets.order = 'data:shop:tenant:order';
+  f.save();
+  const options = { dir: f.root, allowWrite: true, runId: f.plan.runId };
+  const { claimId } = f.call('claim', 1);
+  const write = { group: 'create', claimId, resource: 'order', databaseTarget: 'shop', tenant: 'tenant', subject: 'pilot' };
+  const spec = { target, role: f.writer.account.role, write };
+  assert.throws(() => bindApiClaim(options, spec));
+  f.call('start', 1, '--claim-id', claimId);
+  f.state.groups[1].activity = 'running';
+  f.save();
+  assert.doesNotThrow(() => bindApiClaim({ ...options, reuseVersion: f.writer.target.serviceVersion }, spec));
+  assert.throws(() => bindApiClaim({ ...options, reuseVersion: 'unapproved' }, spec), /版本/);
+  const workflow = path.join(f.root, 'api-only.json');
+  const requests = [{ method: 'POST', path: '/tasks', key: 'one', status: 201, body: { key: 'one' },
+    verify: { path: '/tasks/one', status: 200, json: [{ path: ['key'], equals: 'one' }] } }];
+  fs.writeFileSync(workflow, JSON.stringify({
+    version: 1, runId: f.plan.runId, kind: 'workflow', spec: { api: { ...spec, requests } },
+  }));
+  const sequence = f.registry().sequence;
+  const preview = version => f.run('execute', '--preview', '--file', workflow, '--allow-write',
+    '--', '--url', target + '/health', '--verified', 'native', '--expect', 'ready', '--reuse', JSON.stringify({
+      runId: f.plan.runId, version, databaseTarget: 'shop', instance: 'fe2e6683-ad12-417d-9a77-d373d59a4222',
+    }));
+  const valid = preview(f.writer.target.serviceVersion);
+  assert.equal(valid.status, 0, valid.stderr);
+  const invalid = preview('unapproved');
+  assert.equal(invalid.status, 2);
+  assert.match(invalid.stderr, /借用服務版本/);
+  assert.equal(f.registry().sequence, sequence);
+  for (const changed of [{ group: 'read' }, { claimId: 'wrong' }, { tenant: 'other' },
+    { resource: 'product-P' }, { databaseTarget: 'other' }]) {
+    assert.throws(() => bindApiClaim(options, { ...spec, write: { ...write, ...changed } }));
+  }
+  for (const changed of [{ target: target + '1' }, { role: 'other' }]) {
+    assert.throws(() => bindApiClaim(options, { ...spec, ...changed }));
+  }
+  assert.throws(() => bindApiClaim({ ...options, allowWrite: false }, spec));
+  const before = f.registry().sequence;
+  for (const field of ['databaseTarget', 'tenant']) {
+    const scope = { databaseTarget: write.databaseTarget, tenant: write.tenant, [field]: 'elsewhere' };
+    assert.throws(() => bindApiClaim({ ...options, spec: { fixture: { scope } } }, spec));
+  }
+  f.state.groups[1].tenant = 'other';
+  f.save();
+  assert.throws(() => bindApiClaim(options, spec));
+  f.state.groups[1].tenant = write.tenant;
+  f.save();
+  const grant = bindApiClaim(options, spec);
+  assert.equal(f.registry().sequence, before);
+  const op = 'a'.repeat(64), another = 'b'.repeat(64);
+  const proof = { requestHash: '1'.repeat(64), verificationHash: '2'.repeat(64) };
+  /** 綁定後或兩筆之間撤回執行中觀察，新的 begin 一律拒絕。 */
+  function checkIdle(operation) {
+    f.state.groups[1].activity = 'idle';
+    f.save();
+    assert.throws(() => grant.begin(operation));
+    assert.equal(f.registry().claims.get(claimId).pending, null);
+    f.state.groups[1].activity = 'running';
+    f.save();
+  }
+  checkIdle(op);
+  assert.throws(() => grant.commit(op, proof));
+  grant.begin(op);
+  assert.equal(f.registry().claims.get(claimId).pending, op);
+  assert.throws(() => grant.begin(another));
+  assert.throws(() => grant.commit(another, proof));
+  assert.throws(() => grant.commit(op, {}));
+  grant.commit(op, proof);
+  assert.equal(f.registry().claims.get(claimId).pending, null);
+  assert.throws(() => grant.begin(op));
+  checkIdle(another);
+  f.state.groups[1].tenant = 'other';
+  f.save();
+  assert.throws(() => grant.begin(another));
+  assert.equal(f.registry().claims.get(claimId).pending, null);
+  f.state.groups[1].tenant = write.tenant;
+  f.save();
+  grant.begin(another);
+  assert.throws(() => bindApiClaim(options, spec));
+  assert.equal(f.registry().claims.get(claimId).pending, another);
+});
+
+test('v6 結構化觀察與測資回執的租戶均須符合實際寫入租戶', async () => {
+  const { checkWriteObservation } = await import('../scripts/lib/run-coordination.mjs');
+  const row = { activity: 'running', tenant: 'actual', fixtureResult: { tenant: 'actual' } };
+  checkWriteObservation(row, true, 'actual');
+  for (const changed of [{ tenant: 'wrong' }, { fixtureResult: { tenant: 'wrong' } },
+    { tenant: 'wrong', fixtureResult: { tenant: 'wrong' } }, { fixtureResult: undefined }]) {
+    assert.throws(() => checkWriteObservation({ ...row, ...changed }, true, 'actual'));
+  }
+});
+
+test('v6 查證歷史 blob 與保存工作樹時，真實 Git 呼叫不帶批次權杖', async t => {
+  const { default: cp } = await import('node:child_process');
+  const { syncBuiltinESMExports } = await import('node:module');
+  const { readGitBlob } = await import('../scripts/lib/git-blobs.mjs');
+  const { captureWorktreeSnapshot } = await import('../scripts/lib/worktree-snapshot.mjs');
+  const f = fixture(t);
+  const head = f.plan.groups[0].revision.head;
+  const keys = ['BDD_UI_TOKEN', 'BDD_API_TOKEN', 'BDD_FIXTURE_TOKEN'];
+  const before = keys.map(key => process.env[key]);
+  const operations = new Set();
+  const leaks = [];
+  const probes = ['execFileSync', 'spawnSync'].map(method => {
+    const invoke = cp[method];
+    return t.mock.method(cp, method, (command, args, options) => {
+      if (command === 'git') {
+        const operation = args.find(s => ['cat-file', 'write-tree'].includes(s));
+        if (operation) operations.add(operation);
+        if (keys.some(key => (options?.env ?? process.env)[key])) leaks.push(operation || 'git');
+      }
+      return invoke(command, args, options);
+    });
+  });
+  try {
+    syncBuiltinESMExports();
+    for (const key of keys) process.env[key] = 'test-only';
+    assert.ok(readGitBlob(f.repo, head + ':' + f.plan.groups[0].scenarios[0].feature).length);
+    fs.writeFileSync(path.join(f.repo, 'pending.txt'), 'change');
+    captureWorktreeSnapshot(f.repo, head, path.join(f.repo, 'verification.json'));
+    assert.deepEqual([...operations], ['cat-file', 'write-tree']);
+    assert.deepEqual(leaks, []);
+  } finally {
+    keys.forEach((key, i) => { if (before[i] === undefined) delete process.env[key]; else process.env[key] = before[i]; });
+    probes.forEach(probe => probe.mock.restore());
+    syncBuiltinESMExports();
+  }
+});
+
+if (process.env.BDD_V6_PILOT === '1') {
+  test('v6 pilot 透過安裝的 bdd 比對逐筆查詢、整批查詢及領取結果', { timeout: 300000 }, async t => {
+    const { invoke } = await import('../../../tools/installed-cli.mjs');
+    const f = coordinated(t);
+    const file = path.join(f.root, 'queries.json');
+    const operations = ['next', 'timing', 'status'].map(action => ({ id: action, action, args: ['--brief'] }));
+    write(file, { version: 1, runId: f.plan.runId, operations });
+    /** 僅使用本輪暫存 checkout 與登記簿，計時包含命令啟動。 */
+    const run = (action, ...args) => invoke(['run', action, '--dir', f.root, '--run-id', f.plan.runId, ...args]);
+    const samples = [];
+    for (let i = 0; i < 3; i++) {
+      const sample = {};
+      const outputs = {};
+      for (const mode of i % 2 ? ['batch', 'single'] : ['single', 'batch']) {
+        const start = performance.now();
+        outputs[mode] = mode === 'single' ? operations.map(op => run(op.action, ...op.args))
+          : run('batch', '--file', file).results.map(item => item.output);
+        sample[mode] = Math.round(performance.now() - start);
+      }
+      assert.deepEqual(outputs.single, outputs.batch);
+      samples.push(sample);
+    }
+    assert.equal(f.registry().sequence, 1);
+    const preview = run('schedule', '--slots', '2');
+    const receipt = run('schedule', '--slots', '2', '--apply', preview.token);
+    assert.deepEqual(receipt.claims.map(item => item.groupId), ['product', 'create']);
+    assert.equal(run('explain').blockers[0].dependsOn, 'create');
+    t.diagnostic(JSON.stringify({ samplesMs: samples }));
+  });
+}
+
+test('v6 schedule 預覽不占用，核准順序批次領取，滿額與重送均不重派，完成後解鎖下游', t => {
+  const f = coordinated(t);
+  const schedule = (...args) => f.query('schedule', '--slots', '2', ...args);
+  const preview = schedule('--preview');
+  assert.equal(preview.stage, 'dispatch');
+  assert.deepEqual(preview.selected.map(x => x.groupId), ['product', 'create']);
+  assert.equal(preview.firstGap.reason, 'dependency');
+  assert.equal(f.registry().sequence, 1);
+  assert.match(preview.token, /^[a-f0-9]{64}$/);
+  const applied = schedule('--apply', preview.token);
+  assert.equal(applied.status, 'claimed');
+  assert.deepEqual(applied.claims.map(x => x.sequence), [1, 2]);
+  assert.equal(new Set(applied.claims.map(x => x.claimId)).size, 2);
+  assert.throws(() => schedule('--apply', preview.token), /預覽/);
+  const full = schedule();
+  assert.equal(full.available, 0);
+  assert.equal(full.token, null);
+  assert.equal(full.stage, 'wait');
+  assert.doesNotMatch(JSON.stringify(full), /claimId|outputDir|apiUrl|\.feature/);
+  assert.equal(f.registry().sequence, 3);
+  const flags = ['--claim-id', applied.claims[1].claimId];
+  f.call('start', 1, ...flags);
+  f.complete();
+  assert.equal(schedule().selected.length, 0);
+  f.call('finish', 1, ...flags);
+  assert.deepEqual(schedule().selected.map(x => x.groupId), ['read']);
+});
+
+/** 建立工程核准原件和同輪登記，模擬宿主收到 start 回執才送出工程結果。 */
+async function recordSession(t, { allow = true, edit = () => {}, change = () => {}, repeat = false, peer = false } = {}) {
+  const { sessionCommand } = await import('../scripts/lib/run-session.mjs');
+  const f = coordinated(t);
+  const { root, repo, plan, state, assignments } = f;
+  const a = assignments[0], g = plan.groups[0], source = 'source.ts';
+  const checks = ['one', 'two'].map(id => ({ id, path: source, action: '測試', expected: '通過', evidence: '報告' }));
+  const count = peer ? 2 : 1;
+  for (const item of assignments.slice(count)) fs.rmSync(item.outputDir, { recursive: true });
+  assignments.length = state.groups.length = plan.groups.length = count;
+  for (const obj of [a, g]) Object.assign(obj, { scenarios: [], engineeringChecks: checks });
+  if (peer) {
+    const engineeringChecks = [{ ...checks[0], id: 'three' }];
+    for (const obj of [assignments[1], plan.groups[1]]) Object.assign(obj, { scenarios: [], engineeringChecks });
+  }
+  const selection = path.join(root, 'selection.json');
+  plan.scope = 'batch';
+  plan.selections = [{ path: selection, sha256: write(selection, {
+    issueScope: 'batch', issue: '0', runId: plan.runId, repo, base: g.revision.head, head: g.revision.head,
+    revision: g.revision, level: 'TARGETED', bddStatus: 'PENDING', staticPassed: true, basis: '測試',
+    selected: [], paths: [source], engineeringChecks: plan.groups.flatMap(item => item.engineeringChecks),
+  }) }];
+  state.approvedPlanSha256 = write(a.approvedPlan.path, plan);
+  for (const item of assignments) item.approvedPlan.sha256 = state.approvedPlanSha256;
+  f.save();
+  const original = process.cwd();
+  process.chdir(repo);
+  const file = path.join(a.outputDir, 'verification.json'), rows = [];
+  const line = data => Buffer.from(JSON.stringify(data) + '\n');
+  /** 逐筆等待回執以便核對失效及重送。 */
+  async function* host() {
+    yield line({ seq: 1, action: 'schedule', slots: 1 });
+    yield line({ seq: 2, action: 'schedule', slots: 1, apply: rows[0].result.token });
+    const { groupId: group, claimId } = rows[1].result.claims[0];
+    yield line({ seq: 3, action: 'start', group, claimId });
+    state.groups[0].activity = 'running';
+    f.save();
+    const record = { action: 'record', group, claimId, checks: [{ id: 'two', status: 'blocked' }, { id: 'one', status: 'passed' }] };
+    edit(record);
+    change(f);
+    yield line({ seq: 4, ...record });
+    if (repeat) yield line({ seq: 5, ...record });
+  }
+  try {
+    const args = ['--dir', root, '--run-id', plan.runId, ...(allow ? ['--allow-record'] : [])];
+    const code = await sessionCommand(args, host(), row => rows.push(row));
+    assert.deepEqual(rows.slice(0, 3).map(row => row.code), [0, 0, 0], JSON.stringify(rows));
+    return { code, rows, doc: fs.existsSync(file) ? JSON.parse(fs.readFileSync(file)) : null };
+  } finally { process.chdir(original); }
+}
+
+test('v6 管線存證綁定完整工程清單，發布一次並保留原始結果', async t => {
+  const { code, rows, doc } = await recordSession(t, { repeat: true });
+  assert.equal(rows[3].code, 0);
+  assert.equal(rows[3].result.roundIndex, 0);
+  assert.deepEqual(rows[3].result.result, { passed: 1, failed: 0, blocked: 1, notRun: 0 });
+  assert.deepEqual(doc.rounds[0].engineeringChecks, ['one', 'two']);
+  assert.equal(doc.rounds[0].revision.dirtySha256, null);
+  assert.equal(doc.rounds.length, 1);
+  assert.equal(code, 2);
+  assert.equal(rows[4].error, 'session-stopped');
+});
+
+test('v6 管線存證遇到其他寫入者的鎖立即停止，不在等待後發布舊快照', async t => {
+  let lock, attempted = false;
+  const open = fs.openSync;
+  const hook = t.mock.method(fs, 'openSync', (name, flags, ...args) => {
+    if (lock && name === lock && flags === 'wx') {
+      if (attempted) fs.unlinkSync(lock);
+      attempted = true;
+    }
+    return open(name, flags, ...args);
+  });
+  try {
+    const { code, doc } = await recordSession(t, { change(f) {
+      lock = path.join(f.assignments[0].outputDir, 'verification.json.lock');
+      fs.writeFileSync(lock, 'owner');
+    } });
+    assert.equal(attempted, true);
+    assert.equal(code, 2);
+    assert.equal(doc, null);
+    assert.equal(fs.readFileSync(lock, 'utf8'), 'owner');
+  } finally { hook.mock.restore(); }
+});
+
+test('v6 管線存證重新核對未登記的其他執行者及相同實體的獨占權', async t => {
+  for (const alias of [false, true]) {
+    const { code, doc, rows } = await recordSession(t, { peer: true, change(f) {
+      if (alias) {
+        const targets = f.state.coordination.targets;
+        targets.order = targets['product-P'];
+        f.state.groups[1].assignmentSha256 = '0'.repeat(64);
+      } else {
+        f.state.groups[1].activity = 'running';
+      }
+      write(f.snapshot, f.state);
+    } });
+    assert.equal(rows[3].error, 'session-stopped');
+    assert.equal(code, 2);
+    assert.equal(doc, null);
+  }
+});
+
+test('v6 管線存證拒絕未授權、錯配、越權欄位、缺漏、重複、未知狀態及版本漂移', async t => {
+  for (const options of [
+    { allow: false }, { edit: p => { p.claimId = 'wrong'; } }, { edit: p => { p.dir = '..'; } },
+    { edit: p => p.checks.pop() }, { edit: p => { p.checks[0].id = 'one'; } },
+    { edit: p => { p.checks[1].status = 'skip'; } }, { edit: p => { p.checks[0].note = 'private'; } },
+    { change: f => fs.writeFileSync(path.join(f.repo, 'drift'), 'changed') },
+  ]) {
+    const { code, rows, doc } = await recordSession(t, options);
+    assert.equal(code, 2);
+    assert.deepEqual(rows[3], { seq: 4, code: 2, error: 'session-stopped' });
+    assert.equal(doc, null);
+  }
+});
+
+test('v6 調度管線在同一程序預覽、領取、開始，逐次重讀原件並阻止失效預覽', async t => {
+  const { sessionCommand } = await import('../scripts/lib/run-session.mjs');
+  const f = coordinated(t, '報表');
+  const args = ['--dir', f.root, '--run-id', f.plan.runId];
+  const rows = [];
+  const sequence = f.registry().sequence;
+  /** 模擬宿主確認回執後才送出下一行。 */
+  async function* host() {
+    yield Buffer.from('{"seq":1,"action":"schedule","slots":1}\r\n');
+    const apply = rows[0].result.token;
+    yield Buffer.from(JSON.stringify({ seq: 2, action: 'schedule', slots: 1, apply }) + '\n');
+    const { groupId, claimId } = rows[1].result.claims[0];
+    yield Buffer.from(JSON.stringify({ seq: 3, action: 'start', group: groupId, claimId }) + '\n');
+    yield Buffer.from(JSON.stringify({ seq: 4, action: 'schedule', slots: 1, apply }) + '\n');
+  }
+  assert.equal(await sessionCommand(args, host(), row => rows.push(row)), 2);
+  assert.deepEqual(rows.map(row => row.code), [0, 0, 0, 2]);
+  assert.equal(rows[2].result.groupId, '報表');
+  assert.equal(rows[2].result.action, 'start');
+  assert.equal(f.registry().sequence, sequence + 2);
+  assert.equal(rows[3].result, undefined);
+});
+
+test('v6 調度管線拒絕不完整、過長、混輪、重複與工作端輸入，不回顯內容或擅自重試', async t => {
+  const { sessionCommand } = await import('../scripts/lib/run-session.mjs');
+  const f = coordinated(t);
+  const args = ['--dir', f.root, '--run-id', f.plan.runId];
+  const sequence = f.registry().sequence;
+  const bad = [
+    '{"seq":1,"action":"schedule","slots":1}',
+    '{"seq":1,"action":"init","secret":"private-value"}\n',
+    '{"seq":1,"seq":1,"action":"init"}\n',
+    '{"seq":1,"action":"schedule","slots":1,"runId":"not-here"}\n',
+    '{"seq":1,"action":"execute"}\n',
+    '{"seq":2,"action":"schedule","slots":1}\n',
+    ' '.repeat(16385) + '{"seq":1,"action":"schedule","slots":1}\n',
+  ];
+  for (const input of bad) {
+    const rows = [];
+    assert.equal(await sessionCommand(args, Readable.from([Buffer.from(input)]), row => rows.push(row)), 2);
+    assert.deepEqual(rows, [{ seq: 1, code: 2, error: 'session-stopped' }]);
+  }
+  const rows = [];
+  const line = Buffer.from('{"seq":1,"action":"schedule","slots":1}\n');
+  const split = [line.subarray(0, 5), line.subarray(5), line, line];
+  assert.equal(await sessionCommand(args, Readable.from(split), row => rows.push(row)), 2);
+  assert.deepEqual(rows.map(row => row.code), [0, 2]);
+  assert.equal(f.registry().sequence, sequence);
+  const previous = process.env.BDD_HANDOFF_DIR;
+  try {
+    process.env.BDD_HANDOFF_DIR = f.root;
+    await assert.rejects(sessionCommand(args, Readable.from([line])), /工作端/);
+  } finally {
+    if (previous === undefined) delete process.env.BDD_HANDOFF_DIR;
+    else process.env.BDD_HANDOFF_DIR = previous;
+  }
+});
+
+test('v6 schedule 依剩餘容量與共用資源選組，候選、觀察及名額變更使預覽失效', t => {
+  const f = coordinated(t);
+  const preview = f.query('schedule', '--slots', '1');
+  assert.equal(preview.omitted, 1);
+  assert.throws(() => f.query('schedule', '--slots', '2', '--apply', preview.token), /預覽/);
+  f.state.groups[1].readyResources = [];
+  f.save();
+  const next = f.query('schedule', '--slots', '1');
+  assert.ok(next.needs.length);
+  assert.throws(() => f.query('schedule', '--slots', '1', '--apply', preview.token), /預覽/);
+  f.assignments[0].agent = 'new-owner';
+  f.save();
+  assert.throws(() => f.query('schedule', '--slots', '1', '--apply', next.token), /預覽/);
+  assert.equal(f.registry().sequence, 1);
+  f.state.groups[1].readyResources = f.writer.resources.map(r => r.id);
+  f.writer.browser.isolationId = 'product';
+  f.save();
+  const shared = f.query('schedule', '--slots', '3');
+  assert.deepEqual(shared.selected.map(x => x.groupId), ['product']);
+  assert.equal(shared.firstGap.reason, 'target-busy');
+});
+
+test('v6 schedule 未接入調度不領取，拒絕不明確參數、未授權與錯誤輪次', t => {
+  const f = fixture(t);
+  const manual = f.query('schedule', '--slots', '2');
+  assert.equal(manual.stage, 'manual');
+  assert.equal(manual.token, null);
+  for (const flags of [[], ['--slots', '0'], ['--slots', '1', '--slots', '1'],
+    ['--slots', '1', '--preview', '--apply', 'a'.repeat(64)], ['--slots', '1', '--apply', 'x']]) {
+    assert.throws(() => f.query('schedule', ...flags));
+  }
+  assert.throws(() => runQuery(['schedule', '--dir', f.root, '--run-id', 'R-wrong', '--slots', '1']), /identity/);
+  const c = coordinated(t);
+  c.state.groups.forEach(g => { g.authorized = false; });
+  c.save();
+  const blocked = c.query('schedule', '--slots', '2');
+  assert.equal(blocked.stage, 'blocked');
+  assert.deepEqual(blocked.selected, []);
+  assert.equal(blocked.firstGap.reason, 'authorization');
+  assert.equal(blocked.token, null);
+});
+
+test('v6 schedule 途中快照改變，保留已發布的領取，停止後續操作', t => {
+  const f = coordinated(t);
+  const preview = f.query('schedule', '--slots', '2');
+  const link = fs.linkSync;
+  const intercepted = t.mock.method(fs, 'linkSync', (src, dest) => {
+    link(src, dest);
+    fs.appendFileSync(f.snapshot, ' ');
+  });
+  let output;
+  const log = t.mock.method(console, 'log', line => { output = JSON.parse(line); });
+  try {
+    assert.equal(runQuery(['schedule', '--dir', f.root, '--run-id', f.plan.runId,
+      '--slots', '2', '--apply', preview.token]), 1);
+  } finally { log.mock.restore(); intercepted.mock.restore(); }
+  assert.equal(output.status, 'partial');
+  assert.equal(output.claims.length, 1);
+  assert.equal(output.stoppedAt, 'create');
+  assert.equal(f.registry().claims.get(output.claims[0].claimId).phase, 'claim');
+  assert.equal(f.registry().sequence, 2);
+});
+
+test('v6 schedule 保留待查寫入與中斷占用，只讓獨立工作使用剩餘名額', t => {
+  const f = coordinated(t);
+  const { claimId } = f.call('claim', 1);
+  const flags = ['--claim-id', claimId];
+  f.call('start', 1, ...flags);
+  f.call('begin-write', 1, ...flags, '--operation', 'f'.repeat(64), '--resource', 'order');
+  f.call('interrupt', 1, ...flags);
+  const preview = f.query('schedule', '--slots', '2');
+  assert.equal(preview.available, 1);
+  assert.equal(preview.firstGap.action, 'verify-write');
+  assert.deepEqual(preview.selected.map(x => x.groupId), ['product']);
+  const previous = process.env.BDD_HANDOFF_DIR;
+  try {
+    process.env.BDD_HANDOFF_DIR = f.root;
+    assert.throws(() => f.query('schedule', '--slots', '2', '--apply', preview.token), /工作端/);
+  } finally {
+    if (previous === undefined) delete process.env.BDD_HANDOFF_DIR;
+    else process.env.BDD_HANDOFF_DIR = previous;
+  }
+  assert.equal(f.registry().claims.size, 1);
+  const result = f.query('schedule', '--slots', '2', '--apply', preview.token);
+  assert.equal(result.claims[0].groupId, 'product');
+  assert.equal(f.registry().claims.get(claimId).pending, 'f'.repeat(64));
+});
+
+test('v6 schedule 全組核對完畢只送審，預覽不簽核也不發布事件', t => {
+  const f = coordinated(t);
+  for (const i of [0, 1, 2]) {
+    const { claimId } = f.call('claim', i);
+    f.call('start', i, '--claim-id', claimId);
+    f.complete(i);
+    f.call('finish', i, '--claim-id', claimId);
+  }
+  const sequence = f.registry().sequence;
+  const preview = f.query('schedule', '--slots', '2');
+  assert.equal(preview.stage, 'review-results');
+  assert.equal(preview.token, null);
+  assert.equal(f.registry().sequence, sequence);
+});
+
+test('v6 batch 單一快照查多項，保留既有 JSON 和報告格式且不占用', t => {
+  const f = coordinated(t);
+  const file = path.join(f.root, 'queries.json');
+  const operations = [
+    { id: 'queue', action: 'next', args: ['--brief'] },
+    { id: 'summary', action: 'summary', args: ['--role', 'worker', '--group', 'create'] },
+    { id: 'report', action: 'report', args: [] },
+  ];
+  write(file, { version: 1, runId: f.plan.runId, operations });
+  const expected = operations.map(({ action, args }) => f.query(action, ...args));
+  const output = f.query('batch', '--file', file);
+  assert.deepEqual(output.results.map(r => r.output), expected);
+  assert.equal(f.registry().claims.size, 0);
+});
+
+test('v6 explain 同輪整合 profile、派工與等待，缺交接不補零', t => {
+  const f = coordinated(t);
+  const start = new Date(Date.now() - 30000).toISOString();
+  f.state.approvedAt = new Date(Date.now() - 20000).toISOString();
+  f.save();
+  const { claimId } = f.call('claim', 0);
+  f.call('start', 0, '--claim-id', claimId);
+  f.call('first-operation', 0, '--claim-id', claimId, '--at', new Date().toISOString());
+  write(path.join(f.root, 'profile.json'), { version: 1, runId: f.plan.runId, startedAt: start,
+    endedAt: new Date().toISOString(), spans: [] });
+  const data = f.query('explain');
+  assert.equal(data.timing.firstMs, f.query('timing', '--brief').firstMs);
+  assert.equal(data.profile.wallClockMs, data.profile.unmeasuredMs);
+  assert.equal(data.intervals.lastToDeliveryMs, null);
+  assert.doesNotMatch(JSON.stringify(data), /claimId|outputDir|apiUrl/);
+});
+
+/** 以舊契約逐組完成，保留每組的授權、證據及獨立結案事件。 */
+function closedRun(t, f = coordinated(t), started = () => {}) {
+  for (const i of [0, 1, 2]) {
+    const { claimId } = f.call('claim', i);
+    f.call('start', i, '--claim-id', claimId);
+    started(i, claimId);
+    f.complete(i);
+    f.call('finish', i, '--claim-id', claimId);
+  }
+  return f;
+}
+
+/** 直接檢查整輪入口的退出碼與 JSON 回執。 */
+function reviewRun(f, ...args) {
+  let output;
+  const code = runQuery(['finish', '--dir', f.root, '--run-id', f.plan.runId, ...args], row => { output = row; });
+  return { code, ...output };
+}
+
+test('M3 多組預覽合併三案但仍須獨立審查，套用只發布一次報告草稿', t => {
+  const f = closedRun(t);
+  const before = f.registry().sequence;
+  const file = path.join(f.root, 'RUN-REPORT.md');
+  const preview = reviewRun(f, '--preview');
+  assert.equal(preview.code, 0);
+  assert.equal(preview.eligibleForReview, true);
+  assert.equal(preview.next, 'review-report');
+  assert.equal(preview.counts.passed, 3);
+  assert.equal(preview.groups.length, 3);
+  assert.equal(preview.groups[2].items[0].id, 'OR-03');
+  assert.match(preview.draft, /OR-01/);
+  assert.match(preview.token, /^[0-9a-f]{64}$/);
+  assert.equal(fs.existsSync(file), false);
+  assert.equal(reviewRun(f, '--preview').token, preview.token);
+  const published = reviewRun(f, '--apply', preview.token);
+  assert.equal(published.code, 0);
+  assert.equal(published.status, 'draft-saved');
+  assert.equal(published.reportSha256, hash(file));
+  assert.equal(fs.readFileSync(file, 'utf8'), preview.draft);
+  assert.throws(() => reviewRun(f, '--apply', preview.token));
+  assert.equal(f.registry().sequence, before);
+});
+
+test('M3 同一候選的連結工作樹可合併，仍需各自核對版本', t => {
+  const f = coordinated(t);
+  const other = path.join(f.root, 'linked', path.basename(f.repo));
+  execFileSync('git', ['worktree', 'add', '--detach', '--quiet', other, 'HEAD'],
+    { cwd: f.repo, windowsHide: true, stdio: 'pipe' });
+  f.plan.groups[0].repo = other;
+  Object.assign(f.assignments[0].target, { repo: other, workDir: other });
+  f.state.approvedPlanSha256 = write(path.join(f.root, 'approved-plan.json'), f.plan);
+  for (const a of f.assignments) a.approvedPlan.sha256 = f.state.approvedPlanSha256;
+  f.save();
+  const complete = f.complete;
+  f.complete = i => {
+    complete(i);
+    if (i !== 0) return;
+    const file = path.join(f.folder(f.assignments[i]), 'result.json');
+    const result = JSON.parse(fs.readFileSync(file));
+    result.scenarios[0].id = 'or-01';
+    f.state.groups[i].resultSha256 = write(file, result);
+    f.save();
+  };
+  const preview = reviewRun(closedRun(t, f));
+  assert.equal(preview.eligibleForReview, true, preview.issue);
+  assert.equal(preview.counts.passed, 3);
+  assert.equal(preview.groups[0].items[0].evidencePointer, '/scenarios/0/evidence');
+});
+
+test('M3 整輪逐筆確認已寫入的回查原件與登記，附件和原件變動都拒絕', t => {
+  const f = coordinated(t);
+  const folder = f.folder(f.writer);
+  const records = ['a', 'b'].map(key => ({ operation: key.repeat(64), evidence: 'lookup-' + key + '.json' }));
+  closedRun(t, f, (i, claimId) => {
+    if (i !== 1) return;
+    for (const { operation, evidence } of records) {
+      f.call('begin-write', i, '--claim-id', claimId, '--resource', 'order', '--operation', operation);
+      const evidenceSha256 = write(path.join(folder, evidence), { matches: 1 });
+      write(path.join(folder, 'write-' + operation + '.json'),
+        { operation, claimId, checked: true, evidence, evidenceSha256, outcome: 'committed' });
+      f.call('resolve-write', i, '--claim-id', claimId);
+    }
+  });
+  const preview = reviewRun(f);
+  assert.equal(preview.code, 0);
+  assert.ok(!JSON.stringify(preview).includes(records[0].operation));
+  const attachment = path.join(folder, records[0].evidence);
+  fs.appendFileSync(attachment, ' ');
+  assert.equal(reviewRun(f).code, 1);
+  assert.throws(() => reviewRun(f, '--apply', preview.token));
+  write(attachment, { matches: 1 });
+  fs.unlinkSync(path.join(folder, 'write-' + records[1].operation + '.json'));
+  assert.equal(reviewRun(f).token, undefined);
+});
+
+test('M3 整輪缺證、中斷、待查寫入和未完成均不得放行或改動登記', t => {
+  const f = coordinated(t);
+  const { claimId } = f.call('claim', 1);
+  f.call('start', 1, '--claim-id', claimId);
+  f.call('begin-write', 1, '--claim-id', claimId, '--resource', 'order', '--operation', 'c'.repeat(64));
+  f.call('interrupt', 1, '--claim-id', claimId);
+  const before = f.registry().sequence;
+  const preview = reviewRun(f, '--preview');
+  assert.equal(preview.code, 1);
+  assert.equal(preview.eligibleForReview, false);
+  assert.equal(preview.next, 'verify-write');
+  assert.equal(preview.token, undefined);
+  assert.equal(preview.counts['not-run'], 3);
+  assert.ok(preview.cleanup.some(g => g.groupId === 'create'));
+  assert.equal(f.registry().sequence, before);
+  assert.equal(JSON.stringify(preview).includes('c'.repeat(64)), false);
+});
+
+test('M3 更換報告內容、移除證據、變更候選後舊預覽一律失效', t => {
+  const f = closedRun(t);
+  const receipt = reviewRun(f, '--preview');
+  const report = path.join(f.assignments[0].outputDir, 'REPORT.md');
+  fs.appendFileSync(report, '補記');
+  assert.throws(() => reviewRun(f, '--apply', receipt.token));
+  const verification = path.join(f.assignments[0].outputDir, 'verification.json');
+  const bytes = fs.readFileSync(verification);
+  fs.unlinkSync(verification);
+  const missing = reviewRun(f, '--preview');
+  assert.equal(missing.code, 1);
+  assert.ok(missing.counts.passed < 3);
+  assert.equal(missing.token, undefined);
+  fs.writeFileSync(verification, bytes);
+  fs.appendFileSync(path.join(f.repo, f.plan.groups[0].scenarios[0].feature), '\n');
+  assert.equal(reviewRun(f, '--preview').code, 1);
+  assert.throws(() => reviewRun(f, '--apply', receipt.token));
+  assert.equal(fs.existsSync(path.join(f.root, 'RUN-REPORT.md')), false);
+});
+
+test('M3 整輪不接受冒充主控、重複旗標或單組混用', t => {
+  const f = fixture(t);
+  for (const args of [['--preview','--preview'],['--preview','--group','product'],['--apply','bad'],
+    ['--apply','d'.repeat(64),'--preview'],['--preview','--run-id',f.plan.runId]]) {
+    assert.throws(() => reviewRun(f, ...args));
+  }
+  const old = process.env.BDD_HANDOFF_DIR;
+  process.env.BDD_HANDOFF_DIR = f.root;
+  try { assert.throws(() => reviewRun(f, '--preview')); }
+  finally { if (old === undefined) delete process.env.BDD_HANDOFF_DIR; else process.env.BDD_HANDOFF_DIR = old; }
+});
+
+test('M3 部分失敗保留失敗計數，缺少登記也不能冒充整輪已完成', t => {
+  const f = fixture(t);
+  f.complete(0);
+  const a = f.assignments[0];
+  const result = path.join(f.folder(a), 'result.json');
+  const verification = path.join(a.outputDir, 'verification.json');
+  const submission = JSON.parse(fs.readFileSync(result));
+  const record = JSON.parse(fs.readFileSync(verification));
+  assert.equal(reviewRun(f).token, undefined);
+  submission.scenarios[0].status = 'failed';
+  submission.scenarios[0].reason = '內容不符';
+  Object.assign(record.rounds[0].result, { passed: 0, failed: 1 });
+  write(verification, record);
+  f.state.groups[0].resultSha256 = write(result, submission);
+  f.save();
+  const preview = reviewRun(f);
+  assert.equal(preview.code, 1);
+  assert.equal(preview.counts.failed, 1);
+  assert.equal(preview.counts['not-run'], 2);
+  assert.equal(preview.token, undefined);
+});
+
+test('M3 不合併不同服務版本，未改變案例也須重新送審', t => {
+  const f = coordinated(t);
+  f.assignments[0].target.serviceVersion = 'other';
+  f.assignments[0].resources.find(r => r.id === 'api-5410').id = 'api-other';
+  f.state.groups[0].readyResources = f.assignments[0].resources.map(r => r.id);
+  f.state.coordination.targets['api-other'] = 'api:localhost:5001';
+  f.state.groups[0].serviceVersion = 'other';
+  f.save();
+  for (const i of [0, 1, 2]) {
+    const { claimId } = f.call('claim', i);
+    f.call('start', i, '--claim-id', claimId);
+    f.complete(i);
+    if (i === 0) {
+      const file = path.join(f.folder(f.assignments[i]), 'result.json');
+      const result = JSON.parse(fs.readFileSync(file));
+      result.execution.serviceVersion = 'other';
+      f.state.groups[i].resultSha256 = write(file, result);
+      f.save();
+    }
+    f.call('finish', i, '--claim-id', claimId);
+  }
+  const preview = reviewRun(f);
+  assert.equal(preview.issue, 'mixed-versions');
+  assert.equal(preview.code, 1);
+  assert.equal(preview.token, undefined);
+});
 
 test('M2 independent shared readers coexist, replay never grants again and finish verifies the submitted attempt', t => {
   const f = coordinated(t);
@@ -2034,9 +2739,10 @@ test('v2 approved scope CLI requires all items for this checkout and rejects leg
   reviewResult.checks = all.slice(0, 1);
   f.save();
   assert.equal(f.inspect().groups[0].reason, 'review-required');
+  /** 在背景檢查相同範圍的不同審查結果。 */
   const check = () => spawnSync(process.execPath, [cli, 'review-check', '--repo', f.repo, '--run-id', f.plan.runId,
     '--gate', 'execution-scope', '--attempt', '1', '--subject', path.join(f.root, 'approved-plan.json')],
-  { input: JSON.stringify(reviewResult), encoding: 'utf8' });
+  { input: JSON.stringify(reviewResult), windowsHide: true, encoding: 'utf8' });
   assert.equal(check().status, 1);
   reviewResult.checks = all;
   const checked = check();
@@ -2052,4 +2758,12 @@ test('v2 approved scope CLI requires all items for this checkout and rejects leg
   f.save();
   f.call('finish', 0, '--claim-id', claimId);
   assert.equal(f.inspect().groups[0].status, 'completed');
+  f.state.contractVersion = 1;
+  delete f.state.reviewResults;
+  for (const row of f.state.groups) {
+    for (const key of ['reviewId', 'reviewAttempt', 'fixtureResult', 'environmentResult']) delete row[key];
+  }
+  f.save();
+  assert.equal(f.inspect().groups[0].status, 'unverified');
+  assert.equal(reviewRun(f).counts.passed, 0);
 });

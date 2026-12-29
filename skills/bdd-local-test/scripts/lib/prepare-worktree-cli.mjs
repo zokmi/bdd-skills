@@ -50,6 +50,7 @@ function reuseEndpoints(file, cwd) {
   return { ports: source.ports, preflight: { ...details, occupied: null, portMappings, effectivePorts } };
 }
 
+/** 建立獨立設定。Windows 一律明確指定無頭模式，避免沿用個人瀏覽器偏好。 */
 async function prepare(values, cwd) {
   const reuse = values['reuse-endpoints'];
   if (reuse !== undefined && (!reuse || values.ports || values.isolate || values['keep-original-ports'] || values['keep-port'])) {
@@ -85,7 +86,8 @@ async function prepare(values, cwd) {
     browser: {
       browserName: 'chromium',
       isolated: true,
-      launchOptions: { channel: 'chrome', args: preflight.isolated ? [preflight.chromiumArg] : [] },
+      launchOptions: { channel: 'chrome', ...(process.platform === 'win32' ? { headless:true } : {}),
+        args: preflight.isolated ? [preflight.chromiumArg] : [] },
       contextOptions: { viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1 },
     },
     outputDir: path.join(output, isolationId),

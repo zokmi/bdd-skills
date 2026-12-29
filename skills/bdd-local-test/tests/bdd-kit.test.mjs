@@ -607,10 +607,10 @@ test('DB config honors environment priority, ordered overlays, disabled and miss
   assert.throws(() => resolveConnectionString(settings, root, {}), /Invalid JSON/);
 });
 
-test('only the HTTPS transport receives the private certificate exception', async (t) => {
+test('共用 HTTPS 用戶端須驗證憑證且限定指定的 slot', async (t) => {
   const request = t.mock.method(https, 'request', (url, { agent }, callback) => {
     assert.equal(url.hostname, '127.0.0.254');
-    assert.equal(agent.options.rejectUnauthorized, false);
+    assert.equal(agent.options.rejectUnauthorized, true);
     assert.equal(agent.keepAlive, true);
     assert.notEqual(agent, https.globalAgent);
     const req = new EventEmitter();

@@ -9,7 +9,7 @@ import { fileEntry, sourceFiles } from '../scripts/lib/archive-pack.mjs';
 import { readSmallReport } from '../scripts/lib/archive-report.mjs';
 import { writeZip, openZip } from '../scripts/lib/zip-io.mjs';
 
-const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
+const cli = fileURLToPath(new URL('../scripts/cli.mjs', import.meta.url));
 const windows = { skip: process.platform !== 'win32' };
 const sentinel = 'SYNTHETIC-FIXTURE-274765';
 const folder = 'bdd-skills-fixtures-v1';

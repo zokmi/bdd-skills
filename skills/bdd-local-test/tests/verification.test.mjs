@@ -1209,6 +1209,113 @@ test('verification records named engineering checks without feature files and ke
   }
 });
 
+test('工程存證並行讀取遠端設定與受測檔案，保留網址遮蔽和設定失敗的保護', async t => {
+  const { output, repo, git, base } = fixture(t);
+  const verify = localVerification(t, repo, output);
+  git('remote', 'add', 'origin', 'https://fixture-account:example@example.invalid/source.git');
+  const args = ['--record', '--capture-revision', '--base', 'HEAD', '--commits', base];
+  const start = childProcess.execFile, run = childProcess.spawnSync;
+  let pending, overlap = false;
+  const launch = t.mock.method(childProcess, 'execFile', (program, args, options, callback) => {
+    const child = start(program, args, options, callback);
+    if (program === 'git' && args.includes('config')) pending = child;
+    return child;
+  });
+  const inspect = t.mock.method(childProcess, 'spawnSync', (program, args, options) => {
+    if (program === 'git' && args.includes('ls-tree') && pending?.exitCode === null) overlap = true;
+    return run(program, args, options);
+  });
+  syncBuiltinESMExports();
+  try {
+    const round = await verify(0, ...args);
+    assert.deepEqual(round.files, { readme: git('rev-parse', 'HEAD:readme') });
+    assert.match(round.repo.url, /^bdd-remote-sha256:[a-f0-9]{64}$/);
+    assert.ok(overlap, '開始查詢受測檔案時，遠端設定應已在背景讀取');
+    const file = path.join(output, 'verification.json');
+    const saved = fs.readFileSync(file);
+    git('config', 'remote.origin.url', 'bdd-remote-sha256:fixture-account');
+    await assert.rejects(verify(0, ...args), error =>
+      /指紋前綴/.test(error.message) && !error.message.includes('fixture-account'));
+    assert.deepEqual(fs.readFileSync(file), saved);
+  } finally {
+    launch.mock.restore();
+    inspect.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test('乾淨的工程來源共用首尾狀態，忽略檔、索引旗標及下一次修改仍須檢查', async t => {
+  const { output, repo, git, base } = fixture(t);
+  const assignment = contractExample('assignment');
+  assignment.scenarios = [];
+  assignment.approvedPlan = { path: 'plan.json', sha256: 'a'.repeat(64) };
+  assignment.target = { ...assignment.target, repo, workDir: repo, head: base };
+  assignment.engineeringChecks = ['readme', 'ignored.js'].map((file, i) => ({
+    id: 'SRC-' + i, path: file, action: 'Inspect source', expected: 'Matches config', evidence: 'Log',
+  }));
+  const file = path.join(output, 'assignment.json');
+  fs.writeFileSync(file, JSON.stringify(assignment));
+  const flags = ['--record', '--capture-revision', '--base', 'HEAD', '--engineering-assignment', file, '--engineering-check'];
+  const trace = path.join(output, 'engineering.ndjson');
+  const clean = await localVerification(t, repo, output, trace)(0, ...flags, 'SRC-0');
+  assert.deepEqual(clean.revision, { head: base, dirtySha256: null });
+  assert.deepEqual(clean.dirtyPaths, []);
+  assert.deepEqual(clean.files, { readme: git('rev-parse', 'HEAD:readme') });
+  assert.deepEqual(clean.fileModes, { readme: '100644' });
+  const calls = fs.readFileSync(trace, 'utf8').trim().split(/\r?\n/).map(JSON.parse)
+    .filter(event => event.event === 'start').map(event => event.argv);
+  assert.equal(calls.filter(argv => argv.includes('status')).length, 2, JSON.stringify(calls));
+  assert.equal(calls.filter(argv => argv.includes('--porcelain=v2')).length, 2);
+  assert.ok(calls.some(argv => argv.includes('ls-files') && argv.includes('-v')));
+
+  const verify = localVerification(t, repo, output);
+  fs.mkdirSync(path.join(repo, '.git', 'info'), { recursive: true });
+  fs.appendFileSync(path.join(repo, '.git', 'info', 'exclude'), '\n/ignored.js\n');
+  fs.writeFileSync(path.join(repo, 'ignored.js'), 'local');
+  const ignored = await verify(0, ...flags, 'SRC-1');
+  assert.equal(ignored.revision.dirtySha256, null);
+  assert.deepEqual(ignored.dirtyPaths, ['ignored.js']);
+  const recordFile = path.join(output, 'verification.json');
+  const saved = fs.readFileSync(recordFile);
+  for (const flag of ['assume-unchanged', 'skip-worktree']) {
+    git('update-index', '--' + flag, '--', 'readme');
+    await assert.rejects(verify(0, ...flags, 'SRC-0'), /assume-unchanged 或 skip-worktree/);
+    assert.deepEqual(fs.readFileSync(recordFile), saved);
+    git('update-index', '--no-' + flag, '--', 'readme');
+  }
+  fs.appendFileSync(path.join(repo, 'readme'), 'changed');
+  const dirty = await verify(0, ...flags, 'SRC-0');
+  assert.match(dirty.revision.dirtySha256, /^[a-f0-9]{64}$/);
+  assert.deepEqual(dirty.dirtyPaths, ['readme']);
+});
+
+test('連結工作樹共用版本查詢取得索引位置，仍會核對實際索引更新', async t => {
+  const { output, git, base } = fixture(t);
+  const linked = path.join(path.dirname(output), 'linked');
+  git('worktree', 'add', '-q', '--detach', linked, base);
+  const nested = path.join(linked, 'nested');
+  fs.mkdirSync(nested);
+  const trace = path.join(output, 'linked.ndjson');
+  const flags = ['--record', '--capture-revision', '--base', 'HEAD'];
+  const clean = await localVerification(t, nested, output, trace)(0, ...flags);
+  assert.equal(clean.worktreeSnapshot.tree, git('rev-parse', 'HEAD^{tree}'));
+  const calls = fs.readFileSync(trace, 'utf8').trim().split(/\r?\n/).map(JSON.parse)
+    .filter(event => event.event === 'start').map(event => event.argv);
+  assert.equal(calls.filter(argv => argv.includes('rev-parse')).length, 2, JSON.stringify(calls));
+  assert.ok(calls.some(argv => argv.includes('--show-prefix') && argv.includes('HEAD')));
+
+  const index = path.resolve(linked, git('-C', linked, 'rev-parse', '--git-path', 'index'));
+  const stat = fs.statSync;
+  let samples = 0;
+  t.mock.method(fs, 'statSync', function (name, ...args) {
+    if (name === index && ++samples === 2) git('-C', linked, 'update-index', '--skip-worktree', '--', 'readme');
+    return stat.call(this, name, ...args);
+  });
+  await assert.rejects(localVerification(t, nested, output)(0, ...flags), /工作樹在快照擷取期間變更/);
+  assert.equal(samples, 2);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(output, 'verification.json'))).rounds.length, 1);
+});
+
 test('engineering assignment binds selected source paths to this checkout even with an empty commit range', async t => {
   const { output, repo, git, base } = fixture(t);
   const verify = localVerification(t, repo, output);
@@ -1343,6 +1450,19 @@ test('verification-round expands a bound compact rerun receipt and rejects confl
   fs.writeFileSync(file, JSON.stringify({ rounds: [invalid] }));
   save({ ...receipt, roundSha256: createHash('sha256').update(JSON.stringify(invalid)).digest('hex') });
   await assert.rejects(run, /來源 commit SHA 無效：0/);
+});
+
+test('verification-round 拒絕輸出帶授權參數的舊回執，即使原始雜湊正確', t => {
+  const head = 'd'.repeat(40);
+  const round = { head, repo: { name: 'sample', url: 'https://example.invalid/repo?token=fixture' } };
+  const sha = createHash('sha256').update(JSON.stringify(round)).digest('hex');
+  t.mock.method(fs, 'readFileSync', () => Buffer.from(JSON.stringify({ rounds: [round] })));
+  const log = t.mock.method(console, 'log', () => {});
+  for (const part of ['result', 'snapshot', 'round']) {
+    assert.throws(() => readVerificationRound(['--file', 'x', '--head', head, '--index', '0',
+      '--round-sha256', sha, '--part', part]), /舊紀錄含敏感遠端/);
+  }
+  assert.equal(log.mock.callCount(), 0);
 });
 
 test('verification-round pins the complete round before projecting any part', t => {

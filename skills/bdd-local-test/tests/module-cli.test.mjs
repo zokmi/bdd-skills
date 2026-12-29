@@ -8,7 +8,7 @@ import os from 'node:os';
 import childProcess, { execFileSync, spawnSync } from 'node:child_process';
 import crypto, { createHash } from 'node:crypto';
 import { syncBuiltinESMExports } from 'node:module';
-import { runCli } from '../scripts/bdd.mjs';
+import { runCli } from '../scripts/cli.mjs';
 import { findImpact, findUnmatched, moduleIndex, nextId, parseFeature, readDeclaredScenarioIds, sourcePath } from '../scripts/lib/module-index.mjs';
 import { modulesCommand } from '../scripts/lib/module-query.mjs';
 import { lint } from '../scripts/lib/module-lint.mjs';
@@ -220,7 +220,7 @@ test('feedback selection reads old Feature blobs in one process and preserves ma
   fs.writeFileSync(path.join(outside, 'billing.feature'), '@BI-01 @#99 @API\nScenario: bill the customer\n');
   git('add', '.');
   git('-c', 'commit.gpgsign=false', 'commit', '-qm', 'baseline');
-  const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
+  const cli = fileURLToPath(new URL('../scripts/cli.mjs', import.meta.url));
   const trace = path.join(tmp, 'trace.ndjson');
   write('stable.feature', content('07', '既有回歸').replace('Scenario:', 'Scénario:'));
   const partial = spawnSync(process.execPath, [cli, 'quality-plan', '--base', 'HEAD', '--issue', '42',
@@ -358,7 +358,7 @@ test('successive feedback commits select their own cases and reviewed dependenci
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-feedback-plan-'));
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
-  const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
+  const cli = fileURLToPath(new URL('../scripts/cli.mjs', import.meta.url));
   const run = (...args) => JSON.parse(execFileSync(process.execPath, [cli, ...args], { cwd: repo, encoding: 'utf8' }));
   const write = (file, text) => {
     fs.mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
@@ -622,7 +622,7 @@ test('batch output reuses a clean revision for path selection and rechecks it be
 test('reviewed batch paths separate two uncommitted feedback fixes at the same HEAD', async t => {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-working-feedback-'));
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
-  const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
+  const cli = fileURLToPath(new URL('../scripts/cli.mjs', import.meta.url));
   const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trimEnd();
   const write = (name, text) => {
     fs.mkdirSync(path.join(repo, path.dirname(name)), { recursive: true });
@@ -1003,7 +1003,7 @@ test('mapped plans retain English aliases and flag partially indexed feature fil
   assert.equal(nextId(index.modules[0]), 'OR-06');
   const artifacts = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-full-selection-'));
   t.after(() => fs.rmSync(artifacts, { recursive: true, force: true }));
-  const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
+  const cli = fileURLToPath(new URL('../scripts/cli.mjs', import.meta.url));
   const exportArgs = ['--repo', dir, '--base', 'HEAD', '--issue', '1', '--full', '--review-reason', 'full regression',
     '--static-passed', '--run-id', '1-R2'];
   const exportFull = (name, env = process.env) => spawnSync(process.execPath,
@@ -1060,7 +1060,7 @@ test('compact quality plans round-trip and previews keep the full plan and block
   git('add', '.');
   git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'baseline');
   fs.writeFileSync(path.join(repo, 'unmapped.js'), 'new');
-  const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
+  const cli = fileURLToPath(new URL('../scripts/cli.mjs', import.meta.url));
   const planArgs = ['--base', 'HEAD', '--full', '--static-passed', '--review-reason', 'full review'];
   const run = (...flags) => spawnSync(process.execPath, [cli, 'quality-plan', ...planArgs, ...flags], { cwd: repo, encoding: 'utf8' });
   const printed = [];
@@ -1392,7 +1392,7 @@ test('reviewed file-to-scenario mappings narrow only fully covered modules', t =
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, content);
   };
-  const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
+  const cli = fileURLToPath(new URL('../scripts/cli.mjs', import.meta.url));
   const args = ['--repo', repo, '--base', 'HEAD', '--review-risk', 'MEDIUM',
     '--review-reason', 'reviewed endpoint handlers and callers', '--static-passed', '--impact-complete'];
   const mapping = ['--impact-scenario', 'src/shared.js=OR-01', '--impact-scenario', 'src/orders.js=OR-01'];
@@ -1736,7 +1736,7 @@ test('module impact and quality plans include both rename endpoints and staged-o
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-module-move-'));
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
-  const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
+  const cli = fileURLToPath(new URL('../scripts/cli.mjs', import.meta.url));
   async function query(...args) {
     const result = await invokeCli(t, [...args, '--repo', repo]);
     assert.equal(result.status, 0, result.stderr);

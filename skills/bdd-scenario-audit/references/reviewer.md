@@ -35,7 +35,7 @@
 在 Git 工作區執行；單一模組於同次命令加 `--focus-module <完整模組名稱>`（如 `portal/refund`）。
 
 ```sh
-node "<插件目錄>/skills/bdd-local-test/scripts/bdd.mjs" modules --repo "<受查 repo>" --lint --compact
+bdd modules --repo "<受查 repo>" --lint --compact
 ```
 
 記命令、exit code 與 `modules`。聚焦時 `totalProblemCount` 計全庫，`problemCount` 計列出的問題，`outsideModules` 提供其餘模組的小計。exit 1 先按檔案／行號判定關聯，包括跨模組前綴與無主 Feature；僅範圍外有問題就分列，勿據此否決受查模組。exit 0 仍須確認指定檔案確實受掃並審語意。目標不存在、空掃、漏掃或工具錯誤時人工核對並記缺口。需展開診斷時才查[輸出欄位](../../bdd-local-test/references/module-queries.md#情境文件送審)。

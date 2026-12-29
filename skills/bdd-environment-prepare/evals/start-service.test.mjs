@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,6 +14,56 @@ import { angularProbe } from '../scripts/angular-probe.mjs';
 import { nativeProbeArgs, nativeWakeup } from '../scripts/native-probe.mjs';
 import validate from '../../bdd-local-test/scripts/lib/config-validator.mjs';
 import { environment } from '../../bdd-local-test/scripts/lib/receipt-validators.mjs';
+
+const root = new URL('../../../', import.meta.url);
+const entry = fileURLToPath(new URL(JSON.parse(readFileSync(new URL('package.json', root), 'utf8')).bin.bdd, root));
+
+/** 以套件宣告的 bdd 入口驗證子命令、結束碼及標準輸出。 */
+function runEnv(args, cwd) {
+  return spawnSync(process.execPath, [entry, 'env', ...args], {
+    cwd, encoding: 'utf8', timeout: 25000,
+    env: { ...process.env, BDD_API_TOKEN: 'api-test', BDD_FIXTURE_TOKEN: 'fixture-test', BDD_UI_TOKEN: 'ui-test' },
+  });
+}
+
+test('bdd env 說明不啟動服務，錯誤子命令及無效目標不產生就緒回執', () => {
+  for (const args of [['--help'], ['prepare', '--help']]) {
+    const help = runEnv(args);
+    assert.equal(help.status, 0, help.stderr);
+    assert.match(help.stdout, /bdd env prepare/);
+    assert.match(help.stdout, /--verified/);
+  }
+  for (const args of [[], ['unknown'], ['prepare', '--url', 'https://example.invalid:1234', '--expect', 'ready']]) {
+    const error = runEnv(args);
+    assert.equal(error.status, 1);
+    assert.equal(error.stdout, '');
+    assert.ok(JSON.parse(error.stderr).error);
+  }
+});
+
+test('同程序重複核對已驗證的服務，成功及失敗都保留借用服務與原訊號監聽器', async t => {
+  const { prepareEnvironment } = await import('../../bdd-local-test/scripts/lib/env-prepare.mjs');
+  const server = createHttpServer((req, res) => {
+    if (req.url === '/asset') res.statusCode = 204;
+    res.end('already-ready');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const url = 'http://127.0.0.1:' + server.address().port;
+  const args = Object.freeze(['--url', url, '--mode', 'auto', '--verified', 'external', '--probe']);
+  const before = ['SIGINT', 'SIGTERM'].map(name => process.listeners(name));
+  await assert.rejects(prepareEnvironment([...args, '--expect', 'wrong']), /identity mismatch/);
+  await assert.rejects(prepareEnvironment([...args, '--expect', 'ready', '--path', '//example.invalid']), /Invalid check path/);
+  for (const expected of ['already', 'ready']) {
+    const result = await prepareEnvironment([...args, '--expect', expected, '--path', '/asset']);
+    assert.equal(result.ownership, 'borrowed');
+    assert.equal(result.mode, 'external');
+    assert.deepEqual(result.status, [200, 204]);
+    assert.equal(result.resource, undefined);
+    assert.ok(server.listening);
+  }
+  assert.deepEqual(['SIGINT', 'SIGTERM'].map(name => process.listeners(name)), before);
+});
 
 test('only direct Angular one-shot probes disable watching and live reload', () => {
   const args = ['node', 'node_modules/@angular/cli/bin/ng.js', 'serve', '--port', '4201'];
@@ -79,19 +130,25 @@ test('CLI honors worktree mode, explicit override and probe cleanup', async t =>
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const port = server.address().port;
   await new Promise(resolve => server.close(resolve));
-  const entry = fileURLToPath(new URL('../scripts/start-service.mjs', import.meta.url));
-  const source = "require('http').createServer((req,res)=>res.end('test-ready')).listen(" +
+  const source = "if(Object.keys(process.env).some(k=>/^BDD_(API|FIXTURE|UI)_TOKEN$/i.test(k)))process.exit(1);" +
+    "require('http').createServer((req,res)=>res.end('test-ready')).listen(" +
     port + ",'127.0.0.1');setTimeout(()=>process.exit(),15000)";
-  const launch = (...extra) => spawnSync(process.execPath, [
-    entry, '--url', 'http://127.0.0.1:' + port, '--expect', 'test-ready', '--probe',
-    '--native', JSON.stringify([process.execPath, '-e', source]), '--timeout', '10', '--cpu-limit', '0', ...extra,
-  ], { cwd: dir, encoding: 'utf8', timeout: 25000 });
+  /** 每次探測只指定一個原生啟動命令，服務自行設定最長存活時間。 */
+  const probeService = (program, ...extra) => runEnv([
+    'prepare', '--url', 'http://127.0.0.1:' + port, '--expect', 'test-ready', '--probe',
+    '--native', JSON.stringify([process.execPath, '-e', program]), '--timeout', '10', '--cpu-limit', '0', ...extra,
+  ], dir);
+  /** 使用正常服務測試啟動模式與錯誤參數。 */
+  const launch = (...extra) => probeService(source, ...extra);
+  assert.match(launch('--native', '[]').stderr, /--native 不可重複指定/);
   assert.match(launch().stderr, /docker: missing Compose inputs/);
   for (const mode of ['auto', 'native']) {
     const result = launch('--mode', mode);
     assert.equal(result.status, 0, result.stderr);
     assert.equal(JSON.parse(result.stdout).portWaitMs, 0);
     assert.equal(JSON.parse(result.stdout).mode, 'native');
+    assert.equal(JSON.parse(result.stdout).ownership, 'owned');
+    assert.equal((await checkPort('127.0.0.1', port, undefined, 3000)).occupied, false);
   }
   assert.match(launch('--mode', 'native', '--requires', 'absent').stderr, /missing native dependency/);
   assert.match(launch('--mode', 'native', '--max-timeout', '5').stderr, /Invalid timeout/);
@@ -101,8 +158,7 @@ test('CLI honors worktree mode, explicit override and probe cleanup', async t =>
   const retry = "let count=0;require('http').createServer((req,res)=>{" +
     "if(req.url==='/asset' && !count++)res.statusCode=503;res.end('test-ready')" +
     "}).listen(" + port + ",'127.0.0.1');setTimeout(()=>process.exit(),15000)";
-  const recovered = launch('--mode', 'native', '--path', '/asset',
-    '--native', JSON.stringify([process.execPath, '-e', retry]));
+  const recovered = probeService(retry, '--mode', 'native', '--path', '/asset');
   assert.equal(recovered.status, 0, recovered.stderr);
   const result = JSON.parse(recovered.stdout);
   assert.deepEqual(result.status, [200, 200]);

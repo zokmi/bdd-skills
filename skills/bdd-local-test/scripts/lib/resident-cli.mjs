@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
 import os from 'node:os';
 import { fork } from 'node:child_process';
+import { browserEnvironment } from './windows-background.mjs';
 import { prepareResidentTool } from './resident-job-cache.mjs';
 import { guardResidentWorker } from './resident-job.mjs';
 import { createRequire } from 'node:module';
@@ -119,14 +120,21 @@ function checkSettle(cwd, timeouts) {
   if (config?.timeouts?.settle!==undefined) throw Error('管線不得覆寫全域等待設定');
 }
 
+/** 派送前確認鎖定版 CLI 及等待設定。無法確認時保留一般 CLI 的設定與行為。 */
+export function supportsResidentPipeline(cliPath, cwd) {
+  if (!clientEntry(cliPath)) return false;
+  try { checkSettle(cwd); return true; }
+  catch { return false; }
+}
+
 const fallbackScope=new AsyncLocalStorage();
 const origins=new WeakMap();
 
 /** 只載入 CLI 套件，未取得本次票據與 Job 前不執行任何瀏覽器命令。 */
 function startWorker(entry,cwd,pipeline,name,cliCompileCache) {
-  const env={...process.env,NO_UPDATE_NOTIFIER:'1',
+  const env=browserEnvironment({...process.env,NO_UPDATE_NOTIFIER:'1',
     ...(cliCompileCache?{NODE_COMPILE_CACHE:cliCompileCache}:{}),
-    ...(pipeline?{PLAYWRIGHT_MCP_TIMEOUT_SETTLE:'0'}:{})};
+    ...(pipeline?{PLAYWRIGHT_MCP_TIMEOUT_SETTLE:'0'}:{})});
   const start=performance.now();
   const child=fork(new URL('./resident-worker.mjs',import.meta.url),name?[entry,name]:[entry],{
     cwd,execArgv:[],windowsHide:true,stdio:['ignore','ignore','ignore','ipc'],
@@ -157,7 +165,7 @@ export function fallbackWorkers() {
     /** 未就緒時仍可交付，IPC 會依序等待工作端載入。 */
     take(entry,cwd) {
       if (ended || !spare || spare.failed || !spare.child.connected || spare.entry!==entry ||
-          spare.cwd!==cwd || !isDeepStrictEqual(spare.env,{...process.env,NO_UPDATE_NOTIFIER:'1'})) return;
+          spare.cwd!==cwd || !isDeepStrictEqual(spare.env,browserEnvironment({...process.env,NO_UPDATE_NOTIFIER:'1'}))) return;
       const worker=spare;
       spare=undefined;
       return worker;
@@ -177,7 +185,7 @@ export function guardedFallback(name, factory, workers) {
   return fallbackScope.run({name,workers},()=>factory(name));
 }
 
-/** 全程使用單一具名 CLI 客戶端。windowsJob 僅供全新專屬工作階段。singleSocket 讓一般專屬工作階段重用關閉探測連線。 */
+/** 單一具名客戶端。專屬 Windows Job 可先以 checkName 核對名稱，singleSocket 重用關閉探測連線。 */
 export async function openResidentSession(session, options) {
   const fallbackName=fallbackScope.getStore()?.name;
   if (fallbackName!==undefined) {
@@ -195,7 +203,7 @@ export async function openResidentSession(session, options) {
   }
   const { runner, open } = clientFor(session, options, true);
   try {
-    await open(file);
+    await open(file, options.checkName);
     return runner;
   } catch (error) {
     try { await runner.close(); }
@@ -423,11 +431,11 @@ function clientFor(session, { cliPath, cwd, timeoutMs = 90000, contextPipeline =
     });
   }
 
-  /** 同時間只接受一個 IPC 請求。 */
-  function request(source) {
+  /** 同時間只接受一個 IPC 請求。開啟與關閉固定一份額度。 */
+  function request(source, units = 1) {
     if (!client) launch();
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => stop('常駐 CLI 逾時'), timeoutMs);
+      const timer = setTimeout(() => stop('常駐 CLI 逾時'), timeoutMs * units);
       const id=++sequence;
       pending = { resolve, reject, timer, id, sent:performance.now(), operation:typeof source==='string', close:source.close===true };
       try { client.send(contextPipeline?{id,source}:source, error => { if (error) stop('常駐 CLI 傳送失敗'); }); }
@@ -435,8 +443,11 @@ function clientFor(session, { cliPath, cwd, timeoutMs = 90000, contextPipeline =
     });
   }
 
-  /** 只接受本組空白頁的啟動回執。 */
-  async function open(file) {
+  /** 先並行載入工作端及準備監控工具。需核對名稱時，綁定後由同一工作端依序查詢、開啟。 */
+  async function open(file, checkName = false) {
+    if (typeof checkName !== 'boolean' || (checkName && (!windowsJob || !contextPipeline))) {
+      throw Error('名稱檢查需要專屬 Job 及命令管線');
+    }
     const start = performance.now();
     if (windowsJob) {
       launch();
@@ -444,6 +455,14 @@ function clientFor(session, { cliPath, cwd, timeoutMs = 90000, contextPipeline =
       if (failed) throw Error('程序群組啟動失敗');
       /** 包含首次編譯及 Job 綁定的毫秒數。 */
       metrics.jobSetupMs=performance.now()-start;
+    }
+    if (checkName) {
+      // 只有派送 open 後才持有清理責任。查詢失敗或碰撞時僅回收工作端及其 Job。
+      const { browsers } = await request({ list: true });
+      if (failed || !Array.isArray(browsers) || browsers.some(browser =>
+        typeof browser?.name !== 'string' || !browser.name || browser.name === name)) {
+        throw Error('具名 CLI 名稱檢查失敗');
+      }
     }
     dispatched=true;
     /** 開始建立工作階段至準備派送 open，包括 Job 建立及綁定。 */
@@ -539,15 +558,23 @@ function clientFor(session, { cliPath, cwd, timeoutMs = 90000, contextPipeline =
     if (problem) throw problem;
   }
 
+  /** 僅專屬管線可按動態批次的段落與導覽次數累加逾時額度。 */
+  async function runCode(source, units = 1) {
+    if (!Number.isInteger(units) || units < 1 || units > 8) throw Error('CLI 操作數不符');
+    if (failed || closing || pending || session.name !== name ||
+        typeof source !== 'string' || !source.trim()) throw Error('常駐 CLI 不可用或命令不符');
+    return request(source, units);
+  }
+
   const runner = {
     name,
+    ...(owned && contextPipeline ? { runCode } : {}),
     /** 回傳客戶端與服務程序代號、關閉分段毫秒數、備援與完成狀態的副本。 */
     get metrics() { return { ...metrics }; },
     /** 單一程序循序處理同一具名工作階段的操作。 */
     async run(command, source, ...extra) {
-      if (failed || closing || pending || session.name !== name || command !== 'run-code' ||
-          typeof source !== 'string' || !source.trim() || extra.length) throw Error('常駐 CLI 不可用或命令不符');
-      return request(source);
+      if (command !== 'run-code' || extra.length) throw Error('常駐 CLI 不可用或命令不符');
+      return runCode(source);
     },
     /** 同一次清理共用結果，只有宿主清理未完成才允許重試。 */
     close() {

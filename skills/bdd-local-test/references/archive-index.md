@@ -16,7 +16,7 @@
 上傳並確認後登記（附件 ID 或網址必填；登記前會重算 SHA-256，與建立時不同就拒絕）：
 
 ```bash
-node "<skill 目錄>/scripts/bdd.mjs" archive-index --mark --archive <zip> --status uploaded-verified --attachment <附件 ID 或網址>
+bdd archive-index --mark --archive <zip> --status uploaded-verified --attachment <附件 ID 或網址>
 ```
 
 用 `--brief` 取得路徑、單號、主題、狀態、檔案存否、附件及適用的 `legacy`／`recompressed` 標記。查 SHA-256、commit 或時間時，每個候選的 `archive` 原值各傳一次 `--entry`。庫內路徑相對於 `archiveRoot`，庫外為絕對路徑。一次查多筆只讀一次索引，相同路徑合併，按首次登記順序列出命中項目。
@@ -24,8 +24,8 @@ node "<skill 目錄>/scripts/bdd.mjs" archive-index --mark --archive <zip> --sta
 `--repo` 用來定位封存庫。多個 repo 共用庫且查詢限定特定 repo 時，用 `--entry` 讀取完整紀錄，比對 `repo` 與主工作樹、`sourceDir` 與來源目錄。舊紀錄來源不足時列待確認，交付或清理僅採用可確認屬於指定 repo 的副本。
 
 ```bash
-node "<skill 目錄>/scripts/bdd.mjs" archive-index --list --repo . --issue <單號> --brief
-node "<skill 目錄>/scripts/bdd.mjs" archive-index --list --repo . --entry "<路徑一>" --entry "<路徑二>"
+bdd archive-index --list --repo . --issue <單號> --brief
+bdd archive-index --list --repo . --entry "<路徑一>" --entry "<路徑二>"
 ```
 
 盤點封存索引時，用 `--list --count-by-status` 取得命中總數 `count` 與依目前狀態分組的 `byStatus`。可搭配相同的單號、主題、路徑與狀態篩選。此模式只重播索引；核對實體檔案或附件時，再以 `--brief` 或 `--entry` 讀取明細，依交付規則另驗副本。

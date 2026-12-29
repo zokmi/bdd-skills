@@ -13,7 +13,7 @@ import { parallelPlan } from '../scripts/lib/parallel-plan.mjs';
 import { parallelSummary, summarize } from '../scripts/lib/parallel-summary.mjs';
 import { localVerification } from './verification-fixture.mjs';
 
-const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
+const cli = fileURLToPath(new URL('../scripts/cli.mjs', import.meta.url));
 const examples = ['assignment', 'result'].map(contractExample);
 const save = (file, value) => fs.writeFileSync(file, JSON.stringify(value));
 

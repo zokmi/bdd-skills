@@ -76,6 +76,11 @@ export function readRegistry(registryId, runId) {
       if (event.previous !== previous || event.sequence !== sequence || !event.claimId) throw Error('Registry history changed');
       if (retired.has(event.claimId)) throw Error('Duplicate or closed claim');
       replay(claims, writes, event);
+      // 重播時保留回查原件摘要，整輪結案須逐筆驗證。其他輪次的已結案記錄仍依下方規則釋放。
+      if (event.action === 'resolve-write' && event.outcome === 'committed') {
+        const claim = claims.get(event.claimId);
+        (claim.committedWrites ??= []).push({ operation: event.operation, proofHash: event.proofHash });
+      }
       if (runId && (event.action === 'finish' || event.action === 'release') &&
           claims.get(event.claimId).runId !== runId) {
         // Retain the ID for replay checks and all operation keys across runs.
@@ -193,6 +198,20 @@ export function appendEvent(registry, change) {
     else writes.delete(change.operation);
   }
   return true;
+}
+
+/** 管線在結案後固定該筆歷史。後續可追加，不能退回結案前或用其他有效分支取代。 */
+export function pinFinish({ sequence, claimId }) {
+  const file = path.join(directory(), filename(sequence));
+  const bytes = fs.readFileSync(file);
+  const { event, checksum } = JSON.parse(bytes);
+  if (event?.action !== 'finish' || event.sequence !== sequence || event.claimId !== claimId ||
+      checksum !== hash(JSON.stringify(event))) throw Error('本輪結案登記不符');
+  const digest = hash(bytes);
+  /** 與登記簿重播並用，核對上輪已確認的結案事件。 */
+  return function verifyFinish() {
+    if (!fs.lstatSync(file).isFile() || hash(fs.readFileSync(file)) !== digest) throw Error('已確認的歷史遭更動');
+  };
 }
 
 export function checkRegistryCursor({ dir, sequence, headerHash, previous }) {

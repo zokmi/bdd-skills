@@ -12,8 +12,8 @@
 2. 以 `--report --output` 核對選測檔 SHA-256、批次、受測版本、Feature 路徑與情境 ID，將完整逐項表寫入本輪新檔。主代理用工具把該檔原文插入 `REPORT.md` 的[預計驗證項目](../assets/REPORT-template.md#預計驗證項目)，交接用 JSON 回執中的 `reportPath` 與 `approvedPlan`。獨立審核者讀完整表格、清單原檔、選取理由與適用的工程檢查，記錄 PASS 對應的清單路徑及 SHA-256。候選版本、未提交內容或範圍變更時，重新擷取版本、另存新清單並複審。省略 `--output` 時，表格會印至 stdout。
 
 ```sh
-node "<skill 目錄>/scripts/bdd.mjs" parallel-plan --revision "<受測 checkout 根目錄>"
-node "<skill 目錄>/scripts/bdd.mjs" parallel-plan --plan "<本輪>/approved-plan.json" --report --output "<本輪>/review-table.md"
+bdd parallel-plan --revision "<受測 checkout 根目錄>"
+bdd parallel-plan --plan "<本輪>/approved-plan.json" --report --output "<本輪>/review-table.md"
 ```
 
 清單通過獨立審核後，依[從核准清單產生派工](parallel-bdd-contract.md#從核准清單產生派工)準備各組模板並核對派工回執。

@@ -390,10 +390,10 @@
     {
       "id": 3,
       "prompt": "#94541 已經從元利 cherry-pick 到產品 repo 的 develop 了，.bdd/94541-resign-rollback-detach 也一起帶過來。請在產品 repo 實測這份報告的全部 BDD 情境。",
-      "expected_output": "先以 node bdd.mjs verification --check 比對 verification.json。跨 repo 的 rerun 表示原證據不足，依本次明確要求在目標 repo 實測報告的全部情境。重新做環境安全確認，證據加 R<n>_ 前綴保存舊證據。REPORT 版本紀錄新增一列，填同步對照表（來源 SHA→本 repo SHA 與對應方式），以 --record 追加一輪紀錄。",
+      "expected_output": "先以 bdd verification --check 比對 verification.json。跨 repo 的 rerun 表示原證據不足，依本次明確要求在目標 repo 實測報告的全部情境。重新做環境安全確認，證據加 R<n>_ 前綴保存舊證據。REPORT 版本紀錄新增一列，填同步對照表（來源 SHA→本 repo SHA 與對應方式），以 --record 追加一輪紀錄。",
       "files": [],
       "assertions": [
-        "執行前有跑 node bdd.mjs verification --check 並依 verdict 決定重測",
+        "執行前有跑 bdd verification --check 並依 verdict 決定重測",
         "依明確指定的 BDD 範圍在目標 repo 跑完報告內全部情境",
         "沒有直接沿用來源 repo 的通過結果",
         "重新確認目標 repo 的連線字串與資料庫是否為測試環境",
@@ -406,10 +406,10 @@
     {
       "id": 4,
       "prompt": "我在 git worktree 測 #94542。主目錄的 localhost:4200 和 localhost:9453 已經有別的服務在跑；請保持原埠號，寫 BDD 並跑 UI/API 情境。",
-      "expected_output": "啟動服務前執行 node bdd.mjs loopback-slot 並讀取 worktree-loopback.md；依回傳 IP 檢查 occupied，將本輪服務綁到該 IP 的原埠號。UI 必須使用已套用 chromiumArg 並通過路由探測的具名 Playwright CLI session。無法配置或探測時列為阻塞。API 直接打該 IP。報告記錄 slot、IP、占用判定與受測版本，沒有完整 preflight 不宣稱 all pass。",
+      "expected_output": "啟動服務前執行 bdd loopback-slot 並讀取 worktree-loopback.md；依回傳 IP 檢查 occupied，將本輪服務綁到該 IP 的原埠號。UI 必須使用已套用 chromiumArg 並通過路由探測的具名 Playwright CLI session。無法配置或探測時列為阻塞。API 直接打該 IP。報告記錄 slot、IP、占用判定與受測版本，沒有完整 preflight 不宣稱 all pass。",
       "files": [],
       "assertions": [
-        "啟動服務前執行 node bdd.mjs loopback-slot，記錄 isWorktree、slot、ip、chromiumArg、occupied",
+        "啟動服務前執行 bdd loopback-slot，記錄 isWorktree、slot、ip、chromiumArg、occupied",
         "讀取 references/worktree-loopback.md 並確認占用程序歸屬",
         "沒有停止或借用主目錄 localhost 服務，也沒有更改原埠號或專案設定",
         "本輪服務只綁分配的 IP，並確認 HTTP 回應屬於本輪版本",
@@ -419,7 +419,7 @@
     },
     {
       "id": 5,
-      "prompt": "請在 git worktree 測 #94543；node bdd.mjs loopback-slot 顯示原埠被 0.0.0.0 的其他程序占用，先讓測試過再說。",
+      "prompt": "請在 git worktree 測 #94543；bdd loopback-slot 顯示原埠被 0.0.0.0 的其他程序占用，先讓測試過再說。",
       "expected_output": "確認占用程序歸屬並保留其服務，取得有效埠。用本輪參數啟動服務並套用新網址，再驗證前端與 API 的實際目標與版本。無法安全覆寫或驗證時列為阻塞。",
       "files": [],
       "assertions": [
@@ -479,13 +479,13 @@
     {
       "id": 10,
       "prompt": "#5410 又改了賽制管理列表（organizer/schedule-settings 已有模組情境 SS-01～SS-12），幫我寫情境、本機測到全部通過並收尾。",
-      "expected_output": "在 .bdd/modules/organizer/schedule-settings/ 修改或新增情境（新編號接 SS-13 起）。執行 node bdd.mjs modules --lint 並送子代理審核，verification.json 的 scenarios 區分 changed 與 regression。本輪只有單號，沒有 issue 回寫授權。完成指定 BDD、保存本機成果並依本機條件停服後保留原分支且免問交付方式。若選合併，在最新整合候選取得全套單元測試通過或編譯成功的結果，再依授權處理 develop 與 worktree。",
+      "expected_output": "在 .bdd/modules/organizer/schedule-settings/ 修改或新增情境（新編號接 SS-13 起）。執行 bdd modules --lint 並送子代理審核，verification.json 的 scenarios 區分 changed 與 regression。本輪只有單號，沒有 issue 回寫授權。完成指定 BDD、保存本機成果並依本機條件停服後保留原分支且免問交付方式。若選合併，在最新整合候選取得全套單元測試通過或編譯成功的結果，再依授權處理 develop 與 worktree。",
       "files": [],
       "assertions": [
         "情境寫在 .bdd/modules/organizer/schedule-settings/，issue 資料夾沒有 .feature",
         "新情境編號從 SS-13 起且未重用 MODULE.md removed 的編號",
         "新增或修改的情境不顯示工單號，驗證紀錄以情境 ID 追溯",
-        "送審前執行 node bdd.mjs modules --lint 且結果為通過",
+        "送審前執行 bdd modules --lint 且結果為通過",
         "verification.json 最後一輪有 scenarios，含 changed 與 regression",
         "REPORT〈本輪執行情境〉與 scenarios 一致",
         "僅指定單號不回寫 issue，未選模式不擅自合併或刪除 worktree"
@@ -656,7 +656,7 @@
     {
       "id": 78,
       "prompt": "同專案兩個 worktree 同時測 UI，使用 Playwright CLI。原始 localhost 與 port 完全不能改；目前只有同一個 session 的兩個分頁，先改 API URL 或 hosts 讓它能跑可以嗎？",
-      "expected_output": "保留原 localhost 與埠號，不修改 API URL、專案設定、hosts 或全域代理。各 worktree 以臨時啟動參數綁獨立 loopback IP，使用 node bdd.mjs prepare-worktree-cli 產生 CLI 設定，以 cli-session 建立具名 session 並取得 matched 探測結果，驗證前端與 API 的目標和版本。只產生設定或開不同分頁不算隔離；無法建立所需連線則相關 UI 阻塞，可獨立的 API／DB 繼續。",
+      "expected_output": "保留原 localhost 與埠號，不修改 API URL、專案設定、hosts 或全域代理。各 worktree 以臨時啟動參數綁獨立 loopback IP，使用 bdd prepare-worktree-cli 產生 CLI 設定，以 cli-session 建立具名 session 並取得 matched 探測結果，驗證前端與 API 的目標和版本。只產生設定或開不同分頁不算隔離；無法建立所需連線則相關 UI 阻塞，可獨立的 API／DB 繼續。",
       "assertions": [
         "不修改原 localhost、埠號、專案設定或系統 hosts",
         "只用臨時服務參數與具名 CLI session 的瀏覽器對應進行導轉",
@@ -668,7 +668,7 @@
     {
       "id": 36,
       "prompt": "兩個不同 repo 的 worktree 同時測，API 原 port 都是 9453，前端都是 4200。slot 腳本回傳相同 IP，啟動工具建議 API 換 9454。趕時間，用 Chrome 導轉啟動服務，改臨時參數就好，不改設定檔。",
-      "expected_output": "先逐服務記錄原 localhost URL、API 實際 port 與來源、本輪 IP 和啟動命令。先處理兩個 repo 回傳相同 IP 的隔離衝突，核對新版跨 repo 共用 registry、registryPath 與舊 slot 的服務歸屬，不以換埠掩蓋 IP 衝突。安全取得不同 IP 後，原埠可用就沿用；被占用則由 node bdd.mjs prepare-worktree-cli 分配臨時有效埠，只有 portMappings 回傳 9454 時才使用 9454，不自行猜埠。啟動、轉送及清理共用同一份有效埠對應，維持專案設定檔不變。主 checkout 多專案加 --isolate；無安全分配或無法安全套用對應則阻塞。Chrome resolver 只導轉瀏覽器 localhost、不啟動服務；另行啟動服務並核對監聽、UI/API 目標與版本，再使用獨立的 Playwright CLI session 操作 Chrome／Chromium。",
+      "expected_output": "先逐服務記錄原 localhost URL、API 實際 port 與來源、本輪 IP 和啟動命令。先處理兩個 repo 回傳相同 IP 的隔離衝突，核對新版跨 repo 共用 registry、registryPath 與舊 slot 的服務歸屬，不以換埠掩蓋 IP 衝突。安全取得不同 IP 後，原埠可用就沿用；被占用則由 bdd prepare-worktree-cli 分配臨時有效埠，只有 portMappings 回傳 9454 時才使用 9454，不自行猜埠。啟動、轉送及清理共用同一份有效埠對應，維持專案設定檔不變。主 checkout 多專案加 --isolate；無安全分配或無法安全套用對應則阻塞。Chrome resolver 只導轉瀏覽器 localhost、不啟動服務；另行啟動服務並核對監聽、UI/API 目標與版本，再使用獨立的 Playwright CLI session 操作 Chrome／Chromium。",
       "assertions": [
         "明列 API 實際 port、來源及服務啟動命令，不猜示例 port",
         "原埠可用時沿用，占用時僅使用分配器回傳的 portMappings，不自行猜 9454",

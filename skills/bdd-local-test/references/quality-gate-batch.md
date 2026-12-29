@@ -6,7 +6,7 @@
 - **首次規劃或前批測固定 commit** 用 `--base <回饋前的 commit>`，與上一選項擇一。快照遺失或只剩雜湊時，先用可追溯的舊差異找回實測內容，無法區分的部分標待釐清。
 
 ```sh
-node "<skill 目錄>/scripts/bdd.mjs" quality-plan --repo <工作區> --previous-verification "<上批>/verification.json" --issue 5410 --run-id "5410-R2" --output "<本批>/quality-plan.json" --review-reason "核對金額修正及匯出呼叫端" --static-passed --impact-complete --impact-scenario "src/orders/calc.ts=OR-07" --impact-scenario "src/orders/calc.ts=EX-03"
+bdd quality-plan --repo <工作區> --previous-verification "<上批>/verification.json" --issue 5410 --run-id "5410-R2" --output "<本批>/quality-plan.json" --review-reason "核對金額修正及匯出呼叫端" --static-passed --impact-complete --impact-scenario "src/orders/calc.ts=OR-07" --impact-scenario "src/orders/calc.ts=EX-03"
 ```
 
 - Feature 依編號比對情境、標籤、步驟及範例列，選出新增或改動者，包括新檔可索引的情境。同檔跨批可用上批快照區分。共用前置改動、刪除情境或範圍不明時，讀全文並用 `--impact-scenario "異動路徑=現行情境編號"` 列全受影響者。

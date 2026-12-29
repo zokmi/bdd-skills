@@ -12,7 +12,7 @@ import { maskCommand } from '../scripts/lib/mask-evidence.mjs';
 import { artifact, evidenceChecker } from '../scripts/lib/summary-evidence.mjs';
 import { archiveCommandJson as commandJson } from './archive-command-fixture.mjs';
 
-const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
+const cli = fileURLToPath(new URL('../scripts/cli.mjs', import.meta.url));
 const execute = promisify(execFile);
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-test-mask-'));

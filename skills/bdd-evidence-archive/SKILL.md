@@ -5,7 +5,7 @@ description: 依指定單號或主題查詢 BDD 封存，建立或還原本機 Z
 
 # BDD 證據封存
 
-以使用者指定的 repo、單號、主題或 ZIP 定位資料。使用同一插件的[共用 CLI](../bdd-local-test/scripts/bdd.mjs)。下列參考指引中的 `<skill 目錄>` 指向插件內的 `skills/bdd-local-test`；從受測 repo 執行時傳入 CLI 的絕對路徑。
+以使用者指定的 repo、單號、主題或 ZIP 定位資料。使用同一插件的`bdd`。請先確認 `bdd --version` 與插件版本一致。
 
 | 本次要求 | 執行與交付 |
 |---|---|

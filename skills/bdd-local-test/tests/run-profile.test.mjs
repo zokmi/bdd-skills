@@ -79,7 +79,7 @@ test('計時器涵蓋並行與失敗，不寫入操作內容或覆蓋舊輪', as
 test('CLI 只讀取指定輪次，拒絕重複參數及缺少原件', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prof-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
+  const cli = fileURLToPath(new URL('../scripts/cli.mjs', import.meta.url));
   const run = (...args) => spawnSync(process.execPath, [cli, 'run', 'profile', '--dir', dir, '--run-id', 'R1', ...args], { encoding: 'utf8' });
   assert.equal(run().status, 2);
   const file = path.join(dir, 'profile.json');

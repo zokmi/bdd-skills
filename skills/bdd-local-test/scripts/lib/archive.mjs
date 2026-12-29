@@ -87,7 +87,7 @@ export async function archiveCommand(args) {
   const fileCount = entries.length;
   const maskRequired = Boolean(config.mask?.required ?? true);
   if (unmasked.length && maskRequired && !reason) {
-    throw new Error(`有 ${unmasked.length} 張圖片沒有有效的遮罩紀錄，不能封存：\n  ${unmasked.slice(0, 20).join('\n  ')}\n請以 node bdd.mjs mask-evidence 套用或登記遮罩`);
+    throw new Error(`有 ${unmasked.length} 張圖片沒有有效的遮罩紀錄，不能封存：\n  ${unmasked.slice(0, 20).join('\n  ')}\n請以 bdd mask-evidence 套用或登記遮罩`);
   }
   const commit = options.commit || last?.head;
   if (typeof commit !== 'string' || !commit) throw new Error('verification.json 沒有任何輪次的 head，請以 --commit 指定受測 SHA');
@@ -105,7 +105,7 @@ export async function archiveCommand(args) {
     const masked = unmasked.length === 0;
     const createdAt = new Date().toISOString();
     const manifest = {
-      schema: 2, tool: 'bdd-local-test/bdd.mjs archive', issue, topic, commit,
+      schema: 2, tool: 'bdd archive', issue, topic, commit,
       features: scenarios.map(s => s.path), createdAt, masked, maskRequired, unmasked,
       unmaskedReason: masked ? null : reason ?? null, flattenedFrom: legacy ? ['evidence.zip'] : [],
       sourceFileCount: fileCount, storedFileCount: plan.stored.length, files: plan.files, webp, rewrittenLinks, aliases: plan.aliases,

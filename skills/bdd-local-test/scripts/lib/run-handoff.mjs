@@ -10,7 +10,7 @@ import { acceptBrief, batchTickets, confirmTicket, engineeringIds, markSent, ord
 const phases = ['planning', 'browserStart', 'route', 'login', 'restore', 'evidence', 'report', 'engineering', 'uiAction', 'apiAction', 'dbAction'];
 const operations = new Set(['engineering', 'uiAction', 'apiAction', 'dbAction']);
 /** 限用不含路徑與業務內容的短代碼。 */
-const validCode = value => typeof value === 'string' && /^[A-Za-z0-9_.-]{1,96}$/.test(value);
+export const validCode = value => typeof value === 'string' && /^[A-Za-z0-9_.-]{1,96}$/.test(value);
 
 /** 固定輪次、組別與嘗試次數的目錄，不直接拼接外部代碼。 */
 function folder({ runId, groupId, attempt }) {
@@ -33,6 +33,16 @@ function identity(dir) {
   const meta = read(dir, 'dispatch.json');
   if (meta.version !== 1 || path.basename(dir) !== folder(meta) || !Number.isFinite(timestamp(meta.at))) throw Error('派工原件不符');
   return meta;
+}
+
+/** 工作端只能替實際持有的這一輪留下工具計時，批次預覽不建立任何事件。 */
+export function checkWorkerRun(runId, groupId, attempt) {
+  const dir = process.env.BDD_HANDOFF_DIR;
+  if (!dir) return;
+  const worker = identity(dir);
+  if (worker.runId !== runId || (groupId !== undefined && (worker.groupId !== groupId || worker.attempt !== attempt))) {
+    throw Error('工作端與本輪或組別不符');
+  }
 }
 
 /** 每次操作獨立存檔，避免跨程序覆寫。計時失敗不影響業務操作。 */
@@ -234,19 +244,25 @@ export function handoffCommand(args) {
     return 0;
   }
   if (values.group !== undefined || values.attempt !== undefined) throw Error('組別與次數只用於派工');
+  const groups = readHandoffs(root, runId);
+  if (!groups.length) throw Error('查無本輪派工');
+  console.log(JSON.stringify({ runId, groups }));
+  return 0;
+}
+
+/** 唯讀彙整各組交接，可在篩選前核對派工原件並記下相對目錄。 */
+export function readHandoffs(root, runId, checkDispatch) {
   const groups = [];
   for (const name of fs.readdirSync(root).sort()) {
     if (!/^handoff-[a-f0-9]{64}$/.test(name)) continue;
     const dir = path.join(root, name);
     const meta = identity(dir);
+    checkDispatch?.(meta, name);
     if (meta.runId !== runId) continue;
     const files = fs.readdirSync(dir);
     const events = files.filter(file => file.startsWith('event-')).map(file => read(dir, file));
     groups.push(summarizeWorker(meta, events, files.includes('sent.json') ? read(dir, 'sent.json') : null,
       files.includes('received.json') ? read(dir, 'received.json') : null));
   }
-  if (!groups.length) throw Error('查無本輪派工');
-  groups.sort((a, b) => (b.dispatchToFirstMs ?? -1) - (a.dispatchToFirstMs ?? -1));
-  console.log(JSON.stringify({ runId, groups }));
-  return 0;
+  return groups.sort((a, b) => (b.dispatchToFirstMs ?? -1) - (a.dispatchToFirstMs ?? -1));
 }

@@ -1,10 +1,12 @@
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { pipeline } from 'node:stream/promises';
 import { createInterface } from 'node:readline';
 import { commit, fullCommitId, readStatus, repoRoot } from './git-changes.mjs';
+import { childEnvironment } from './child-environment.mjs';
 
 const gitText = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
@@ -13,17 +15,26 @@ function command(root, args) {
     '-c', 'core.quotepath=false', '-c', 'i18n.logOutputEncoding=UTF-8', ...args];
 }
 
+/** 在不帶批次憑證的環境核對 Git 原件。 */
 export function git(root, args, allowed = [0], input) {
   const result = spawnSync('git', command(root, args), {
-    input, windowsHide: true, maxBuffer: 64 * 1024 * 1024,
+    input, windowsHide: true, env: childEnvironment(), maxBuffer: 64 * 1024 * 1024,
   });
   if (result.error) throw result.error;
-  if (!allowed.includes(result.status)) throw new Error(result.stderr.toString('utf8').trim() || 'git ' + args[0] + ' failed');
+  if (!allowed.includes(result.status)) {
+    const message = result.stderr.toString('utf8').trim();
+    // Git 的設定錯誤可能引述整段網址或 refspec。
+    if (args[0] === 'remote' || args[0] === 'config') {
+      throw new Error(/invalid refspec/i.test(message) ? 'Git 遠端設定無效（invalid refspec）' : '無法查詢 Git 遠端設定');
+    }
+    throw new Error(message || 'git ' + args[0] + ' failed');
+  }
   if (result.status !== 0) return null;
   try { return gitText.decode(result.stdout); }
   catch { throw new Error('Invalid UTF-8 in git ' + args[0] + ' output'); }
 }
 
+/** 查證工作樹與提交識別，擷取快照時一併詢問實際索引位置。 */
 export function probeCheckoutMetadata(repo, treeCommit, baseRef, testedRef) {
   // Peel ordinary refs with HEAD. Revision-set expressions retain their individual reader.
   const ordinary = ref => ref && ref !== 'HEAD' && !ref.includes('..') &&
@@ -34,11 +45,12 @@ export function probeCheckoutMetadata(repo, treeCommit, baseRef, testedRef) {
   const args = ['rev-parse', '--revs-only', '--show-toplevel', 'HEAD^{commit}',
     ...(treeCommit ? [treeCommit + '^{tree}'] : []), ...(includeBase ? [baseRef + '^{commit}'] : []),
     ...(includeTested ? [testedRef + '^{commit}'] : []),
-    '--symbolic-full-name', 'HEAD', '--'];
-  const probe = spawnSync('git', command(repo, args), { encoding: 'utf8', windowsHide: true });
+    ...(treeCommit ? ['--git-path', 'index'] : []), '--symbolic-full-name', 'HEAD', '--'];
+  const probe = spawnSync('git', command(repo, args), { encoding: 'utf8', windowsHide: true, env: childEnvironment() });
   if (probe.status === 0) {
     const fields = probe.stdout.trimEnd().split(/\r?\n/);
     const ref = fields.pop();
+    const indexPath = treeCommit ? fields.pop() : undefined;
     const testedHead = includeTested ? fields.pop() : null;
     const base = includeBase ? fields.pop() : null;
     const [root, head, tree] = fields;
@@ -47,7 +59,8 @@ export function probeCheckoutMetadata(repo, treeCommit, baseRef, testedRef) {
         (!includeTested || fullCommitId.test(testedHead ?? '')) &&
         (ref === 'HEAD' || ref.startsWith('refs/heads/'))) {
       return { root: path.resolve(root), head, branch: ref === 'HEAD' ? '' : ref.slice('refs/heads/'.length).trim(),
-        ...(treeCommit === head && { tree }), ...(includeBase && { base }), ...(includeTested && { testedHead }) };
+        ...(treeCommit === head && { tree }), ...(includeBase && { base }), ...(includeTested && { testedHead }),
+        ...(treeCommit === head && path.isAbsolute(indexPath) && { indexPath: path.resolve(indexPath) }) };
     }
   }
   return null;
@@ -67,15 +80,12 @@ export function checkoutMetadata(repo, { forWorktreeSnapshot = false, baseRef, t
   return { root, head: commit(root, 'HEAD'), branch: git(root, ['branch', '--show-current']).trim() };
 }
 
-function configuredFetchUrl(root) {
-  // Use NUL-delimited values. The human-readable remote -v format is ambiguous for multiline URLs.
-  let config;
-  try {
-    config = git(root, ['config', '--null', '--show-scope', '--get-regexp',
-      '^(core\\.repositoryformatversion|remote\\..*|url\\..*\\.(push)?insteadof)$'], [0, 1, 128, 129]);
-  } catch (error) {
-    if (error.code !== 'ENOBUFS') throw error;
-  }
+// 用 NUL 分隔設定值，避免多行網址混入下一筆遠端設定。
+const remoteConfig = ['config', '--null', '--show-scope', '--get-regexp',
+  '^(core\\.repositoryformatversion|remote\\..*|url\\..*\\.(push)?insteadof)$'];
+
+/** 解析單次 Git 設定，遇複雜或不完整的規則交回 Git 判斷。 */
+function configuredFetchUrl(root, config) {
   if (!config) return null;
   const fields = config.split('\0');
   const remotes = new Map();
@@ -144,24 +154,75 @@ export function normalizedRemoteUrl(value) {
   return url.replace(/^([^/@:]+@)?(\[[^\]]+\]|[\w.-]+):/, (_, user = '', host) => user + host.toLowerCase() + ':');
 }
 
-export function sameRemoteUrl(current, recorded) {
-  return current === recorded || normalizedRemoteUrl(current) === normalizedRemoteUrl(recorded);
+const remoteFingerprintPrefix = 'bdd-remote-sha256:';
+
+/** 含登入資料、查詢或片段的遠端只留下完整識別指紋。保留一般 SSH 使用者與本機路徑。 */
+export function safeRemoteUrl(value) {
+  const remote = value.trim();
+  // 例如 Windows 沙箱目錄中的 # 是檔名的一部分。file: URL 仍要按網址規則判斷。
+  if (path.isAbsolute(remote) && !remote.includes('://')) return value;
+  const suffix = remote.search(/[?#]/);
+  const plainSsh = /^(?:ssh|git\+ssh|ssh\+git):\/\/[^:/@%?#\s]+@[^@]+$/i.test(remote);
+  const privateUser = !plainSsh && /(?:https?:[\\/]{0,2}|:\/\/)[^/?#]*@/i.test(remote);
+  const privateScp = /^[^/:@\s]+:[^/@]*@[^/]+:/.test(remote);
+  if (!privateUser && !privateScp && (suffix < 0 || suffix === remote.length - 1)) return value;
+  // 只正規化儲存庫部分，查詢及片段末端的 .git 或斜線也屬於識別內容。
+  const identity = suffix < 0 ? normalizedRemoteUrl(remote) :
+    normalizedRemoteUrl(remote.slice(0, suffix)) + remote.slice(suffix);
+  return remoteFingerprintPrefix + createHash('sha256').update(identity).digest('hex');
 }
 
-export function repoIdentity(root) {
+/** 舊版原始網址及新版指紋以相同規則比較，指紋不適用路徑別名。 */
+export function sameRemoteUrl(current, recorded) {
+  if (current === recorded) return true;
+  const a = safeRemoteUrl(current), b = safeRemoteUrl(recorded);
+  if (a.startsWith(remoteFingerprintPrefix) || b.startsWith(remoteFingerprintPrefix)) return a === b;
+  return normalizedRemoteUrl(a) === normalizedRemoteUrl(b);
+}
+
+/** 先完成 Git 遠端選擇及 insteadOf 展開，再產生可安全寫入證據的儲存庫識別。 */
+function identityFromConfig(root, config) {
   const name = path.basename(root);
-  const url = configuredFetchUrl(root);
-  if (url !== null) return { name, url };
-  // Let Git resolve nonstandard remote settings and retain its diagnostics.
-  const remotes = git(root, ['remote']).trim().split(/\r?\n/).filter(Boolean);
-  const remote = remotes.includes('origin') ? 'origin' : remotes[0];
-  return { name, url: remote ? git(root, ['remote', 'get-url', '--', remote]).trim() : '' };
+  let url = configuredFetchUrl(root, config);
+  if (url === null) {
+    const remotes = git(root, ['remote']).trim().split(/\r?\n/).filter(Boolean);
+    const remote = remotes.includes('origin') ? 'origin' : remotes[0];
+    url = remote ? git(root, ['remote', 'get-url', '--', remote]).trim() : '';
+  }
+  if (url.startsWith(remoteFingerprintPrefix)) throw new Error('Git 遠端網址不可使用保留的指紋前綴');
+  return { name, url: safeRemoteUrl(url) };
+}
+
+/** 同步讀取目前儲存庫的遠端設定及識別。 */
+export function repoIdentity(root) {
+  let config;
+  try { config = git(root, remoteConfig, [0, 1, 128, 129]); }
+  catch (error) { if (error.code !== 'ENOBUFS') throw error; }
+  return identityFromConfig(root, config);
+}
+
+/** 存證時與固定版本的檔案查詢並行。不可將含遠端網址的原始錯誤傳給呼叫端。 */
+export async function recordRepoIdentity(root) {
+  const { error, stdout } = await new Promise(resolve => {
+    execFile('git', command(root, remoteConfig), {
+      encoding: 'buffer', windowsHide: true, env: childEnvironment(), maxBuffer: 64 * 1024 * 1024,
+    }, (error, stdout) => resolve({ error, stdout }));
+  });
+  if (error) {
+    if (![1, 128, 129, 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'].includes(error.code)) throw new Error('無法查詢 Git 遠端設定');
+    return identityFromConfig(root, null);
+  }
+  let config;
+  try { config = gitText.decode(stdout); }
+  catch { throw new Error('Invalid UTF-8 in git config output'); }
+  return identityFromConfig(root, config);
 }
 
 // Feed complete commit diffs directly into Git. Large binary patches never enter JS memory.
 async function patchIds(root, shas) {
   if (!shas.length) return new Map();
-  const child = args => spawn('git', command(root, args), { windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] });
+  /** 串流核對紀錄時採用相同的憑證隔離。 */
+  const child = args => spawn('git', command(root, args), { windowsHide: true, env: childEnvironment(), stdio: ['pipe', 'pipe', 'inherit'] });
   // Fingerprint the stored change independently of presentation settings or external text converters.
   // Binary patch IDs include the displayed blob IDs. Use Git's default abbreviation
   // so existing verification records keep matching when core.abbrev is customized.

@@ -12,7 +12,7 @@
 - **整單或無單號**依[整單與模組](quality-gate-issue.md)選測。檢視計畫用下式，預覽寫到 Git 已忽略目錄或工作區外的新檔，依回執[選讀缺口或受派項目](quality-plan-preview.md)。
 
 ```sh
-node "<skill 目錄>/scripts/bdd.mjs" quality-plan --repo <工作區> --base <基準> --review-risk MEDIUM --review-reason "<局部影響依據>" --static-passed --impact-complete --preview-output "<新預覽檔>" --brief
+bdd quality-plan --repo <工作區> --base <基準> --review-risk MEDIUM --review-reason "<局部影響依據>" --static-passed --impact-complete --preview-output "<新預覽檔>" --brief
 ```
 
 上例假設局部影響已界定。只有靜態檢查通過才加 `--static-passed`。查完模組依賴、共用程式、route、endpoint、資料表讀寫、已知失敗與工程路徑才加 `--impact-complete`。外溢或相依未確認先列 BLOCKED，範圍外必要回歸記入報告。

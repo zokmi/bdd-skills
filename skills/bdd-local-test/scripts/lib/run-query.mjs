@@ -1,5 +1,10 @@
 import { handoffCommand } from './run-handoff.mjs';
 import { profileCommand } from './run-profile.mjs';
+import { batchCommand } from './run-batch.mjs';
+import { explainCommand } from './run-explain.mjs';
+import { planCommand } from './run-plan.mjs';
+import { finishCommand } from './run-finish.mjs';
+import { scheduleCommand } from './run-schedule.mjs';
 import { scopeChecker, prepareResources } from './run-receipts.mjs';
 import { readRegistry, checkRegistryCursor } from './run-registry.mjs';
 import { timestamp, claimTiming, TimingError, priorityWindow, dispatchOverview, readyReceipt, summarize, timings, reportLine } from './run-insights.mjs';
@@ -114,6 +119,7 @@ function classify(plan, group, entry, snapshot, checkTiming) {
     if (snapshot.structured && summary.resultVersion !== 2) {
       return stop(row, 'unverified', 'result-version', { source: result });
     }
+    entry.submission = summary;
     row.counts = summary.counts;
     if (summary.issues.length) return stop(row, 'unverified', 'check-evidence', {
       source: result, firstIssue: summary.issues[0],
@@ -253,7 +259,8 @@ function hashFile(file) {
   return bytes && digest(bytes);
 }
 
-function loadRun(dir, runId, runningGroup, initialState, requestedGroup) {
+/** 綁定本輪原件與觀察快照。保留原始活動及指定組核准版，供重查就緒條件後比對存證。 */
+export function loadRun(dir, runId, runningGroup, initialState, requestedGroup) {
   const context = {};
   const root = fs.realpathSync.native(dir);
   const files = discover(root);
@@ -286,7 +293,8 @@ function loadRun(dir, runId, runningGroup, initialState, requestedGroup) {
   checkDependencies(ids, records, issues);
   const snapshot = readSnapshot(snapshotFile, plan, ids, Date.now(), context, snapshotBytes, initialState?.snapshot);
   const running = snapshot.groups?.get(runningGroup);
-  if (running?.activity === 'running') running.activity = 'idle';
+  const observedActivity = running?.activity;
+  if (observedActivity === 'running') running.activity = 'idle';
   let reason;
   if (plan.contractVersion !== 3) reason = 'legacy-plan';
   else if (issues.length) reason = 'invalid-dispatch';
@@ -326,10 +334,12 @@ function loadRun(dir, runId, runningGroup, initialState, requestedGroup) {
   }
   const report = { runId, approvedPlanSha256: plan.reference.sha256, groups,
     ...(reason && { issue: reason }), ...(issues.length && { firstIssue: issues[0] }) };
-  return { ...context, root, report, entries, snapshot, verify };
+  const requestedRevision = requestedGroup === undefined ? undefined : plan.groups.find(g => g.groupId === requestedGroup)?.revision;
+  return { ...context, root, plan, report, entries, snapshot, snapshotHash: initial, verify, observedActivity, requestedRevision };
 }
 
-function inspectContext(dir, runId, requestedGroup) {
+/** 載入當次核驗完畢的調度狀態，僅供同步查詢或立即領取。 */
+export function inspectContext(dir, runId, requestedGroup) {
   const context = loadRun(dir, runId, undefined, undefined, requestedGroup);
   const { report } = context;
   const { groups } = report;
@@ -350,10 +360,45 @@ export function inspectRun(dir, runId) {
 }
 
 /** 分流本機耗時、交接、派工狀態與執行權操作。 */
-export function runQuery([action, ...args]) {
+export function runQuery([action, ...args], emit) {
+  if (action === 'pipeline') return import('./run-session.mjs').then(module => module.pipelineCommand(args));
+  if (action === 'session') return import('./run-session.mjs').then(module => module.sessionCommand(args));
+  if (action === '--help' || action === '-h') {
+    console.log([
+      'bdd run <action> --dir DIR --run-id ID',
+      '  plan [--preview]                  核對選測、受測版本、依賴與派工缺口',
+      '  finish [--preview | --apply TOKEN] 核對整輪並產出待審報告草稿',
+      '  finish --group ID --claim-id ID   工作端完成單組並確認釋放',
+      '  session                           同一輪以 JSONL 逐次登記、調度、開始、工程存證與結案',
+      '  pipeline                          共用 CLI 依序調度多輪，每輪獨立驗證及分析',
+      '  prepare --file FILE [-- ...]       準備環境及前置測資',
+      '  execute --file FILE [-- ...]       依序準備並執行 API、UI 批次（預設僅預覽）',
+      '  explain                           整輪耗時、交接、缺口與阻塞',
+      '  batch --file FILE                 同輪唯讀查詢清單',
+      '  schedule --slots N [--preview]    依可用名額與資源預覽派工',
+      '  schedule --slots N --apply TOKEN  依預覽批次領取，工作端仍須 start',
+      '  status, next, resume --preview, timing, summary, report, profile, handoff',
+      '  claim, start, first-operation, begin-write, resolve-write, interrupt, release, finish',
+      'bdd run init',
+    ].join('\n'));
+    return 0;
+  }
+  if (action === 'plan') return planCommand(args, inspectContext, emit);
+  if (action === 'finish' && (args.some(a => /^--(?:preview|apply)(?:=|$)/.test(a)) ||
+      !args.some(a => /^--(?:group|claim-id)(?:=|$)/.test(a)))) return finishCommand(args, inspectContext, emit);
   if (action === 'handoff') return handoffCommand(args);
   if (action === 'profile') return profileCommand(args);
-  if (!['status', 'next', 'resume', 'timing', 'summary', 'report'].includes(action)) return coordinate(action, args, loadRun);
+  if (action === 'schedule') return scheduleCommand(args, inspectContext, loadRun, emit);
+  if (action === 'explain') return explainCommand(args, inspectContext, emit);
+  if (action === 'batch') return batchCommand(args, inspectContext, querySnapshot, parseQueryOptions);
+  if (!['status', 'next', 'resume', 'timing', 'summary', 'report'].includes(action)) return coordinate(action, args, loadRun, emit);
+  const { output, code } = querySnapshot(action, args);
+  console.log(action === 'report' ? output : JSON.stringify(output));
+  return code;
+}
+
+/** 在存取工作樹前驗證唯讀查詢，單次和批次共用同一份參數規則。 */
+export function parseQueryOptions(action, args) {
   const string = { type: 'string' };
   const options = {
     dir: string, 'run-id': string, group: string, role: string, limit: string, resource: string,
@@ -438,19 +483,28 @@ export function runQuery([action, ...args]) {
       values.role === 'worker' && values.group !== undefined)) {
     throw Error('Expected coordinator without --group or worker with one known --group');
   }
-  const context = inspectContext(values.dir, values['run-id'], values.group);
+  return { values, limit, needsLimit, needsOffset, affectedLimit, affectedOffset, resourceType, slowLimit, gapLimit, focus };
+}
+
+/** 批次共用核對過的快照，回傳原始資料讓呼叫端決定輸出格式。 */
+function querySnapshot(action, args, snapshot) {
+  const { values, limit, needsLimit, needsOffset, affectedLimit, affectedOffset, resourceType, slowLimit, gapLimit, focus } =
+    parseQueryOptions(action, args);
+  const context = snapshot ?? inspectContext(values.dir, values['run-id'], values.group);
   const { groups, ...header } = context.report;
+  const code = header.issue ? 1 : 0;
+  if (snapshot && values.group && !groups.some(g => g.groupId === values.group)) {
+    throw Error('Unknown group: ' + values.group);
+  }
   if (action === 'summary') {
-    console.log(JSON.stringify(summarize(context, recovery, {
+    return { code, output: summarize(context, recovery, {
       role: values.role, group: values.group, brief: values.brief, limit,
       gapLimit, needs: values.needs, needsLimit, needsOffset, resource: values.resource, affectedLimit, affectedOffset, owner: values.owner, resourceType, access: values.access,
-    })));
-    return header.issue ? 1 : 0;
+    }) };
   }
   if (action === 'timing' || action === 'report') {
     const timing = timings(context, action === 'report' || values.brief, values.group, values.stats, values.phases, slowLimit);
-    console.log(action === 'report' ? reportLine(timing) : JSON.stringify(timing));
-    return header.issue ? 1 : 0;
+    return { code, output: action === 'report' ? reportLine(timing) : timing };
   }
   const selected = values.group ? groups.filter(g => g.groupId === values.group) : groups;
   if (!selected.length) throw Error('Unknown group: ' + values.group);
@@ -468,12 +522,10 @@ export function runQuery([action, ...args]) {
     const preview = (limit === undefined ? window : window.rows()).map(row => ({
       groupId: row.groupId, attempt: row.attempt, action: recoveryAction(row, header.coordinationEnabled), reason: row.reason,
     }));
-    console.log(JSON.stringify({ ...header, actions, preview, ...(focus && { action: focus, matched: total }), ...(limit !== undefined && { omitted: total - preview.length }) }));
-    return header.issue ? 1 : 0;
+    return { code, output: { ...header, actions, preview, ...(focus && { action: focus, matched: total }), ...(limit !== undefined && { omitted: total - preview.length }) } };
   }
   if (action === 'resume') {
-    console.log(JSON.stringify({ ...header, preview: selected.map(row => recovery(row, header.coordinationEnabled)) }));
-    return header.issue ? 1 : 0;
+    return { code, output: { ...header, preview: selected.map(row => recovery(row, header.coordinationEnabled)) } };
   }
   const { firstReady: first, firstGap, running } = action === 'next' || values.brief ? dispatchOverview(selected) : {};
   const waiting = firstGap ?? running;
@@ -485,14 +537,12 @@ export function runQuery([action, ...args]) {
       groupId: waiting.groupId, attempt: waiting.attempt, owner: waiting.owner, resource: waiting.resource,
     } : undefined;
     const { runId, approvedPlanSha256, issue } = header;
-    console.log(JSON.stringify({ runId, approvedPlanSha256, issue, next, group, action: actionHint,
-      reason: first ? undefined : waiting?.reason ?? 'completed' }));
-    return header.issue ? 1 : 0;
+    return { code, output: { runId, approvedPlanSha256, issue, next, group, action: actionHint,
+      reason: first ? undefined : waiting?.reason ?? 'completed' } };
   }
   const output = action === 'next' ? { next: first ?? null, ...(!first && { reason: waiting?.reason ?? 'completed', group: waiting }) }
     : values.brief ? { firstReady: first?.groupId ?? null,
       firstGap: firstGap ? { groupId: firstGap.groupId, reason: firstGap.reason } : null }
     : { groups: selected };
-  console.log(JSON.stringify({ ...header, ...output }));
-  return header.issue ? 1 : 0;
+  return { code, output: { ...header, ...output } };
 }

@@ -27,7 +27,7 @@
 建立本輪 `evidence/`，從受測 worktree 使用實際操作畫面的具名 Playwright CLI session。隔離測試先完成[路由探測](playwright-session.md#啟動專用-cli-工作階段)。
 
 ```sh
-node "<skill 目錄>/scripts/bdd.mjs" cli-screenshot --session "<本輪 session 名稱>" --filename ".bdd/123-結帳/evidence/R2_IC-05_結帳結果.png" --target "#checkout-result"
+bdd cli-screenshot --session "<本輪 session 名稱>" --filename ".bdd/123-結帳/evidence/R2_IC-05_結帳結果.png" --target "#checkout-result"
 ```
 
 一般取證允許互斥選擇器，至少一項須可見。頂層逗號分項核對，含原先零筆的項目。先固定遮罩節點，再捲動定位目標並量測。節點更換、重排，或截圖前後視窗捲動量、遮罩位置或尺寸改變時，清除暫存、不發布、不重拍。瞬時變化及手動截圖仍須人工複查。設計比對另依[設計指引](design-check.md)要求每項唯一可見。
@@ -49,14 +49,14 @@ playwright-cli -s="<本輪 session 名稱>" run-code "async page => {
 1. 逐張確認帳號名稱、頭像、Email、電話等均已遮蓋，再登記 `--method css`。`masking.json` 記錄當下的 SHA-256，檔案變動後須重新核對。同一批圖片可共用一次登記，但須使用相同方式，且 `--pattern` 只涵蓋該批檔名，例如 `'OR-07_R2_*'`。將回傳的 `marked` 清單與本批檔名核對。
 
    ```sh
-   node "<skill 目錄>/scripts/bdd.mjs" mask-evidence --dir <輸出資料夾> --mark --pattern 'R2_*' --method css
+   bdd mask-evidence --dir <輸出資料夾> --mark --pattern 'R2_*' --method css
    ```
 
 2. 整張畫面確認沒有個資時，可用 `playwright-cli -s=<名稱> screenshot --filename="<本輪證據絕對路徑>.png"` 另存新檔，登記時使用 `--method exempt --note '<理由>'`。同批豁免的理由須適用於每張圖片。有疑慮時按含個資處理。
 3. Windows 上若已有未遮罩的截圖，使用 `mask.rects` 塗色並自動登記。
 
    ```sh
-   node "<skill 目錄>/scripts/bdd.mjs" mask-evidence --dir <輸出資料夾> --apply
+   bdd mask-evidence --dir <輸出資料夾> --apply
    ```
 
    重跑同一批規則時，可加 `--brief`。仍逐檔核對原圖雜湊，`applied` 保留本次實際套用的完整路徑；已登記且內容相同的命中圖片只回傳 `skippedAlreadyMaskedCount`。要列出這些圖片的路徑時使用原命令。

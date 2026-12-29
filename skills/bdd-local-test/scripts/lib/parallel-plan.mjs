@@ -54,7 +54,8 @@ function validate(validateSchema, value, description) {
   }
 }
 
-function checkoutFamilies() {
+/** 依共用 Git 目錄辨識連結工作樹，單次核對只查每個工作樹一次。 */
+export function checkoutFamilies() {
   const commonDirs = new Map();
   return repo => {
     if (!commonDirs.has(repo)) {
@@ -122,8 +123,13 @@ function validateScope(groups, commonDir) {
   }
 }
 
+/** 由已保存的原件讀取整輪計畫。 */
 export function loadApprovedPlan(file) {
-  const bytes = fs.readFileSync(file);
+  return parseApprovedPlan(fs.readFileSync(file), file);
+}
+
+/** 讓尚未發布的選測候選與已保存的計畫共用相同的範圍、版本及雜湊核對。 */
+export function parseApprovedPlan(bytes, file) {
   const plan = parseContractJson(bytes, file);
   validate(approvedPlan, plan, 'approved plan schema');
   const commonDir = checkoutFamilies();

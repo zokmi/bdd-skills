@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { sendHandoff, receiveHandoff, runEngineeringBatch } from '../scripts/lib/run-handoff.mjs';
 
-const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
+const cli = fileURLToPath(new URL('../scripts/cli.mjs', import.meta.url));
 /** 建立只含代碼的兩組派工，不使用真實業務資料。 */
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'batch-'));

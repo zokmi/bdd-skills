@@ -4,7 +4,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { commitInfo, isAncestor, sameRemoteUrl, reachableCommits, repoIdentity, selectedCommitPaths, testedChanges, treeEntriesAt } from '../scripts/lib/verification-git.mjs';
+import { commitInfo, isAncestor, safeRemoteUrl, sameRemoteUrl, reachableCommits, repoIdentity, selectedCommitPaths, testedChanges, treeEntriesAt } from '../scripts/lib/verification-git.mjs';
 import { fixture, localVerification } from './verification-fixture.mjs';
 
 test('tree snapshots preserve own prototype-named paths and first selection order', t => {
@@ -204,6 +204,66 @@ test('empty-range records do not validate diverged histories, including reposito
   await verify(0, '--record', '--base', 'HEAD');
   git('switch', '--quiet', 'diverged');
   assert.equal(run(1, '--check').verdict, 'rerun');
+});
+
+test('本機路徑的井號是檔名，file URL 的片段仍屬敏感資訊', () => {
+  const directory = path.resolve('local#checkout', 'repo.git');
+  assert.equal(safeRemoteUrl(directory), directory);
+  assert.ok(!safeRemoteUrl(pathToFileURL(directory).href + '#fixture-fragment').includes('fixture-fragment'));
+});
+
+test('敏感的遠端網址只保存識別指紋，檢查舊紀錄時不回顯也不重寫原件', async t => {
+  const { git, repo, output } = fixture(t);
+  const verify = localVerification(t, repo, output);
+  const file = path.join(output, 'verification.json');
+  const url = 'https://fixture-owner:fixture-password@EXAMPLE.invalid/Team/Repo.git';
+  git('remote', 'add', 'origin', url);
+  const round = await verify(0, '--record', '--base', 'HEAD');
+  assert.ok(/^bdd-remote-sha256:[a-f0-9]{64}$/.test(round.repo.url));
+  assert.ok(!fs.readFileSync(file, 'utf8').includes('fixture-'));
+  assert.equal((await verify(0, '--check')).verdict, 'current');
+
+  round.repo.url = url;
+  const original = JSON.stringify({ rounds: [round] });
+  fs.writeFileSync(file, original);
+  const legacy = await verify(0, '--check', '--brief');
+  assert.equal(legacy.recorded.repo.url, legacy.current.repo.url);
+  assert.ok(!JSON.stringify(legacy).includes('fixture-'));
+  git('remote', 'set-url', 'origin', 'https://fixture-other@example.invalid/Team/Repo');
+  const mismatch = await verify(1, '--check');
+  assert.equal(mismatch.verdict, 'rerun');
+  assert.notEqual(mismatch.recorded.repo.url, mismatch.current.repo.url);
+  assert.ok(!JSON.stringify(mismatch).includes('fixture-'));
+  await assert.rejects(verify(0, '--record', '--base', 'HEAD'),
+    error => /遠端網址/.test(error.message) && !error.message.includes('fixture-'));
+  assert.equal(fs.readFileSync(file, 'utf8'), original);
+  assert.equal(fs.existsSync(file + '.lock'), false);
+});
+
+test('insteadOf 合成與 Git get-url 回退皆保護憑證並區分查詢或片段', t => {
+  const { git, repo } = fixture(t);
+  git('remote', 'add', 'origin', 'lab:Team/Repo.git');
+  git('config', 'url.https://fixture-account@example.invalid/.insteadOf', 'lab:');
+  const rewritten = repoIdentity(repo).url;
+  assert.ok(/^bdd-remote-sha256:[a-f0-9]{64}$/.test(rewritten));
+  git('config', 'remote.origin.fetch', '+refs/heads/main:refs/remotes/origin/main');
+  assert.equal(repoIdentity(repo).url, rewritten);
+  const fingerprints = new Set([rewritten]);
+  for (const remote of ['https://example.invalid/Team/Repo?fixture-query',
+    'https://example.invalid/Team/Repo?fixture-query.git', 'https://example.invalid/Team/Repo#fixture-fragment',
+    'ssh://User:fixture-password@example.invalid/Team/Repo', 'http://fixture-account@example.invalid/Team/Repo']) {
+    git('remote', 'set-url', 'origin', remote);
+    const actual = repoIdentity(repo).url;
+    assert.ok(/^bdd-remote-sha256:[a-f0-9]{64}$/.test(actual));
+    assert.equal(fingerprints.has(actual), false);
+    fingerprints.add(actual);
+  }
+  for (const remote of ['ssh://User@example.invalid/Team/Repo', 'User@host:Team/Repo.git']) {
+    git('remote', 'set-url', 'origin', remote);
+    assert.equal(repoIdentity(repo).url, remote);
+  }
+  git('config', 'remote.origin.fetch', 'invalid https://fixture-account@example.invalid');
+  assert.throws(() => repoIdentity(repo), error => !error.message.includes('fixture-account'));
 });
 
 test('same HEAD still requires the same remote repository path and account', async t => {

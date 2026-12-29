@@ -14,7 +14,7 @@ import { qualityPlan } from '../scripts/lib/quality-plan.mjs';
 import { validateBatchScope } from '../scripts/lib/approved-batch.mjs';
 import { approvedRepoKey, compareApprovedPlan, loadApprovedPlan, parallelPlan } from '../scripts/lib/parallel-plan.mjs';
 
-const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
+const cli = fileURLToPath(new URL('../scripts/cli.mjs', import.meta.url));
 const example = contractExample('assignment');
 const writeJson = (file, value) => fs.writeFileSync(file, '\uFEFF' + JSON.stringify(value));
 const planReference = file => ({ path: file, sha256: createHash('sha256').update(fs.readFileSync(file)).digest('hex') });

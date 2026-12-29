@@ -66,7 +66,7 @@ test('brief inventory uses one read per path, keeps tenant counts and hides indi
   log.mock.restore();
   const bad = path.join(dir, 'bad');
   fs.writeFileSync(bad, 'sensitive-fixture');
-  const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
+  const cli = fileURLToPath(new URL('../scripts/cli.mjs', import.meta.url));
   const run = spawnSync(process.execPath, [cli, 'fixture-summary', '--file', file, '--file', bad], { encoding: 'utf8' });
   assert.equal(run.status, 2);
   assert.equal(run.stdout, '');

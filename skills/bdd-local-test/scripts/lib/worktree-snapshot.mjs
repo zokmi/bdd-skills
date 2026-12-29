@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { childEnvironment } from './child-environment.mjs';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -79,15 +80,24 @@ function productStatus(repo, head, records, status = readStatus(repo), expectedF
   return { files, removed, indexEntries, trackedOutputs, addedOutputs };
 }
 
-// Build from HEAD with a private index. Only paths visible to Git in the tested
-// worktree are staged, and BDD outputs are removed even when previously tracked.
+/** 僅在連結工作樹仍指向同一 Git 目錄時沿用本次查得的絕對路徑，特殊設定重新交由 Git 解析。 */
+function worktreeIndexPath(repo, indexPath) {
+  if (!process.env.GIT_INDEX_FILE && !process.env.GIT_DIR && !process.env.GIT_COMMON_DIR) {
+    const dotGit = path.join(repo, '.git');
+    const entry = fs.lstatSync(dotGit, { throwIfNoEntry: false });
+    if (entry?.isDirectory()) return path.join(dotGit, 'index');
+    if (indexPath && entry?.isFile() && entry.size <= 4096) {
+      const match = /^gitdir: ([^\r\n]+)\r?\n?$/.exec(fs.readFileSync(dotGit, 'utf8'));
+      if (match && !match[1].includes('\ufffd') && path.resolve(repo, match[1], 'index') === indexPath) return indexPath;
+    }
+  }
+  return path.resolve(repo, git(repo, ['rev-parse', '--git-path', 'index']).replace(process.platform === 'win32' ? /\r?\n$/ : /\n$/, ''));
+}
+
+/** 使用隔離的 Git 索引建立受測工作樹快照，只納入 Git 可見的檔案並排除 BDD 產出。 */
 function worktreeTree(repo, head, dir, checkout, willConfirmCleanRevision) {
   const records = recordPaths(dir);
-  const dotGit = path.join(repo, '.git');
-  const ordinary = !process.env.GIT_INDEX_FILE && !process.env.GIT_DIR && !process.env.GIT_COMMON_DIR &&
-    fs.lstatSync(dotGit, { throwIfNoEntry: false })?.isDirectory();
-  const indexPath = ordinary ? path.join(dotGit, 'index') :
-    path.resolve(repo, git(repo, ['rev-parse', '--git-path', 'index']).replace(process.platform === 'win32' ? /\r?\n$/ : /\n$/, ''));
+  const indexPath = worktreeIndexPath(repo, checkout?.indexPath);
   const statIndex = () => fs.statSync(indexPath, { bigint: true, throwIfNoEntry: false });
   const beforeIndex = statIndex();
   // status intentionally hides these paths. A clean tree shortcut could otherwise
@@ -119,7 +129,8 @@ function worktreeTree(repo, head, dir, checkout, willConfirmCleanRevision) {
     tree = checkout?.tree ?? git(repo, ['rev-parse', head + '^{tree}']).trim();
   } else {
     const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-worktree-index-'));
-    const env = { ...process.env, GIT_INDEX_FILE: path.join(temporary, 'index') };
+    const env = { ...childEnvironment(), GIT_INDEX_FILE: path.join(temporary, 'index') };
+    /** 只使用本次拋棄式索引保存受測檔案。 */
     const index = (args, paths) => execFileSync('git', [
       '-C', repo, '--literal-pathspecs', '-c', 'core.splitIndex=false', '-c', 'core.fsmonitor=false',
       '-c', 'core.untrackedCache=false', '-c', 'core.hooksPath=' + temporary, ...args,

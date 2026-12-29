@@ -7,7 +7,7 @@
 3. 在受信任工作區執行，從 stdin 傳 JSON。參數取自原派工，勿從待驗回執反推。未授權寫檔時可直接用管線。
 
 ```sh
-node "<skill 目錄>/scripts/bdd.mjs" review-check --repo "<工作區>" --subject "<固定原件>" --run-id R1 --gate execution-scope --attempt 1
+bdd review-check --repo "<工作區>" --subject "<固定原件>" --run-id R1 --gate execution-scope --attempt 1
 ```
 
 僅 valid、eligibleToProceed 皆 true 且已人工核實獨立性、條號、原件、因果與授權才放行。exit 0 含合法失敗回執，1 退補，2 查輸入及環境。主代理只交 verdict、counts、nextAction、原件位置，需修正才讀對應 findingId。舊 --version 模式不產生放行許可。

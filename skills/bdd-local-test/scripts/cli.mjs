@@ -1,8 +1,21 @@
+#!/usr/bin/env node
 import { isCliEntry } from './lib/cli-entry.mjs';
+
+const commands = 'run, env prepare, fixture batch, ui batch, api batch, fixture-summary, fixture-memory, modules, scenario-gaps, record-observations, assess-assertions, quality-plan, verification, verification-round, parallel-plan, parallel-summary, gitignore, loopback-slot, prepare-worktree-cli, stop-slot-services, cli-session, cli-probe, cli-screenshot, project-ui, test-account, auth-state, archive, archive-index, recompress, prune, extract, mask-evidence, or review-check';
 
 /** 依子命令延遲載入對應功能。 */
 async function dispatch(command, args) {
   switch (command) {
+    case 'env': {
+      const { envCommand } = await import('./lib/env-prepare.mjs');
+      return envCommand(args);
+    }
+    case 'fixture':
+    case 'ui':
+    case 'api': {
+      const { workflowCommand } = await import('./lib/workflow-cli.mjs');
+      return workflowCommand(command, args);
+    }
     case 'review-check': {
       const { reviewCheck } = await import('./lib/review-check.mjs');
       return reviewCheck(args);
@@ -12,6 +25,10 @@ async function dispatch(command, args) {
       return authStateCommand(args);
     }
     case 'run': {
+      if (['prepare', 'execute'].includes(args[0])) {
+        const { workflowCommand } = await import('./lib/workflow-cli.mjs');
+        return workflowCommand(command, args);
+      }
       const { runQuery } = await import('./lib/run-query.mjs');
       return runQuery(args);
     }
@@ -138,14 +155,25 @@ async function dispatch(command, args) {
       return 0;
     }
     default:
-      throw new Error('Expected an internal BDD command: run, fixture-summary, fixture-memory, modules, scenario-gaps, record-observations, assess-assertions, quality-plan, verification, verification-round, parallel-plan, parallel-summary, gitignore, loopback-slot, prepare-worktree-cli, stop-slot-services, cli-session, cli-probe, cli-screenshot, project-ui, test-account, auth-state, archive, archive-index, recompress, prune, extract, mask-evidence, or review-check.');
+      throw new Error('Expected a BDD command: ' + commands);
   }
 }
 
 /** 執行共用 CLI，啟用交接記錄時只量測操作，不保留命令參數。 */
 export async function runCli([command, ...args]) {
   try {
-    if (process.env.BDD_HANDOFF_DIR && !(command === 'run' && ['handoff', 'profile'].includes(args[0]))) {
+    if (command === '--version' || command === '-v') {
+      const { readFileSync } = await import('node:fs');
+      console.log(JSON.parse(readFileSync(new URL('../../../plugin.json', import.meta.url), 'utf8')).version);
+      return;
+    }
+    if (command === '--help' || command === '-h') {
+      console.log('bdd <command> [options]\n' + commands);
+      return;
+    }
+    const workflow = ['fixture', 'api', 'ui'].includes(command) ||
+      (command === 'run' && ['prepare', 'execute'].includes(args[0]));
+    if (!workflow && process.env.BDD_HANDOFF_DIR && !(command === 'run' && ['handoff', 'profile', 'batch', 'explain', 'schedule'].includes(args[0]))) {
       const from = new Date().toISOString();
       const { workerCommand } = await import('./lib/run-handoff.mjs');
       process.exitCode = await workerCommand(command, args, () => dispatch(command, args), from);
@@ -156,7 +184,7 @@ export async function runCli([command, ...args]) {
     const output = command === 'gitignore' ? console.log : console.error;
     const payload = command === 'cli-session' ? { status: 'blocked', error: error.message } : { error: error.message };
     output(JSON.stringify(payload));
-    process.exitCode = ['run', 'fixture-summary', 'gitignore', 'modules', 'scenario-gaps', 'record-observations', 'assess-assertions', 'verification', 'verification-round', 'parallel-plan', 'parallel-summary', 'stop-slot-services'].includes(command) ? 2 : 1;
+    process.exitCode = ['run', 'fixture', 'ui', 'api', 'fixture-summary', 'gitignore', 'modules', 'scenario-gaps', 'record-observations', 'assess-assertions', 'verification', 'verification-round', 'parallel-plan', 'parallel-summary', 'stop-slot-services'].includes(command) ? 2 : 1;
   }
 }
 

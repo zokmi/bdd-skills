@@ -7,7 +7,7 @@ import { hasEngineeringCoverage } from './engineering-checks.mjs';
 import { commit, fullCommitId, repoRoot } from './git-changes.mjs';
 import { readGitBlob, readGitBlobs } from './git-blobs.mjs';
 import { checkScenarioIds, readDeclaredScenarioIds } from './module-index.mjs';
-import { git, repoIdentity, sameRemoteUrl, treeEntriesAt } from './verification-git.mjs';
+import { git, repoIdentity, safeRemoteUrl, sameRemoteUrl, treeEntriesAt } from './verification-git.mjs';
 import { parseContract, parseContractJson, readContract } from './parallel-contracts.mjs';
 import {
   approvedRepoKey, approvedScenarioKey as scenarioKey, checkPlanBeforePublication, compareApprovedPlan,
@@ -98,6 +98,7 @@ function summaryGitQueries() {
   };
 }
 
+/** 核對受測版本與環境，拒絕可能讓敏感遠端網址進入彙總報告的舊紀錄。 */
 function verificationRound(root, a, r, repo, approvedRevision, queries) {
   if (!r.verification) throw new Error('Missing verification reference');
   const verificationFile = artifact(root, r.verification.path);
@@ -106,6 +107,9 @@ function verificationRound(root, a, r, repo, approvedRevision, queries) {
   const round = verification.rounds[r.verification.roundIndex];
   if (!round) throw new Error('Invalid verification roundIndex');
   if (!round.repo || typeof round.head !== 'string' || !round.head) throw new Error('Incomplete verification version');
+  if (typeof round.repo.url !== 'string' || safeRemoteUrl(round.repo.url) !== round.repo.url) {
+    throw new Error('Invalid or sensitive repository URL in verification');
+  }
   if (!Array.isArray(round.dirtyPaths) || !Array.isArray(round.scenarios) ||
       !round.result || typeof round.result !== 'object' || Array.isArray(round.result)) {
     throw new Error('Incomplete verification round structure');

@@ -565,6 +565,27 @@ test('管線尊重環境及全域等待，無法驗證設定也不啟動',async 
   assert.deepEqual(f.events,[]);
 });
 
+test('動態管線保留每段的逾時額度，錯誤額度不得派送或改變一般命令', async t => {
+  const f = pipelineFixture(t);
+  const s = await openResidentSession(f.session, { ...f, contextPipeline: true });
+  const timers = [];
+  try {
+    const schedule = globalThis.setTimeout;
+    t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => {
+      timers.push(ms);
+      return schedule(fn, ms, ...args);
+    });
+    for (const units of [0, 1.5, 9, Infinity, '4']) await assert.rejects(s.runCode('bad', units), /操作數/);
+    await assert.rejects(s.run('run-code', 'bad', 2));
+    const pids = [];
+    for (const units of [1, 4, 8]) pids.push((await s.runCode('ok', units)).result[0]);
+    assert.deepEqual(pids, Array(3).fill(s.metrics.clientPid));
+    assert.equal(s.metrics.runCodeCount, 3);
+  } finally { await s.close(); }
+  assert.deepEqual(timers.filter(ms => ms >= 90000), [90000, 360000, 720000, 90000]);
+  assert.deepEqual(f.events, []);
+});
+
 test('管線只設定專用子程序並逐次核對回執，計時不含命令內容',async t=>{
   const f=pipelineFixture(t);
   const prior=process.env.PLAYWRIGHT_MCP_TIMEOUT_SETTLE;

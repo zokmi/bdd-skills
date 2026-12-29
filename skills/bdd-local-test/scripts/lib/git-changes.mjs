@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { childEnvironment } from './child-environment.mjs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 
@@ -6,9 +7,10 @@ export const fullCommitId = /^(?:[a-f\d]{40}|[a-f\d]{64})$/i;
 const emptyBlobIds = new Set(['sha1', 'sha256'].map(algo => createHash(algo).update('blob 0\0').digest('hex')));
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
+/** 只在指定專案執行查詢，隔離工作端的批次憑證。 */
 function git(repo, ...args) {
   return utf8.decode(execFileSync('git', ['-C', repo, '--no-optional-locks', ...args], {
-    stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, maxBuffer: 64 * 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: childEnvironment(), maxBuffer: 64 * 1024 * 1024,
   }));
 }
 
@@ -21,11 +23,12 @@ export function repoRoot(repo) {
   return path.resolve(root.replace(process.platform === 'win32' ? /\r?\n$/ : /\n$/, ''));
 }
 
+/** 不觸發檔案監控，讀取待核對的工作樹狀態。 */
 export function readStatus(repo) {
   const raw = execFileSync('git', ['-C', repo, '--no-optional-locks', '-c', 'core.fsmonitor=false',
     'status', '--porcelain=v2', '-z', '--branch', '--no-ahead-behind', '--no-renames',
     '--ignore-submodules=none', '--untracked-files=all'], {
-    windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024,
+    windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: childEnvironment(), maxBuffer: 64 * 1024 * 1024,
   });
   // A lossy filename decode could bind a different path in the working tree.
   const text = new TextDecoder('utf-8', { fatal: true }).decode(raw);

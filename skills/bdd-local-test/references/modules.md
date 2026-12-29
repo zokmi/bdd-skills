@@ -32,7 +32,7 @@ removed:
 
 ## 編號
 
-- 新增用 `node bdd.mjs modules --next-id --module <模組>` 取現有與已刪編號的最大號加一。修改沿用原號，刪除登記 `removed`，用過的號碼不得重用。
+- 新增用 `bdd modules --next-id --module <模組>` 取現有與已刪編號的最大號加一。修改沿用原號，刪除登記 `removed`，用過的號碼不得重用。
 - 依[情境標籤](feature-guide.md#情境標籤)標註。業務規則與畫面流程可在同一 Feature 分寫，工單追溯留在模組與驗證紀錄。
 
 ## 檢查

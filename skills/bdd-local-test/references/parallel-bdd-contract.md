@@ -13,7 +13,7 @@
 在受測環境以本輪清單執行，每組只傳採用的 attempt，重複 `--assignment` 覆蓋全組。
 
 ```sh
-node "<skill 目錄>/scripts/bdd.mjs" parallel-plan --brief --plan "<本輪>/approved-plan.json" --assignment "<組>/coordination/attempt-1/assignment.json"
+bdd parallel-plan --brief --plan "<本輪>/approved-plan.json" --assignment "<組>/coordination/attempt-1/assignment.json"
 ```
 
 工作區版本核對完成、結束碼 0、issueCount 為 0 且 approvedPlan.sha256 符合 PASS 紀錄，才依[批次與相依順序](parallel-scheduling.md)派工。結束碼 1 先查 firstIssue，需全部 issues 才去掉 --brief 重查。2 查 stderr。Windows 可[還原回執](parallel-dispatch-receipt.md)。

@@ -7,7 +7,7 @@
 ZIP 首層是輸出資料夾，`bdd-manifest.json` 列各檔 SHA-256、大小、aliases、受測 commit 與遮罩狀態。系統解壓可讀報告與所有去重後的截圖。要還原 aliases 並接續驗證，使用下列命令。
 
 ```bash
-node "<skill 目錄>/scripts/bdd.mjs" extract --archive <zip> --to <repo>/.bdd
+bdd extract --archive <zip> --to <repo>/.bdd
 ```
 
 同名同內容略過，內容不同即停止。工具省略 manifest，還原後可接續下一輪及再次封存。
@@ -17,7 +17,7 @@ node "<skill 目錄>/scripts/bdd.mjs" extract --archive <zip> --to <repo>/.bdd
 1.3.0 以前或封存時缺 Pillow 的 PNG 可事後轉無損 WebP。轉檔需 Pillow 13.0.0 以上穩定版，發版測試用鎖定版本與雜湊的 wheel。只接受實際格式與副檔名相符的單幀 PNG、JPEG、BMP，最多 3,200 萬像素。
 
 ```bash
-node "<skill 目錄>/scripts/bdd.mjs" recompress --archive <zip>
+bdd recompress --archive <zip>
 ```
 
 | 對象 | 轉檔後如何核對 |
@@ -36,6 +36,6 @@ node "<skill 目錄>/scripts/bdd.mjs" recompress --archive <zip>
 
 - **舊 ZIP 無 manifest**　如主 checkout 的 `.claude/bdd-archives/*.zip`，原檔匯入 `<單號>/legacy/`，免重新打包，SHA-256 不變。issue 上已有相同檔案才登記 `uploaded-verified`。
   ```bash
-  node "<skill 目錄>/scripts/bdd.mjs" archive-index --import --archive <舊 zip> --repo . --issue <單號> --topic <輸出資料夾名> --commit <短 SHA> --note "<來源說明>" --move
+  bdd archive-index --import --archive <舊 zip> --repo . --issue <單號> --topic <輸出資料夾名> --commit <短 SHA> --note "<來源說明>" --move
   ```
 - **舊工作區有 `evidence/` 或 `evidence.zip`**　將 `.bdd/<單號-主題>/` 依一般流程封存。舊截圖無遮罩登記且不會上傳時，才用 `--allow-unmasked-reason "<理由>"`，manifest 記未遮罩清單與理由。此封存不可上傳 issue。用 `prune --allow-local-only` 清理後，本機封存庫為唯一完整副本。

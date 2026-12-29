@@ -356,7 +356,7 @@ test('archive inventory checks mandatory root files using their existing directo
     await assert.rejects(sourceFiles(folder, required), /缺少 REPORT\.md/);
   } finally { stats.mock.restore(); syncBuiltinESMExports(); }
 });
-const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
+const cli = fileURLToPath(new URL('../scripts/cli.mjs', import.meta.url));
 const git = (repo, ...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', windowsHide: true }).trim();
 const commitFixture = (repo, ...args) => git(repo, '-c', 'user.name=bdd-test', '-c', 'user.email=test@example.test',
   '-c', 'commit.gpgsign=false', 'commit', ...args);

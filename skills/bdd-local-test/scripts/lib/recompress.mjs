@@ -207,7 +207,7 @@ async function recompress(archive, root) {
     const plan = deduplicate(entries);
     const at = new Date().toISOString();
     const metadata = manifest ?? {
-      tool: 'bdd-local-test/bdd.mjs recompress', legacy: true, issue: state.issue, commit: state.commit,
+      tool: 'bdd recompress', legacy: true, issue: state.issue, commit: state.commit,
       masked: false, unmaskedReason: '舊版封存，未經遮罩登記檢查',
     };
     const updated = {

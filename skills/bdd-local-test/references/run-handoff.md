@@ -3,7 +3,7 @@
 主代理在可信本機、已確認本輪目錄及核准分組後，對每個組別和 attempt 於實際送出前執行一次。這只建立計時原件，執行權仍按[派工契約](run-coordination.md)取得。目錄須已存在，限本輪私有目錄，代碼限 1 至 96 個英數、點、連字號和底線。
 
 ```sh
-node "<skill>/scripts/bdd.mjs" run handoff --dir "<本輪目錄>" --run-id R1 --dispatch --group member --attempt 1
+bdd run handoff --dir "<本輪目錄>" --run-id R1 --dispatch --group member --attempt 1
 ```
 
 將回傳的 workerDir 絕對路徑交給本組。重派用新 attempt，接續同一次工作沿用原路徑。不要把全部組別的建立時刻當作真正送出時刻。目錄已存在時先核實原件，勿因此重派。
@@ -14,7 +14,7 @@ node "<skill>/scripts/bdd.mjs" run handoff --dir "<本輪目錄>" --run-id R1 --
 
 ```powershell
 $env:BDD_HANDOFF_DIR = '<本組 workerDir>'
-node "<skill>/scripts/bdd.mjs" run summary --dir "<本輪目錄>" --run-id R1 --role worker --group member --brief
+bdd run summary --dir "<本輪目錄>" --run-id R1 --role worker --group member --brief
 ```
 
 - 既有插件 CLI 自動計時。scenario-gaps 記 planning，cli-session 內部分記 browserStart、route（open 返回後等探測結果）與 restore，test-account login 記 login，cli-screenshot 記 evidence，verification 記 report。其餘命令記 tool。還原登入狀態與登入送出均需另驗身分。handoff 和 profile 自身不計。
@@ -27,7 +27,7 @@ node "<skill>/scripts/bdd.mjs" run summary --dir "<本輪目錄>" --run-id R1 --
 各組交回後由主代理在未設定該變數的程序執行下列唯讀查詢。將摘要併入[整輪報告](run-profile.md)，不重複加總。
 
 ```sh
-node "<skill>/scripts/bdd.mjs" run handoff --dir "<本輪目錄>" --run-id R1
+bdd run handoff --dir "<本輪目錄>" --run-id R1
 ```
 
 - 依 dispatchToFirstMs 由長到短逐組列出歷次嘗試。dispatchToWorkerMs 是派工原件建立至第一筆受測工具或包裝操作開始，包含送出、排隊、代理讀取與程序啟動。workerToFirstMs 是該時刻至首操作。unobservedBeforeFirstMs 是後一段內沒有區間覆蓋的時間，不能推定閒置。

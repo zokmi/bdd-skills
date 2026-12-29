@@ -28,6 +28,7 @@ function writeNewFile(file, text, mode, destination) {
   }
 }
 
+/** 建立指定 slot 的用戶端，所有 HTTPS 連線均驗證憑證與主機身分。 */
 function createApi({ ip, ports = {}, portMappings = [], login: profiles = {}, tokenDir, evidenceDir, timeoutMs = 30000 }) {
   assertSlotIp(ip);
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2147483647) {
@@ -96,7 +97,7 @@ function createApi({ ip, ports = {}, portMappings = [], login: profiles = {}, to
     const start = Date.now();
     const secure = target.protocol === 'https:';
     const reqFn = secure ? https.request : http.request;
-    const agent = secure ? httpsAgent ??= new https.Agent({ ...poolOptions, rejectUnauthorized: false })
+    const agent = secure ? httpsAgent ??= new https.Agent({ ...poolOptions, rejectUnauthorized: true })
       : httpAgent ??= new http.Agent(poolOptions);
     const { status, raw } = await new Promise((resolve, reject) => {
       const request = reqFn(target, { method, headers, agent }, (response) => {

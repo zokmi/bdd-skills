@@ -3,7 +3,7 @@
 每輪都記錄，包括失敗、阻塞與未完成。v3 核准派工在受測 checkout 結束實測時執行，先記錄實際 HEAD 與未提交內容雜湊，再切換版本或清理測資。
 
 ```bash
-node "<skill 目錄>/scripts/bdd.mjs" verification --record --brief --capture-revision --dir "<輸出資料夾>" --base "<本輪基準 commit>" --passed N --failed N --blocked N --not-run N --changed-scenarios "<本批調整的 .feature>::<實測編號>" --regression-scenarios "<回歸的 .feature>::<實測編號>,<實測編號>" --note "<回饋批次與本輪實測範圍>"
+bdd verification --record --brief --capture-revision --dir "<輸出資料夾>" --base "<本輪基準 commit>" --passed N --failed N --blocked N --not-run N --changed-scenarios "<本批調整的 .feature>::<實測編號>" --regression-scenarios "<回歸的 .feature>::<實測編號>,<實測編號>" --note "<回饋批次與本輪實測範圍>"
 ```
 
 - **版本**　本輪範圍若非 `<基準>..HEAD`（指定 commit 或 cherry-pick 等），用 `--commits <sha1>,<sha2>` 明列。同單回饋可加 `--issue <單號>`；依上批快照選測時，把選測檔的 `baseHead` 傳給 `--base`。

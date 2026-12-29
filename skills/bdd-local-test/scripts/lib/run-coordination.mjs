@@ -3,7 +3,7 @@ import { timestamp } from './run-insights.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { parseArgs } from 'node:util';
+import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { requireUniqueReceiptOptions } from './receipt-options.mjs';
 import { exclusiveResource, parseContractJson, parseContract } from './parallel-contracts.mjs';
 import { artifact } from './summary-evidence.mjs';
@@ -148,11 +148,14 @@ export function overlay(context, registry = readRegistry(context.coordination.re
     } else if (previous && previous.attempt >= row.attempt) {
       if ((context.root && previous.root !== context.root) || previous.groupId !== row.groupId ||
           previous.phase !== 'finish' || previous.attempt !== row.attempt ||
+          (previous.stateVersion === 2 && !context.snapshot?.structured) ||
           previous.planHash !== report.approvedPlanSha256 || !row.released || !coordinated ||
           previous.assignmentHash !== row.assignmentSha256 ||
           previous.resultHash !== row.resultSha256 || row.status !== 'completed' ||
           !sameLocks(previous.locks, locksFor(entries.get(row.groupId).assignment, coordination, cached))) {
         mark(row, 'new-attempt-required', 'unverified');
+      } else {
+        entries.get(row.groupId).finishedClaim = previous;
       }
     } else if (row.status === 'running' || row.status === 'completed' || row.resultSha256) {
       mixed = true;
@@ -269,8 +272,72 @@ function resolveWrite(claim) {
   return { operation: claim.pending, outcome: proof.outcome, proofHash };
 }
 
-/** 驗證並登記狀態轉移，只有成功發布的時刻可以納入交接分析。 */
-function transition(action, values, loadRun) {
+/** 重查已結案組別的所有寫入回執和獨立業務回查證據，不重送寫入。 */
+export function verifyFinishedWrites(claim) {
+  if (claim?.phase !== 'finish') throw Error('缺少結案登記');
+  for (const { operation, proofHash } of claim.committedWrites ?? []) {
+    const proof = resolveWrite({ ...claim, pending: operation });
+    if (proof.outcome !== 'committed' || proof.proofHash !== proofHash) throw Error('寫入查證原件已變更');
+  }
+}
+
+/** 重查已持有執行權的工程組。套用其他組的觀察與實體資源占用時只排除自己的鎖。 */
+export function checkRecordClaim(context, registry, row, claimId) {
+  const { report, root, entries, coordination, snapshot } = context;
+  const { groupId } = row;
+  const claim = registry.claims.get(claimId);
+  const locks = locksFor(entries.get(groupId).assignment, coordination);
+  if (claim?.phase !== 'start' || claim.pending || claim.root !== root || claim.runId !== report.runId ||
+      claim.groupId !== groupId || claim.attempt !== row.attempt || claim.assignmentHash !== row.assignmentSha256 ||
+      claim.planHash !== report.approvedPlanSha256 || !sameLocks(claim.locks, locks) ||
+      (claim.stateVersion === 2 && !snapshot.structured)) throw Error('存證登記不符');
+  overlay(context, registry, claim, { groupId, locks });
+  if (!report.coordinationEnabled || row.status !== 'ready') throw Error('存證隔離條件失效');
+}
+
+/** API 新增前比對未轉換的活動與租戶。v2 前置回執亦須對應同一租戶。 */
+export function checkWriteObservation(observation, structured, tenant) {
+  if (observation?.activity !== 'running' ||
+      ((structured || Object.hasOwn(observation, 'tenant')) && observation.tenant !== tenant) ||
+      (structured && observation.fixtureResult?.tenant !== tenant)) {
+    throw Error('API 寫入需要仍在執行且租戶一致的觀察與前置回執');
+  }
+}
+
+/** 單步和同輪調度共用同一份領取事件欄位，保存當下的核准版、鎖定與就緒時間。 */
+function claimFields({ root, report, entries, snapshot }, row, locks) {
+  const { groupId, attempt, assignmentSha256 } = row;
+  const { file, timing } = entries.get(groupId);
+  return { ...timing, stateVersion: snapshot.structured ? 2 : 1, runId: report.runId, groupId, attempt,
+    planHash: report.approvedPlanSha256, assignmentHash: assignmentSha256, locks,
+    root, folder: path.relative(root, path.dirname(file)) };
+}
+
+/** 每次發布都由原子登記檢查游標，只傳回本次成功的事件。 */
+function publishTransition(registry, event, runId, group, attempt) {
+  if (!appendEvent(registry, event)) throw Error('Registry changed. Recheck run status before continuing.');
+  const { action, claimId, outcome } = event;
+  if (['claim', 'start', 'first-operation'].includes(action)) recordTransition(registry.claims.get(claimId));
+  return { action, runId, groupId: group, attempt, claimId, sequence: registry.sequence, outcome };
+}
+
+/** 僅重用套用時剛核驗且選中的就緒組。開始前依新登記重查所有原件、版本與資源。 */
+export function dispatchSelected(context, selected, loadRun) {
+  const { root, report, entries, registry, coordination, snapshotHash } = context;
+  const { runId, approvedPlanSha256: planHash } = report;
+  const row = report.groups.find(g => g.groupId === selected.groupId);
+  if (!report.coordinationEnabled || row?.status !== 'ready' || row.attempt !== selected.attempt ||
+      row.assignmentSha256 !== selected.assignmentSha256) throw Error('調度組別已變更');
+  const locks = locksFor(entries.get(row.groupId).assignment, coordination);
+  const event = { action: 'claim', claimId: randomUUID(), ...claimFields(context, row, locks) };
+  const receipt = publishTransition(registry, event, runId, row.groupId, row.attempt);
+  const start = transition('start', { dir: root, 'run-id': runId, group: row.groupId, 'claim-id': receipt.claimId },
+    loadRun, { snapshotHash, planHash, sequence: receipt.sequence + 1, claim: registry.claims.get(receipt.claimId) });
+  return { receipt, start };
+}
+
+/** 驗證並登記狀態轉移。批次領取及同輪開始僅接受同一份預覽及本次連續發布的事件。 */
+export function transition(action, values, loadRun, expected) {
   const { dir, group, 'run-id': runId, 'claim-id': id } = values;
   if (action === 'claim' && !digest.test(values['assignment-sha256'])) throw Error('Invalid assignment SHA-256');
   if (action === 'begin-write' && !digest.test(values.operation)) throw Error('Invalid operation SHA-256');
@@ -280,6 +347,10 @@ function transition(action, values, loadRun) {
   const stateFile = path.join(root, 'run-state.json');
   const bytes = readStateBytes(stateFile);
   const snapshot = parseContractJson(bytes, stateFile);
+  // API 批次每一筆都要先看原始觀察，避免就緒檢查暫時將自己的 running 轉為 idle 後失去區別。
+  if (action === 'begin-write' && values.requireRunning) {
+    checkWriteObservation(snapshot?.groups?.find(row => row.groupId === group), snapshot?.contractVersion === 2, values.tenant);
+  }
   const fullCheck = ['claim', 'start', 'begin-write', 'finish'].includes(action);
   if (fullCheck && (snapshot?.coordination?.version !== 1 || snapshot.coordination.allParticipants !== true)) {
     throw Error('Recheck plan and M2 participation');
@@ -288,6 +359,10 @@ function transition(action, values, loadRun) {
       typeof snapshot.coordination?.registryId !== 'string' || !snapshot.coordination.registryId.trim()) throw Error('M2 registry binding required');
   const registry = readRegistry(snapshot.coordination.registryId, runId);
   const claim = registry.claims.get(id);
+  if (expected && (hash(bytes) !== expected.snapshotHash || registry.sequence !== expected.sequence ||
+      (action === 'start' ? !isDeepStrictEqual(claim, expected.claim) : registry.previous !== expected.previous))) {
+    throw Error('調度預覽已變更');
+  }
   if (action !== 'claim' && (!claim || claim.root !== root || claim.runId !== runId || claim.groupId !== group)) {
     throw Error('Claim does not belong to this run and group');
   }
@@ -307,11 +382,12 @@ function transition(action, values, loadRun) {
     const context = loadRun(root, runId, action === 'begin-write' ? group : undefined,
       { bytes, snapshot, expectedHash: values['assignment-sha256'] }, group);
     const { coordination, report, entries } = context;
-    if (coordination?.registryId !== snapshot.coordination.registryId || report.issue ||
+    if ((expected && report.approvedPlanSha256 !== expected.planHash) ||
+        coordination?.registryId !== snapshot.coordination.registryId || report.issue ||
         coordination.version !== 1 || coordination.allParticipants !== true) throw Error('Recheck plan and M2 participation');
     const row = report.groups.find(g => g.groupId === group);
     if (!row) throw Error('Unknown group');
-    const { assignment, file } = entries.get(group);
+    const { assignment } = entries.get(group);
     const locks = locksFor(assignment, coordination);
     if (claim && (claim.assignmentHash !== row.assignmentSha256 || claim.planHash !== report.approvedPlanSha256 ||
         JSON.stringify(claim.locks) !== JSON.stringify(locks))) throw Error('Claim binding changed');
@@ -323,9 +399,7 @@ function transition(action, values, loadRun) {
       overlay(context, registry, claim, { groupId: group, locks });
       if (row.status !== 'ready') throw Error('Not ready: ' + row.reason);
       if (action === 'claim') {
-        Object.assign(event, entries.get(group).timing, { stateVersion: snapshot.contractVersion, runId, groupId: group, attempt: row.attempt,
-          planHash: report.approvedPlanSha256, assignmentHash: row.assignmentSha256, locks,
-          root, folder: path.relative(root, path.dirname(file)) });
+        Object.assign(event, claimFields(context, row, locks));
       }
       if (action === 'begin-write') {
         const resource = assignment.resources.find(r => r.id === values.resource);
@@ -339,15 +413,21 @@ function transition(action, values, loadRun) {
     context.verify();
   }
   if (!fullCheck && !bytes.equals(readStateBytes(stateFile))) throw Error('Run changed during transition');
-  if (!appendEvent(registry, event)) throw Error('Registry changed. Recheck run status before continuing.');
-  if (['claim', 'start', 'first-operation'].includes(action)) recordTransition(registry.claims.get(event.claimId));
-  return { action, runId, groupId: group, attempt: event.attempt ?? claim.attempt, claimId: event.claimId,
-    sequence: registry.sequence, outcome: event.outcome };
+  return publishTransition(registry, event, runId, group, event.attempt ?? claim.attempt);
 }
 
-export function coordinate(action, args, loadRun) {
+/** 由調度器沿用單組領取的授權、鎖定和發布檢查，回傳該次新建的領取回執。 */
+export function claimScheduled(context, row, loadRun, cursor) {
+  return transition('claim', {
+    dir: context.root, 'run-id': context.report.runId,
+    group: row.groupId, 'assignment-sha256': row.assignmentSha256,
+  }, loadRun, { snapshotHash: context.snapshotHash, planHash: context.report.approvedPlanSha256, ...cursor });
+}
+
+/** 單步命令與同輪管線共用原有登記和狀態轉移，不快取執行權。 */
+export function coordinate(action, args, loadRun, emit = row => console.log(JSON.stringify(row))) {
   if (action === 'init' && !args.length) {
-    console.log(JSON.stringify(initRegistry()));
+    emit(initRegistry());
     return 0;
   }
   const actions = ['claim', 'start', 'first-operation', 'begin-write', 'resolve-write', 'interrupt', 'release', 'finish'];
@@ -359,6 +439,6 @@ export function coordinate(action, args, loadRun) {
     options: Object.fromEntries(fields.map(k => [k, { type: 'string' }])) });
   requireUniqueReceiptOptions(tokens, fields);
   for (const field of fields) if (!values[field]?.trim()) throw Error('Missing --' + field);
-  console.log(JSON.stringify(transition(action, values, loadRun)));
+  emit(transition(action, values, loadRun));
   return 0;
 }

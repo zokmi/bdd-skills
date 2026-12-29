@@ -21,7 +21,7 @@ git branch --show-current
 | 本批 | 先找調整前版本。同 HEAD 有前批未提交異動時，以先前 diff、報告或註記區分本批。只剩 SHA／雜湊則重建範圍、列待釐清處。`quality-plan --batch-path` 傳實際異動檔，兩批改同一 Feature 再加 `--impact-scenario "<路徑>=<編號>"`。 |
 | 報告與證據 | 採指定位置或 `<git 根>/.bdd/<單號>-<英文 kebab 主題>/`。既有資料先讀再增補。只有同單舊 `docs/bdd/` 目錄時，先告知並建議搬移，待確認後接續。 |
 | Feature | 存於 `.bdd/modules/<portal>/<主路由>/`。缺模組且 issue 目錄有舊 Feature 時沿用，指定遷移才整併。[模組格式](modules.md) · [舊情境遷移](module-maintenance.md#遷移舊資料使用者要求時) |
-| 輸出前 | 從受測根目錄執行 `node "<skill 目錄>/scripts/bdd.mjs" gitignore` 補齊規則。只讀檢查或專案規則相反時用 `gitignore --check --brief`，exit 0 可直接接續；exit 1 依首筆診斷查缺漏或已追蹤產物，exit 2 排除錯誤與衝突。[忽略規則檢查](gitignore-preflight.md) |
+| 輸出前 | 從受測根目錄執行 `bdd gitignore` 補齊規則。只讀檢查或專案規則相反時用 `gitignore --check --brief`，exit 0 可直接接續；exit 1 依首筆診斷查缺漏或已追蹤產物，exit 2 排除錯誤與衝突。[忽略規則檢查](gitignore-preflight.md) |
 
 ### 1-1. 比對既有驗證紀錄（同步後自動複測）
 
@@ -33,7 +33,7 @@ git branch --show-current
 git log --oneline <基準>..HEAD
 git diff --stat <基準>...HEAD
 git status --porcelain
-node "<skill 目錄>/scripts/bdd.mjs" modules --base <基準> --brief --count-unmatched
+bdd modules --base <基準> --brief --count-unmatched
 ```
 
 - **模組**　按 `modules` 名稱讀命中情境，`fileCount` 為命中異動檔數。若 `unmatchedCount` 非零，改用 `--group-unmatched` 定位未映射路徑；需命中逐檔清單才移除 `--brief`。[查詢欄位](module-queries.md) 未映射的頁面或服務依 portal＋主路由提出名稱、前綴與 paths，使用者確認才建 MODULE.md。子代理無法確認時暫存 issue 資料夾，報告標「模組待定」。

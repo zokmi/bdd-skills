@@ -5,8 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { once } from 'node:events';
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { invoke } from '../../../tools/installed-cli.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { createBuildHost } from '../scripts/lib/build-host.mjs';
 import { runDaily } from '../scripts/lib/daily-run.mjs';
@@ -161,11 +160,9 @@ async function handoffs(batch) {
     return {groupId,assignmentSha256,attempt:1,environmentRefs:['build'],fixtureRefs:[],engineeringChecks:[groupId]};
   });
   write(file,{version:1,runId,groups});
-  const cli=fileURLToPath(new URL('../scripts/bdd.mjs',import.meta.url));
   const start=performance.now();
   const {result:tickets}=await runDaily({dir,runId},run=>batch ? run.handoffs(file) :
-    JSON.parse(execFileSync(process.execPath,[cli,'run','handoff','--dir',dir,'--run-id',runId,'--batch',file],
-      {windowsHide:true})).tickets);
+    invoke(['run','handoff','--dir',dir,'--run-id',runId,'--batch',file]).tickets);
   const dispatchMs=elapsed(start);
   const jobs=tickets.map(ticket=>({ticket,assignmentFile:path.join(dir,ticket.groupId+'.json')}));
   const rows=await scheduleEngineering(jobs,{open:()=>({prepare(){},close(){},execute(keys){

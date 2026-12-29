@@ -1,5 +1,6 @@
 Add-Type -AssemblyName System.Security
 
+# 透過匿名管道交給背景 Node 程序處理測試帳號的加解密。
 function Convert-AccountEnvelope {
     param([string]$NodePath, [string]$Target, [string]$Value, [switch]$Seal)
 
@@ -28,9 +29,24 @@ function Convert-AccountEnvelope {
 
         # ASCII over stdin keeps credentials and keys out of arguments and environment.
         $request = $operation, $Target, [Convert]::ToBase64String($key), $payload -join ':'
-        $result = $request | & $NodePath "$PSScriptRoot/test-account-cipher.mjs"
-        if ($LASTEXITCODE -ne 0 -or !$result -or $result -isnot [string]) {
-            throw 'Credential encryption or authentication failed.'
+        $start = New-Object System.Diagnostics.ProcessStartInfo
+        $start.FileName = $NodePath
+        $start.Arguments = '"' + $PSScriptRoot + '/test-account-cipher.mjs"'
+        $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
+        $start.RedirectStandardInput = $true
+        $start.RedirectStandardOutput = $true
+        $child = [System.Diagnostics.Process]::Start($start)
+        try {
+            try { $child.StandardInput.WriteLine($request) }
+            finally { $child.StandardInput.Close() }
+            $result = $child.StandardOutput.ReadToEnd()
+            $child.WaitForExit()
+            if ($child.ExitCode -ne 0 -or $result -cnotmatch '^[A-Za-z0-9+/]+=*\z') {
+                throw 'Credential encryption or authentication failed.'
+            }
+        } finally {
+            $child.Dispose()
         }
         if ($Seal) { return 'gcm1:' + [Convert]::ToBase64String($wrapped) + ':' + $result }
         $plain = [Convert]::FromBase64String($result)

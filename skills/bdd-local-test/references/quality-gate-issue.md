@@ -8,7 +8,7 @@
 從本單歷次核准的測試計畫、報告與本次需求整理所有仍有效的情境 ID，核對相依回歸、改號與退役紀錄。只有確認清單完整且外溢影響已核對時才使用下列方式。工具能檢查 ID 存在，無法判斷清單是否遺漏業務需求。只有單批紀錄或尚有疑問時，省略所有 `--issue-scenario`，保留上方保守選測。
 
 ```sh
-node bdd.mjs quality-plan --base HEAD --issue 42 --issue-scope issue --issue-scenario OR-04 --issue-scenario OR-05 --impact-complete --review-reason "已核對本單歷次清單與本次差異"
+bdd quality-plan --base HEAD --issue 42 --issue-scope issue --issue-scenario OR-04 --issue-scenario OR-05 --impact-complete --review-reason "已核對本單歷次清單與本次差異"
 ```
 
 - 每個 ID 重複傳一次選項，去重後記入 `issueScenarios`。無效 ID、未確認完整或用在批次會報錯。實際驗證請選涵蓋本次修改的基準，靜態檢查通過後才加 `--static-passed`。

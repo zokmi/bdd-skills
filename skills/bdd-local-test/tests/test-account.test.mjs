@@ -104,10 +104,10 @@ test('Windows DPAPI envelope round-trips without accessing saved accounts', { sk
       try { Convert-AccountEnvelope $node scope $invalid } catch { continue }
       throw 'Invalid credential accepted'
     }
-    # The final rejected ciphertext leaves the native helper's exit code at 1.
     exit 0
   `;
   execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    windowsHide: true,
     cwd: new URL('../scripts/lib/', import.meta.url),
     env: { ...process.env, TEST_NODE_PATH: process.execPath },
   });

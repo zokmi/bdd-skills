@@ -217,7 +217,12 @@ export function groupEvidenceChecker(root, { forSummary = true } = {}) {
       checkDigest(file, digest);
     }
   }
-  return { check, recheck };
+  /** 以實際驗證的附件、章節和封存轉檔綁定結案預覽，不對外提供本機路徑。 */
+  function fingerprint() {
+    const rows = [...sections, ...attachments, ...images].map(([file, row]) => [file, row.digest ?? row]);
+    return createHash('sha256').update(JSON.stringify([rows, [...conversions]])).digest('hex');
+  }
+  return { check, recheck, fingerprint };
 }
 
 // editablePaths uses PowerShell string wildcards: * and ? also match separators,

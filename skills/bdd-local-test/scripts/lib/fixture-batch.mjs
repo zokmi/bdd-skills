@@ -29,6 +29,25 @@ async function lookup(items, scope, session, readMany) {
   });
 }
 
+/** 在預覽與實際執行共用相同的需求驗證及去重規則。 */
+export function validateFixtureRequests(requests, scope) {
+  if (!Array.isArray(requests) || !requests.length || requests.length > 128) throw Error('測資批次大小不符');
+  const queries = new Map();
+  const keys = Array.from(structuredClone(requests), item => {
+    if (!validQuery(item,scope) || Object.keys(item).sort().join() !== 'alias,owner,requiredState,resourceId,type') {
+      throw Error('測資需求欄位不符');
+    }
+    const key = keyOf(item);
+    const previous = queries.get(key);
+    if (previous && (previous.owner !== item.owner || previous.requiredState !== item.requiredState)) {
+      throw Error('測資條件互斥');
+    }
+    queries.set(key,item);
+    return key;
+  });
+  return { keys, queries };
+}
+
 /** 在本輪唯一測資 owner 內執行。禁止並行補建及同一鍵不明結果後重新送出。 */
 export function fixtureBatch(phase, counts) {
   const attempted = new Set();
@@ -36,20 +55,7 @@ export function fixtureBatch(phase, counts) {
   /** 登入與查回交由專案 API，僅處理核准的穩定前置主檔。 */
   async function prepare({ project, scope:input, requests, authenticate, readMany, createOne }) {
     const scope = structuredClone(input);
-    if (!Array.isArray(requests) || !requests.length || requests.length > 128) throw Error('測資批次大小不符');
-    const queries = new Map();
-    const keys = Array.from(structuredClone(requests), item => {
-      if (!validQuery(item,scope) || Object.keys(item).sort().join() !== 'alias,owner,requiredState,resourceId,type') {
-        throw Error('測資需求欄位不符');
-      }
-      const key = keyOf(item);
-      const previous = queries.get(key);
-      if (previous && (previous.owner !== item.owner || previous.requiredState !== item.requiredState)) {
-        throw Error('測資條件互斥');
-      }
-      queries.set(key,item);
-      return key;
-    });
+    const { keys, queries } = validateFixtureRequests(requests, scope);
     // 已受理的有效需求即列入分母，失敗批次不增加已核實的重用數。
     counts.fixtureRequests = (counts.fixtureRequests ?? 0) + keys.length;
     counts.fixtureReused ??= 0;
@@ -75,7 +81,11 @@ export function fixtureBatch(phase, counts) {
     /** 同一資料庫與租戶下更換帳號不能解除本輪防重送。 */
     const attemptKey = item => JSON.stringify([scope.databaseTarget,scope.tenant,keyOf(item)]);
     if (missing.length && (scope.writeAuthorized !== true || typeof createOne !== 'function' ||
-        missing.some(row=>attempted.has(attemptKey(row.item))))) throw Error('測資未授權或禁止重送');
+        missing.some(row=>attempted.has(attemptKey(row.item))))) {
+      const error = Error('測資未授權或禁止重送');
+      error.missing = missing;
+      throw error;
+    }
     let uncertain = false;
     for (const {item,evidence} of missing) {
       let session;

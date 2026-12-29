@@ -13,7 +13,7 @@ import { listProcesses, withAllocationLocks } from '../scripts/lib/windows-host.
 import { copyEmptyGitDir } from './empty-git-fixture.mjs';
 import { worktreeFixture } from './worktree-fixture.mjs';
 
-const cli = fileURLToPath(new URL('../scripts/bdd.mjs', import.meta.url));
+const cli = fileURLToPath(new URL('../scripts/cli.mjs', import.meta.url));
 const run = promisify(execFile);
 
 // Only for sequential follow-up calls. Concurrency and cold startup use real CLI processes.
@@ -418,6 +418,7 @@ test('worktree preparation isolates sessions and uses a bindable port on collisi
   const config = JSON.parse(fs.readFileSync(configured.configPath, 'utf8'));
   assert.equal(config.outputDir, path.join(output, configured.isolationId));
   assert.equal(config.browser.isolated, true);
+  if (process.platform === 'win32') assert.equal(config.browser.launchOptions.headless, true);
   assert.deepEqual(config.browser.contextOptions.viewport, { width: 1920, height: 1080 });
   assert.equal(config.browser.contextOptions.deviceScaleFactor, 1);
   assert.deepEqual(config.browser.launchOptions.args, [configured.preflight.chromiumArg]);

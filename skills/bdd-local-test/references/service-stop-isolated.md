@@ -5,7 +5,7 @@
 Compose 服務由負責者用就緒紀錄的 project、service 與容器 ID 核對目前實例，精準停止本輪自有且已釋放的容器。下列埠清理命令用於工作樹原生程序，Docker Desktop 的轉送程序、借用容器與資料卷保留。
 
 ```sh
-node "<skill 目錄>/scripts/bdd.mjs" stop-slot-services --ports "<本輪自有且已釋放的有效埠，逗號分隔>"
+bdd stop-slot-services --ports "<本輪自有且已釋放的有效埠，逗號分隔>"
 ```
 
 多專案主 checkout **只有以 `--isolate` 啟動時**才在同一工作區加 `--isolate`。同工作區混用借用與自有服務時，先用 `--dry-run` 核對 `killedRootPid` 的程序樹與 `browsers`。若會波及其他使用者的程序，保留共用程序樹，只從本輪的個別服務控制介面停止自有服務。全部借用時只關閉本輪具名瀏覽器即可。

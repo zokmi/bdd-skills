@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { childEnvironment } from './child-environment.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -14,9 +15,10 @@ const probes = [
   '.bdd/modules/__bdd_ignore_probe__/log.txt', '.bdd/modules/root.feature', '.bdd/config.json',
 ];
 
+/** 在背景查驗忽略規則，Git 不需要本輪及後續輪次的授權。 */
 function git(repo, args, statuses = [0], input) {
   const result = spawnSync('git', ['-c', 'core.quotepath=false', '-C', repo, ...args], {
-    encoding: 'utf8', input, windowsHide: true, maxBuffer: 64 * 1024 * 1024,
+    encoding: 'utf8', input, windowsHide: true, env: childEnvironment(), maxBuffer: 64 * 1024 * 1024,
   });
   if (result.error) throw result.error;
   if (!statuses.includes(result.status)) throw new Error(result.stderr.trim() || 'Git command failed.');
