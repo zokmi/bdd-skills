@@ -157,23 +157,60 @@ test('只允許序列借用，實測失敗關閉服務，後續可再次使用�
   await host.close();
 });
 
-/** 保留原生事件順序，只記錄事件類型、測試階段與是否為本測資。 */
-function observeInstallation(t) {
-  const watch = fs.watch;
-  const events = [];
-  let count = 0;
-  t.mock.method(fs, 'watch', (dir, options, listener) => {
-    const index = ++count;
-    const watcher = watch(dir, options, (event, name) => {
-      events.push([index, event, name === 'main.ts' ? 'seed' : name ? 'other' : 'empty']);
-      listener(event, name);
+/** 只在自建測資階段等待原生事件平靜。正式監看啟動後不得忽略或重試任何事件。 */
+async function installedFixture(t) {
+  const data = fixture(t);
+  const setup = fs.watch(data.source, { recursive: true });
+  let quiet, deadline;
+  try {
+    await new Promise((resolve, reject) => {
+      let seen = false;
+      deadline = setTimeout(() => reject(Error('測資安裝事件未穩定')), 5000);
+      setup.on('error', reject);
+      setup.on('change', (event, name) => {
+        if (name === 'ready.txt') seen = true;
+        if (!seen) return;
+        clearTimeout(quiet);
+        quiet = setTimeout(resolve, 150);
+      });
+      fs.writeFileSync(path.join(data.source, 'ready.txt'), 'ready');
     });
-    watcher.on('error', () => events.push([index, 'error']));
-    watcher.on('close', () => events.push([index, 'close']));
-    return watcher;
-  });
-  return events;
+  } finally {
+    clearTimeout(quiet);
+    clearTimeout(deadline);
+    setup.close();
+  }
+  assert.equal(fs.readFileSync(data.file, 'utf8'), 'one');
+  return data;
 }
+
+/** 確認異動前可借用，異動後收到失效，且不會恢復。 */
+async function expectInvalidated(lease, mutate, ...others) {
+  const leases = [lease, ...others];
+  for (const item of leases) {
+    assert.equal(await item.dependencies(), await item.dependencies());
+  }
+  mutate();
+  for (const item of leases) {
+    await assert.rejects(async () => {
+      for (let i = 0; i < 100; i++) {
+        await new Promise(resolve => setTimeout(resolve, 20));
+        await item.dependencies();
+      }
+    }, /相依安裝有異動或監看失效/);
+    await assert.rejects(item.dependencies(), /監看失效/);
+  }
+}
+
+test('原生監看對照：先確認建檔事件送達，再開始兩個監看', async t => {
+  const { source, file } = await installedFixture(t);
+  const a = watchInstallation(source);
+  t.after(() => a.close());
+  const b = watchInstallation(source);
+  t.after(() => b.close());
+  assert.notEqual(await a.dependencies(), await b.dependencies());
+  await expectInvalidated(a, () => fs.writeFileSync(file, 'changed'), b);
+});
 
 test('穩定目錄的兩個原生監看各自持有識別碼，關閉不影響另一個', async t => {
   const dir = fileURLToPath(new URL('../schemas/', import.meta.url));
@@ -186,38 +223,6 @@ test('穩定目錄的兩個原生監看各自持有識別碼，關閉不影響�
   b.close();
   await assert.rejects(b.dependencies(), /監看失效/);
   assert.equal(await a.dependencies(), first);
-});
-
-test('原生監看對照：先確認建檔事件送達，再開始兩個監看', async t => {
-  const { source, file } = fixture(t);
-  const ready = fs.watch(source, { recursive: true });
-  try {
-    await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(Error('未收到建檔事件')), 5000);
-      ready.on('error', reject);
-      ready.on('change', (event, name) => {
-        if (name === 'ready.txt') {
-          clearTimeout(timer);
-          resolve();
-        }
-      });
-      fs.writeFileSync(path.join(source, 'ready.txt'), 'ready');
-    });
-  } finally { ready.close(); }
-  const a = watchInstallation(source);
-  t.after(() => a.close());
-  const b = watchInstallation(source);
-  t.after(() => b.close());
-  assert.notEqual(await a.dependencies(), await b.dependencies());
-  b.close();
-  await assert.rejects(b.dependencies(), /監看失效/);
-  fs.writeFileSync(file, 'changed');
-  await assert.rejects(async () => {
-    for (let i = 0; i < 100; i++) {
-      await new Promise(resolve => setTimeout(resolve, 20));
-      await a.dependencies();
-    }
-  }, /監看失效/);
 });
 
 for (const event of ['change', 'rename', 'error', 'close']) {
@@ -249,52 +254,23 @@ for (const [label, mutate] of [
   ['覆寫後還原', file => { fs.writeFileSync(file, 'two'); fs.writeFileSync(file, 'one'); }],
 ]) {
   test('原生監看須停止重用：' + label, async t => {
-    const { source, file } = fixture(t);
-    const events = observeInstallation(t);
+    const { source, file } = await installedFixture(t);
     const lease = watchInstallation(source);
     t.after(() => lease.close());
-    try {
-      await lease.dependencies();
-    } catch (error) {
-      t.diagnostic('變更前 ' + JSON.stringify(events));
-      throw error;
-    }
-    mutate(file);
-    await assert.rejects(async () => {
-      for (let i = 0; i < 100; i++) {
-        await new Promise(resolve => setTimeout(resolve, 20));
-        await lease.dependencies();
-      }
-    }, /監看失效/);
-    await assert.rejects(lease.dependencies(), /監看失效/);
+    await expectInvalidated(lease, () => mutate(file));
   });
 }
 
 test('監看識別碼不跨安裝，套件異動或關閉後停止重用', async t => {
-  const events = observeInstallation(t);
-  const { source, file } = fixture(t);
+  const { source, file } = await installedFixture(t);
   const installation = watchInstallation(source);
+  t.after(() => installation.close());
   const other = watchInstallation(source);
-  try {
-    try {
-      assert.notEqual(await installation.dependencies(), await other.dependencies());
-    } catch (error) {
-      t.diagnostic('首次讀取前 ' + JSON.stringify(events));
-      throw error;
-    }
-    other.close();
-    await assert.rejects(other.dependencies(), /監看失效/);
-    fs.writeFileSync(file, 'changed');
-    await assert.rejects(async () => {
-      for (let i = 0; i < 100; i++) {
-        await new Promise(resolve => setTimeout(resolve, 20));
-        await installation.dependencies();
-      }
-    }, /相依安裝/);
-  } finally {
-    installation.close();
-    other.close();
-  }
+  t.after(() => other.close());
+  assert.notEqual(await installation.dependencies(), await other.dependencies());
+  other.close();
+  await assert.rejects(other.dependencies(), /監看失效/);
+  await expectInvalidated(installation, () => fs.writeFileSync(file, 'changed'));
 });
 
 test('破損索引與錯誤目錄不得借用，探測逾時可替換舊端點', async t => {

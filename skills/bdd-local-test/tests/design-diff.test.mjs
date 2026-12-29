@@ -13,6 +13,25 @@ const controls = '<button>全部</button><button>有效</button>';
 const html = '<!doctype html><meta charset=utf-8><style>section{display:flex;gap:8px}button{font-size:16px;border:1px solid red}</style>' +
   '<main class="done">' + title + '<section>' + controls + '</section><span>12</span></main>';
 
+/** 解碼已發布的合成測資截圖，確認整個遮罩為不透明黑色。 */
+async function assertBlackMask(viewer, output, data, box) {
+  const png = readFileSync(join(output, data.screenshot), 'base64');
+  const black = await viewer.evaluate(async ({ png, box }) => {
+    const img = new Image();
+    img.src = 'data:image/png;base64,' + png;
+    await img.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = img.width;
+    canvas.height = img.height;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    const x = Math.ceil(box.x), y = Math.ceil(box.y);
+    const w = Math.floor(box.x + box.width) - x, h = Math.floor(box.y + box.height) - y;
+    return w > 0 && h > 0 && ctx.getImageData(x, y, w, h).data.every((v, i) => v === (i % 4 === 3 ? 255 : 0));
+  }, { png, box });
+  assert.ok(black);
+}
+
 /** 每組共用本機 HTML 產生器，瀏覽器與暫存目錄在該組結束時釋放。 */
 async function htmlFixture(t) {
   const { chromium } = await import(process.env.BDD_STYLE_PLAYWRIGHT);
@@ -717,21 +736,7 @@ test('本機 HTML 區域驗收', { skip: !process.env.BDD_STYLE_PLAYWRIGHT }, as
         for (const data of [report.results[0].prototype, report.results[0].implementation]) {
           const line = data.elements.find(e => e.masked && e.text.startsWith('hmac:'));
           assert.ok(line);
-          const png = readFileSync(join(output, data.screenshot), 'base64');
-          const black = await viewer.evaluate(async ({ png, box }) => {
-            const img = new Image();
-            img.src = 'data:image/png;base64,' + png;
-            await img.decode();
-            const canvas = document.createElement('canvas');
-            canvas.width = img.width;
-            canvas.height = img.height;
-            const ctx = canvas.getContext('2d');
-            ctx.drawImage(img, 0, 0);
-            const x = Math.ceil(box.x), y = Math.ceil(box.y);
-            const w = Math.floor(box.x + box.width) - x, h = Math.floor(box.y + box.height) - y;
-            return w > 0 && h > 0 && ctx.getImageData(x, y, w, h).data.every((v, i) => v === (i % 4 === 3 ? 255 : 0));
-          }, { png, box: line.box });
-          assert.ok(black);
+          await assertBlackMask(viewer, output, data, line.box);
         }
       } finally { await viewer.close(); }
     });
@@ -795,84 +800,67 @@ test('本機 HTML 區域驗收', { skip: !process.env.BDD_STYLE_PLAYWRIGHT }, as
     const dot = '<div style="width:1px;height:1px;background:rgb(10,20,30)"></div>';
     const dotted = html.replace('</main>', dot + '</main>');
     fixture('dot', dotted);
-    const tiny = await check(dotted.replace('10,20,30', '10,20,31'), framed,
-      fixture('dot-host', embed.replace('prototype.html', 'dot.html')));
+    const dotHost = fixture('dot-host', embed.replace('prototype.html', 'dot.html'));
+    expectMatch('同色單像素', await check(dotted, framed, dotHost));
+    const tiny = await check(dotted.replace('10,20,30', '10,20,31'), framed, dotHost);
     if (tiny.status !== 'FAIL' || !tiny.differences.some(d => d.property === 'background-color') ||
         tiny.prototype.visualHash === tiny.implementation.visualHash) failures.push('單一像素色階未攔截');
-    if (result.differences?.some(d => d.property === 'visualHash')) {
-      try {
-      // 僅診斷本檔合成資料，保留第一次失敗。每個對照僅改一項，不回傳畫面內容。
-      const { captureRegion } = await import('../scripts/lib/design-region.mjs');
-      const images = [];
-      for (const [url, target] of [[host, framed.prototype], [fixture('diagnostic', actual), side]]) {
-        const { pixels } = await captureRegion(browser, url, target, spec.viewport, [], spec.publicText, 'fixture', false);
-        images.push(pixels.toString('base64'));
+    // 保留診斷時的單因子對照，所有組合都要嚴格通過。
+    for (const [name, css] of [
+      ['只隔離外距', 'main{display:flow-root}'], ['只設白底', 'main{background:white}'],
+      ['標題上距整數', 'h2{margin-top:20px}'], ['標題上距半像素', 'h2{margin-top:19.5px}'],
+      ['整數行高', 'main,button{line-height:32px}'], ['隱去文字墨色', '*{color:transparent}'],
+    ]) {
+      const control = html.replace('<style>', '<style>' + css);
+      fixture('control', control);
+      const url = fixture('control-host', embed.replace('prototype.html', 'control.html'));
+      expectMatch(name, await check(control.replace(title, wrapped), framed, url));
+    }
+    const light = '<!doctype html><meta charset=utf-8><main class="done" style="color:red;padding:16px">' +
+      '<h2 style="position:relative;left:0px;width:100px;height:40px;margin:0">清單</h2></main>';
+    fixture('light', light);
+    const lightFrame = embed.replace('prototype.html', 'light.html');
+    const lightHost = fixture('light-host', lightFrame);
+    const shift = { ...framed, tolerance: { x: 1 } };
+    expectMatch('跨框規格內位移', await check(light.replace('left:0', 'left:1'), shift, lightHost));
+    if ((await check(light.replace('left:0', 'left:2'), shift, lightHost)).status === 'PASS') failures.push('跨框超出位移');
+    const dark = light.replace('<main', '<style>html{color-scheme:dark}</style><main');
+    for (const [label, outcome] of [
+      ['深色實作', await check(dark, framed, lightHost)],
+      ['深色原型', await check(lightFrame, { implementation: framed.prototype }, fixture('dark', dark))],
+      ['深色外框', await check(light, framed, fixture('dark-host', lightFrame.replace('body{', 'html{color-scheme:dark}body{')))],
+    ]) {
+      if (outcome.status === 'PASS') failures.push(label + '畫布差異未攔截');
+    }
+    // 單側明示不透明背景與透明畫布的合成語意不同，保留待確認。
+    for (const row of [
+      await check(light.replace('<main', '<style>body{background:white}</style><main'), framed, lightHost),
+      await check(light, framed, fixture('white-host', lightFrame.replace('body{', 'body{background:white;'))),
+    ]) {
+      if (!row.differences.some(d => d.property === 'visualHash')) failures.push('單側白底未保留透明度差異');
+    }
+    const privatePage = light.replace('</main>', '<div class="private" style="height:32px;width:100px">遮罩</div></main>');
+    fixture('private', privatePage);
+    const urls = { prototype: fixture('mask-host', embed.replace('prototype.html', 'private.html')),
+      implementation: fixture('mask-actual', privatePage) };
+    const masked = { ...side, masks: ['.private'] };
+    for (const selector of ['.private', '.missing']) {
+      const output = mkdtempSync(join(root, 'cross-mask-'));
+      const pair = { ...spec, prototype: { ...framed.prototype, masks: [selector] }, implementation: masked };
+      const [row] = (await compareDesign(browser, [pair], urls, output, 'fixture')).results;
+      if (selector === '.missing') {
+        assert.equal(row.status, 'INCOMPLETE');
+        assert.deepEqual(readdirSync(output), []);
+        continue;
       }
+      assert.equal(row.status, 'PASS');
       const viewer = await browser.newPage();
       try {
-        const bounds = await viewer.evaluate(async sources => {
-          const sizes = [];
-          const [a, b] = await Promise.all(sources.map(async (source, i) => {
-            const img = new Image();
-            img.src = 'data:image/png;base64,' + source;
-            await img.decode();
-            const canvas = document.createElement('canvas');
-            const w = canvas.width = img.width, h = canvas.height = img.height;
-            sizes[i] = [w, h];
-            const ctx = canvas.getContext('2d');
-            ctx.drawImage(img, 0, 0);
-            return ctx.getImageData(0, 0, w, h).data;
-          }));
-          const [w, h] = sizes[0];
-          if (w !== sizes[1][0] || h !== sizes[1][1]) return { sizes };
-          let count = 0, left = w, top = h, right = -1, bottom = -1, maxDelta = 0;
-          const rows = new Set();
-          for (let i = 0; i < a.length; i += 4) {
-            const delta = Math.max(...[0, 1, 2, 3].map(c => Math.abs(a[i + c] - b[i + c])));
-            if (!delta) continue;
-            const x = i / 4 % w, y = Math.floor(i / 4 / w);
-            left = Math.min(left, x);
-            right = Math.max(right, x);
-            top = Math.min(top, y);
-            bottom = Math.max(bottom, y);
-            rows.add(y);
-            count++;
-            maxDelta = Math.max(maxDelta, delta);
-          }
-          return { sizes, count, left, top, right, bottom, rows: rows.size, maxDelta };
-        }, images);
-        failures.push('重測像素 ' + JSON.stringify(bounds));
+        for (const data of [row.prototype, row.implementation]) {
+          const box = data.elements.find(e => e.masked).box;
+          await assertBlackMask(viewer, output, data, box);
+        }
       } finally { await viewer.close(); }
-      for (const [name, css] of [
-        ['只隔離外距', 'main{display:flow-root}'], ['只設白底', 'main{background:white}'],
-        ['標題上距整數', 'h2{margin-top:20px}'], ['標題上距半像素', 'h2{margin-top:19.5px}'],
-        ['整數行高', 'main,button{line-height:32px}'], ['隱去文字墨色', '*{color:transparent}'],
-      ]) {
-        const control = html.replace('<style>', '<style>' + css);
-        fixture('control', control);
-        const url = fixture('control-host', embed.replace('prototype.html', 'control.html'));
-        const probe = await check(control.replace(title, wrapped), framed, url);
-        failures.push(name + '=' + probe.status + '/' + (probe.differences ?? []).map(d => d.property).join(','));
-      }
-      } catch { failures.push('像素診斷中斷'); }
-      // PR 診斷限定合成原稿，絕不以其他啟動設定的成功取代原失敗。
-      const { chromium } = await import(process.env.BDD_STYLE_PLAYWRIGHT);
-      for (const args of [
-        [], ['--disable-skia-runtime-opts'], ['--disable-gpu'], ['--disable-gpu-rasterization'],
-        ['--disable-gpu-compositing'], ['--disable-font-subpixel-positioning'], ['--disable-partial-raster'],
-        ['--force-color-profile=srgb'], ['--disable-skia-runtime-opts', '--disable-gpu'],
-        ['--disable-skia-runtime-opts', '--disable-font-subpixel-positioning'],
-      ]) {
-        const label = args.join('+') || '原設定';
-        let alternate;
-        try {
-          alternate = await chromium.launch({ channel: 'chrome', chromiumSandbox: true, args: ['--disable-lcd-text', ...args] });
-          const urls = { prototype: host, implementation: fixture('alternative', actual) };
-          const trial = await compareDesign(alternate, [{ ...spec, ...framed }], urls);
-          failures.push(label + '=' + trial.status);
-        } catch { failures.push(label + '=無法診斷'); }
-        finally { await alternate?.close(); }
-      }
     }
     assert.deepEqual(failures, [], failures.join('；'));
   });

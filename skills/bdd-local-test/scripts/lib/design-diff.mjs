@@ -30,11 +30,13 @@ export async function compareDesign(browser, specs, urls, directory, implementat
       Object.assign(row, { source, version, screen, state, viewport, exclusions, implementationVersion,
         fingerprint: specFingerprint(spec) });
       const images = {}, pixels = [], key = randomBytes(32);
+      // 單側嵌入時兩者的預設畫布不同。擷取前決定是否處理預設淺色底，不依比對結果重拍。
+      const crossFrame = Boolean(spec.prototype.frame) !== Boolean(spec.implementation.frame);
       for (const side of ['prototype', 'implementation']) {
         row.error = side + ' 載入、狀態、區域、遮罩或可見內容量測不完整';
         const url = urls[id]?.[side] ?? urls[side];
         const { data, image, pixels: rendered } = await captureRegion(browser, url, spec[side], viewport,
-          exclusions.map(e => e[side]), publicText, key, !!directory);
+          exclusions.map(e => e[side]), publicText, key, !!directory, crossFrame);
         pixels.push(rendered);
         data.entrySource = urls[id]?.[side] ? 'id' : 'default';
         row[side] = data;

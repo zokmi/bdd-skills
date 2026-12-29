@@ -454,7 +454,7 @@ function privateDigest(value, key) {
 }
 
 /** 僅在暫存記憶體中比對圖像像素的 PNG 摘要，不保存原始圖像或來源。 */
-async function measure(region, options, key) {
+async function measure(region, options, key, capture) {
   await region.evaluate(rejectOverlap);
   const result = await region.evaluate(snapshot, options);
   for (const item of result.elements) {
@@ -470,7 +470,7 @@ async function measure(region, options, key) {
     if (/^(value=)|(^|\|)selected=/.test(item.control)) item.control = 'hmac:' + privateDigest(item.control, key);
     if (item.graphic) {
       const node = item.locator === ':scope' ? region : region.locator('css=' + item.locator);
-      item.control += '|png:' + privateDigest(await node.screenshot({ scale: 'css' }), key);
+      item.control += '|png:' + privateDigest(await node.screenshot(capture), key);
     }
   }
   protectText(result.elements, options.publicText, key);
@@ -630,7 +630,11 @@ function regionBounds(root, { position, child }) {
     check(layer, 'y', box.top, box.bottom, window.scrollY, view.scrollHeight);
   }
   const { left, top, right, bottom } = targetBox();
-  return { bodyViewport, overflow, locks, area: embedded ? { left, top, right, bottom } : null };
+  // 深色、強制色及自訂色彩配置的預設底色具有視覺意義。截圖前後都核對此條件。
+  const defaultLight = ['normal', 'light', 'only light'].includes(style.colorScheme) &&
+    !document.querySelector('meta[name="color-scheme" i]') &&
+    !matchMedia('(prefers-color-scheme: dark), (forced-colors: active)').matches;
+  return { bodyViewport, overflow, locks, defaultLight, area: embedded ? { left, top, right, bottom } : null };
 }
 
 /** 框內須在原視窗，框外可捲動至目標。兩層均檢查，且不把頁面文字帶回。 */
@@ -644,7 +648,7 @@ async function checkRegion(region, host, position) {
 }
 
 /** 兩側各使用全新隔離環境。遮罩截圖前後重查狀態與原始量測，拒絕漂移且不得重拍。 */
-export async function captureRegion(browser, url, target, viewport, exclusions, publicText, key, withImage) {
+export async function captureRegion(browser, url, target, viewport, exclusions, publicText, key, withImage, crossFrame = false) {
   const address = safeAddress(url);
   const hash = sourceHash(address);
   if (!target.region || !target.ready) throw Error();
@@ -668,18 +672,21 @@ export async function captureRegion(browser, url, target, viewport, exclusions, 
     await ready(page, frame, target);
     const initial = await checkRegion(region, host, true);
     options.bodyViewport = initial.inner.bodyViewport;
-    const result = await measure(region, options, key);
+    // 只移除瀏覽器預設底色，保留頁面自身的背景與透明度，完整 PNG（含 alpha）參與摘要。
+    const capture = { scale: 'css', omitBackground: crossFrame && initial.inner.defaultLight &&
+      (!initial.outer || initial.outer.defaultLight) };
+    const result = await measure(region, options, key, capture);
     if (failed || result.viewport.width !== viewport.width || result.viewport.height !== viewport.height) throw Error();
     // 量測未涵蓋的渲染差異也不可通過。只在記憶體摘要，核准的動態文字另以定位遮罩。
-    const pixels = await region.screenshot({ scale: 'css',
+    const pixels = await region.screenshot({ ...capture,
       mask: exclusions.map(selector => region.locator('css=' + selector)) });
     const visualHash = privateDigest(pixels, key);
     let image;
     if (withImage) {
       const mask = await masksFor(region, options.masks, result.elements);
-      image = await region.screenshot({ mask, maskColor: '#000000', scale: 'css' });
+      image = await region.screenshot({ ...capture, mask, maskColor: '#000000' });
       await masksFor(region, options.masks, result.elements);
-      if (!isDeepStrictEqual(result, await measure(region, options, key))) throw Error();
+      if (!isDeepStrictEqual(result, await measure(region, options, key, capture))) throw Error();
     }
     await ready(page, frame, target);
     if (!isDeepStrictEqual(initial, await checkRegion(region, host, false))) throw Error('視窗裁切條件改變');
