@@ -87,10 +87,11 @@ function fixture(t, firstGroup = 'product') {
     });
     write(snapshot, state);
   }
+  /** 沿用測試指定的輪次產生提交原件，支援同程序接續不同計畫。 */
   function complete(i = 1, description = 'Order created') {
     const a = assignments[i], s = a.scenarios[0];
     const result = contractExample('result');
-    Object.assign(result, { groupId: a.groupId, approvedPlanSha256: approvedPlan.sha256,
+    Object.assign(result, { runId: plan.runId, groupId: a.groupId, approvedPlanSha256: approvedPlan.sha256,
       resourceStates: a.resources.map(({ id }) => ({ id, released: true })) });
     result.execution.uiUrl = a.environment.uiUrl;
     result.execution.apiUrl = a.environment.apiUrl;
@@ -847,6 +848,115 @@ function reviewRun(f, ...args) {
   let output;
   const code = runQuery(['finish', '--dir', f.root, '--run-id', f.plan.runId, ...args], row => { output = row; });
   return { code, ...output };
+}
+
+/** 用兩個實體工作樹、獨立計畫與同一登記簿測試跨輪交接。 */
+async function closeoutPipeline(t, fault = '') {
+  const { pipelineCommand } = await import('../scripts/lib/run-session.mjs');
+  const runs = [fixture(t), fixture(t)];
+  const queue = runs.map((f, index) => {
+    const { plan, assignments, state } = f;
+    for (const other of assignments.slice(1)) fs.rmSync(other.outputDir, { recursive: true });
+    assignments.length = state.groups.length = plan.groups.length = 1;
+    const runId = plan.runId = state.runId = assignments[0].runId = 'close-' + index;
+    const approvedPlanSha256 = state.approvedPlanSha256 = assignments[0].approvedPlan.sha256 =
+      write(assignments[0].approvedPlan.path, plan);
+    f.save();
+    return { runId, dir: f.root, approvedPlanSha256 };
+  });
+  const before = process.env.BDD_RUN_REGISTRY_DIR;
+  process.env.BDD_RUN_REGISTRY_DIR = path.join(runs[0].root, 'registry');
+  t.after(() => {
+    if (before === undefined) delete process.env.BDD_RUN_REGISTRY_DIR;
+    else process.env.BDD_RUN_REGISTRY_DIR = before;
+  });
+  const rows = [];
+  const last = () => rows.at(-1).result;
+  const report = f => path.join(f.root, 'RUN-REPORT.md');
+  /** 按實際回執才交付下一個封包，每次失敗均不得進入下一輪。 */
+  async function* host() {
+    for (const f of runs) {
+      const { runId } = f.plan;
+      let seq = 0;
+      const line = (action, fields = {}) => Buffer.from(JSON.stringify({ seq: ++seq, runId, action, ...fields }) + '\n');
+      yield line('init');
+      f.state.coordination = { ...last(), version: 1, allParticipants: true,
+        targets: { 'api-5410': 'api:localhost:5000', 'product-P': 'catalog:tenant:product-p' } };
+      f.save();
+      if (fault === 'skip-plan') yield line('schedule', { slots: 1 });
+      yield line('plan', fault === 'inject' ? { dir: 'secret' } : {});
+      assert.equal(last().status, 'planned');
+      assert.equal(last().approvedPlanSha256, f.state.approvedPlanSha256);
+      if (fault === 'withdraw') { f.state.groups[0].authorized = false; f.save(); }
+      yield line('schedule', { slots: 1 });
+      const group = f.assignments[0].groupId;
+      yield line('dispatch', { slots: 1, group, apply: last().token });
+      const claimId = last().start.claimId;
+      if (fault === 'early') yield line('closeout');
+      f.complete(0, 'Product visible');
+      yield line('finish', { group, claimId });
+      assert.equal(last().action, 'finish');
+      assert.equal(rows.at(-1).explain.runId, runId);
+      assert.equal(rows.at(-1).explain.profile.counts.cliCalls, f === runs[0] ? 1 : 0);
+      if (fault === 'skip-preview') yield line('closeout', { apply: reviewRun(f).token });
+      if (fault === 'next') yield Buffer.from(JSON.stringify({ seq: 1, runId: runs[1].plan.runId, action: 'init' }) + '\n');
+      yield line('closeout');
+      const preview = last();
+      assert.equal(preview.eligibleForReview, true);
+      assert.equal(preview.token, reviewRun(f).token);
+      assert.equal(fs.existsSync(report(f)), false);
+      if (fault === 'eof') return;
+      if (fault === 'evidence') fs.appendFileSync(path.join(f.assignments[0].outputDir, 'REPORT.md'), 'changed');
+      if (fault === 'revision') fs.appendFileSync(path.join(f.repo, 'source.ts'), 'changed');
+      if (fault === 'plan') fs.appendFileSync(f.assignments[0].approvedPlan.path, ' ');
+      if (fault === 'occupied') fs.writeFileSync(report(f), 'prior');
+      if (fault === 'repeat-preview') yield line('closeout');
+      if (fault === 'registry') {
+        const file = path.join(process.env.BDD_RUN_REGISTRY_DIR,
+          String(rows.at(-2).result.sequence).padStart(12, '0') + '.json');
+        fs.appendFileSync(file, ' ');
+      }
+      yield line('closeout', { apply: fault === 'wrong-token' ? '0'.repeat(64) : preview.token });
+    }
+  }
+  if (fault === 'wrong-plan') queue[0].approvedPlanSha256 = '0'.repeat(64);
+  if (fault === 'missing-hash') delete queue[1].approvedPlanSha256;
+  if (fault === 'invalid-hash') queue[1].approvedPlanSha256 = [queue[1].approvedPlanSha256];
+  const args = ['--rounds', '2', '--queue', JSON.stringify(queue), '--closeout'];
+  if (fault === 'unexpected-hash') args.pop();
+  const code = await pipelineCommand(args, host(), row => rows.push(row));
+  return { code, rows, files: runs.map(f => fs.existsSync(report(f)) && fs.readFileSync(report(f), 'utf8')) };
+}
+
+test('M4 closeout 單一管線重驗、結案預覽與確認保存兩輪，沿用單步權杖契約', async t => {
+  const { code, rows, files } = await closeoutPipeline(t);
+  assert.equal(code, 0, JSON.stringify(rows.map(r => [r.seq, r.code, r.error, r.result?.issue])));
+  assert.deepEqual(rows.map(r => r.seq), [1,2,3,4,5,6,7,1,2,3,4,5,6,7]);
+  for (const i of [0, 1]) {
+    assert.equal(rows[i * 7 + 6].result.status, 'draft-saved');
+    assert.equal(files[i], rows[i * 7 + 5].result.draft);
+    assert.equal(rows[i * 7 + 6].result.reportSha256, createHash('sha256').update(files[i]).digest('hex'));
+    assert.match(files[i], new RegExp('close-' + i));
+  }
+});
+
+test('M4 closeout 佇列須完整指定每輪核准摘要，原模式禁止附帶', async t => {
+  for (const fault of ['missing-hash', 'invalid-hash', 'unexpected-hash']) {
+    await assert.rejects(closeoutPipeline(t, fault), /多輪參數/);
+  }
+});
+
+for (const fault of ['skip-plan', 'wrong-plan', 'inject', 'withdraw', 'early', 'skip-preview', 'next',
+  'eof', 'evidence', 'revision', 'plan', 'occupied', 'registry', 'repeat-preview', 'wrong-token']) {
+  test('M4 closeout 拒絕錯序、跨輪或失效的核准和證據：' + fault, async t => {
+    const { code, rows, files } = await closeoutPipeline(t, fault);
+    assert.notEqual(code, 0);
+    const stop = { 'skip-plan': 2, 'wrong-plan': 2, inject: 2, withdraw: 3, early: 5, 'skip-preview': 6, next: 6 };
+    assert.equal(rows.at(-1).seq, stop[fault] ?? 7);
+    assert.ok(rows.every(row => row.runId === 'close-0'));
+    assert.deepEqual(files, [fault === 'occupied' ? 'prior' : false, false]);
+    assert.ok(!JSON.stringify(rows.at(-1)).includes('secret'));
+  });
 }
 
 test('M3 多組預覽合併三案但仍須獨立審查，套用只發布一次報告草稿', t => {

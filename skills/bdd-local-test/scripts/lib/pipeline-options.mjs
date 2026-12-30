@@ -14,7 +14,7 @@ export function borrowArgs({ origin, ...identity }) {
 export async function pipelineOptions(args, scope) {
   const flag = { type: 'boolean' }, text = { type: 'string' };
   const options = { rounds: text, queue: text, 'allow-record': flag, 'allow-write': flag,
-    'warm-ui': flag, 'auto-explain': flag, prepare: flag, workflow: text };
+    'warm-ui': flag, 'auto-explain': flag, prepare: flag, workflow: text, closeout: flag };
   const split = args.indexOf('--');
   const { tokens, values } = parseArgs({ args: split < 0 ? args : args.slice(0, split), options, tokens: true });
   requireUniqueReceiptOptions(tokens, Object.keys(options));
@@ -34,8 +34,11 @@ export async function pipelineOptions(args, scope) {
   }
   const ids = new Set(), dirs = new Set(), rounds = [];
   for (const [index, entry] of queue.entries()) {
-    checkKeys(entry, ['runId', 'dir']);
-    const { runId, dir } = entry;
+    checkKeys(entry, values.closeout ? ['runId', 'dir', 'approvedPlanSha256'] : ['runId', 'dir']);
+    const { runId, dir, approvedPlanSha256 } = entry;
+    if (values.closeout && (typeof approvedPlanSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(approvedPlanSha256))) {
+      throw Error('整輪結案必須逐輪指定核准計畫摘要');
+    }
     if (!validCode(runId) || ids.has(runId) || typeof dir !== 'string' || !dir.trim() ||
         (workflow && prewarm[index].runId !== runId)) throw Error('輪次代碼、順序或目錄不符');
     const argv = ['--dir', dir, '--run-id=' + runId, '--auto-explain'];
@@ -47,6 +50,7 @@ export async function pipelineOptions(args, scope) {
       else argv.push('--', ...borrowArgs(prewarm[index]));
     }
     const round = await scope(argv);
+    if (values.closeout) round.approvedPlanSha256 = approvedPlanSha256;
     const key = process.platform === 'win32' ? round.dir.toLowerCase() : round.dir;
     if (dirs.has(key)) throw Error('輪次不得共用目錄');
     ids.add(runId);
@@ -89,6 +93,8 @@ export function scopeGrants() {
         }
       }
     },
+    /** 群組完成即卸下授權，整輪預覽與保存不需帳密。 */
+    leave: clear,
     /** 任何失敗或輸入中斷均還原呼叫端環境。 */
     restore() {
       clear();

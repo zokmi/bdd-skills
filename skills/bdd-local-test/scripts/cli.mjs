@@ -173,7 +173,7 @@ export async function runCli([command, ...args]) {
     }
     const workflow = ['fixture', 'api', 'ui'].includes(command) ||
       (command === 'run' && ['prepare', 'execute'].includes(args[0]));
-    if (!workflow && process.env.BDD_HANDOFF_DIR && !(command === 'run' && ['handoff', 'profile', 'batch', 'explain', 'schedule'].includes(args[0]))) {
+    if (!workflow && process.env.BDD_HANDOFF_DIR && !(command === 'run' && ['handoff', 'profile', 'batch', 'explain', 'schedule', 'benchmark'].includes(args[0]))) {
       const from = new Date().toISOString();
       const { workerCommand } = await import('./lib/run-handoff.mjs');
       process.exitCode = await workerCommand(command, args, () => dispatch(command, args), from);

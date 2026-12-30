@@ -5,6 +5,7 @@
 | 已實作 | 用途 |
 | --- | --- |
 | [bdd run explain](../skills/bdd-local-test/references/run-explain.md) | 串接整輪、首案、末案、人工等待與交接原件 |
+| [bdd run benchmark](../skills/bdd-local-test/references/run-benchmark.md) | 交替量測兩版的六格冷暖分布、門檻與缺測，另列 DailyTask 工程觀察 |
 | [bdd run batch](../skills/bdd-local-test/references/run-batch.md) | 一次載入同輪快照，逐筆回報六種唯讀查詢 |
 | [bdd run schedule](../skills/bdd-local-test/references/run-schedule.md) | 核對剩餘容量與相依條件，預覽後批次領取，變動時停止 |
 | [bdd run session](v6-reuse.md) | 在同一個 CLI 程序逐次登記、調度、開始與結案，每次重驗登記與觀察 |
@@ -86,6 +87,9 @@ bdd run finish --dir <dir> --run-id R1 --preview
 2. **M2 合併高頻操作。** 先交付統一入口、next 與 prepare。用兩組驗證商品查詢可在建單組備料完成前開始，共用服務只啟動一次。依 M1 結果挑選第一批 UI 或 API 操作。驗證錯誤斷言仍能定位單案，切換角色不共用登入狀態。
 3. **M3 串接收尾與版本檢查。** 完成 plan、finish 與其餘命令轉接。驗證漏證、部分失敗、寫入後斷線、跨端續測、候選變更及版本不符時停止。缺證不得全過，斷線回查只見一筆寫入，未授權不得回寫。
 
-同機、同業務候選、相同情境與資料初始狀態、相同代理名額，交替跑 v5.43.0 與 v6。小型 API 複測、含登入取證的 UI、跨組共用測資各分冷暖，每版每格至少 20 輪。冷啟動無可用服務與產物，暖啟動需核實可重用的服務與版本。保留每輪原始時間，分列 P50、P95、阻塞、失敗與缺測。人工等待列入總時間並單列，不能將缺測填零。
+4. **M4 核對跨版效能與缺測。** 以已發布的 v6.0.0 為新基準，和開發版交替量測。使用 [bdd run benchmark](../skills/bdd-local-test/references/run-benchmark.md) 分開檢視正式樣本與工程取樣。
+   [bdd run pipeline --closeout](../skills/bdd-local-test/references/run-closeout.md#多輪共用一個-cli-程序) 可將每輪計畫重驗、整輪預覽與保存放回同一個程序。兩輪啟動次數從 7 次降至 1 次，逐輪保留確認權杖、重驗及獨立審查。
+
+同機、同業務候選、相同情境與資料初始狀態、相同代理名額。小型 API 複測、含登入取證的 UI、跨組共用測資各分冷暖，每版每格至少 20 輪。冷啟動無可用服務與產物，暖啟動需核實可重用的服務與版本。保留每輪原始時間，分列 P50、P95、阻塞、失敗與缺測。人工等待列入總時間並單列，不能將缺測填零。
 
 建議 M1 取得基線後確認門檻。暖啟動首案 P50 降低 30%，整輪 P50 降低 20%，冷啟動整輪 P95 增幅不超過 5%。同步比較呼叫與代理往返次數。情境、斷言及證據完整性不得下降，阻塞與失敗不得因排除樣本而隱藏。若只改善查詢微測，不能宣稱整輪加速。

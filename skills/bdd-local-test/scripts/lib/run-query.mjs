@@ -1,6 +1,7 @@
 import { handoffCommand } from './run-handoff.mjs';
 import { profileCommand } from './run-profile.mjs';
 import { batchCommand } from './run-batch.mjs';
+import { benchmarkCommand } from './run-benchmark.mjs';
 import { explainCommand } from './run-explain.mjs';
 import { planCommand } from './run-plan.mjs';
 import { finishCommand } from './run-finish.mjs';
@@ -359,8 +360,9 @@ export function inspectRun(dir, runId) {
   return inspectContext(dir, runId).report;
 }
 
-/** 分流本機耗時、交接、派工狀態與執行權操作。 */
+/** 分流單輪查詢、跨版效能比較、交接與執行權操作。 */
 export function runQuery([action, ...args], emit) {
+  if (action === 'benchmark') return benchmarkCommand(args, emit);
   if (action === 'pipeline') return import('./run-session.mjs').then(module => module.pipelineCommand(args));
   if (action === 'session') return import('./run-session.mjs').then(module => module.sessionCommand(args));
   if (action === '--help' || action === '-h') {
@@ -374,6 +376,7 @@ export function runQuery([action, ...args], emit) {
       '  prepare --file FILE [-- ...]       準備環境及前置測資',
       '  execute --file FILE [-- ...]       依序準備並執行 API、UI 批次（預設僅預覽）',
       '  explain                           整輪耗時、交接、缺口與阻塞',
+      'bdd run benchmark --file FILE       跨版效能、冷暖分布與缺測檢查',
       '  batch --file FILE                 同輪唯讀查詢清單',
       '  schedule --slots N [--preview]    依可用名額與資源預覽派工',
       '  schedule --slots N --apply TOKEN  依預覽批次領取，工作端仍須 start',

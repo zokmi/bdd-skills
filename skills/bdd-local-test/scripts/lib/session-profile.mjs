@@ -2,7 +2,7 @@ import path from 'node:path';
 import { analyzeProfile } from './run-profile.mjs';
 import { writeNewFile } from './write-new-file.mjs';
 
-const actions = { init: 'planning', prepare: 'serviceReady', schedule: 'planning', dispatch: 'planning',
+const actions = { init: 'planning', plan: 'planning', prepare: 'serviceReady', schedule: 'planning', dispatch: 'planning',
   start: 'planning', execute: 'planning', record: 'evidence', finish: 'report' };
 const stages = { env: 'serviceReady', fixture: 'fixture', api: 'apiAction', ui: 'uiAction' };
 

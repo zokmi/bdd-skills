@@ -1,5 +1,7 @@
 # 解讀本輪耗時
 
+跨版本冷暖量測與缺測檢查請用 [bdd run benchmark](run-benchmark.md)。單輪 explain 只能解釋本輪已有原件的區間。
+
 ```sh
 bdd run explain --dir "<本輪目錄>" --run-id R1
 ```

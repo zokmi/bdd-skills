@@ -23,3 +23,24 @@ bdd run plan --dir DIR --run-id R1 --preview
 5. 主控保留原件，另交獨立結果審查。eligibleForReview 僅代表結構可送審。命令不代替驗收、不自動清理、不對外回寫。用 `bdd run explain --dir DIR --run-id R1` 檢查執行耗時，另計預覽、保存草稿及人工審查時間。
 
 預設唯讀，結束碼 0 表示請求成功，1 表示有待處理項目，2 表示選項、輸入或套用不成立。
+
+## 多輪共用一個 CLI 程序
+
+主控可用 `bdd run pipeline --rounds 2 --queue JSON --closeout`，視需要加上原有工作流程及授權參數。佇列為 2 至 8 筆 `{dir,runId,approvedPlanSha256}`，每輪一組。摘要取自已審核的計畫，須為 64 位小寫十六進位。未指定 `--closeout` 時沿用原佇列與群組結案流程。
+
+每行送出一個 JSON 物件，先核對回執的 runId、seq、code 及結果，才送下一行。以下為不含工作流程時的範例。請以本輪回執取代示意值，並在 dispatch 後完成已授權操作、存證、釋放及更新觀察。
+
+```jsonl
+{"runId":"R1","seq":1,"action":"init"}
+{"runId":"R1","seq":2,"action":"plan"}
+{"runId":"R1","seq":3,"action":"schedule","slots":1}
+{"runId":"R1","seq":4,"action":"dispatch","slots":1,"group":"daily","apply":"調度預覽權杖"}
+{"runId":"R1","seq":5,"action":"finish","group":"daily","claimId":"領取碼"}
+{"runId":"R1","seq":6,"action":"closeout"}
+{"runId":"R1","seq":7,"action":"closeout","apply":"本輪整輪預覽權杖"}
+```
+
+- init 後完成派工登記。搭配預熱時首輪插入 prepare，驗明服務後才送 plan。搭配工作清單時在 dispatch 後插入 execute 預覽與套用，依需要加入 record，各封包依序編號。
+- plan 沿用計畫重驗，僅接受核准摘要相符且唯一組別 ready。schedule 重新核對，dispatch 仍需帶回調度預覽權杖。
+- 群組 finish 後卸下本輪授權並回傳分析。主控核對 closeout 的草稿、清理狀態及 eligibleForReview，再以同輪 result.token 確認保存。套用重新驗證所有原件，收到 draft-saved 才可用下一輪的 runId 從序號 1 開始。失敗或中斷先查回已完成的登記及草稿，禁止盲目重送。
+- profile 記到群組 finish，包含 plan。整輪耗時另以外層時鐘量至草稿保存，保留預覽和保存分項。兩輪共用一次啟動，事前選測與獨立審查另計。

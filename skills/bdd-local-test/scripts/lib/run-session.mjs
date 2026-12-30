@@ -49,7 +49,8 @@ async function scope(args) {
 }
 
 /** 一個封包只執行一個動作。固定欄位轉為原 CLI 參數，禁止任意命令轉送。 */
-function decode(packet, seq, { common, allowRecord, workflow, prepare }) {
+function decode(packet, seq, state) {
+  const { common, allowRecord, workflow, prepare, approvedPlanSha256 } = state.session;
   const { action, slots, apply, group, claimId } = packet;
   if (packet.seq !== seq || seq > 256) throw Error();
   if (prepare) {
@@ -58,6 +59,16 @@ function decode(packet, seq, { common, allowRecord, workflow, prepare }) {
       return prepare;
     }
     if (seq !== 1 || action !== 'init') throw Error();
+  }
+  if (approvedPlanSha256 && seq > 1 && !state.planned) {
+    checkKeys(packet, ['seq', 'action']);
+    if (action !== 'plan') throw Error();
+    return ['plan', ...common, '--preview'];
+  }
+  if (state.closing) {
+    checkKeys(packet, ['seq', 'action', 'apply']);
+    if (action !== 'closeout' || apply !== state.closeoutToken) throw Error();
+    return ['finish', ...common, ...(apply ? ['--apply', apply] : ['--preview'])];
   }
   if (action === 'execute' && workflow) {
     checkKeys(packet, ['seq', 'action', 'apply']);
@@ -133,6 +144,20 @@ function publish(row) {
   });
 }
 
+/** 只接受與佇列同一核准版本的單組預覽。保存仍由單步命令重讀原件與核實權杖。 */
+function acceptPreview(state, action, result) {
+  if (result.approvedPlanSha256 !== state.session.approvedPlanSha256 || result.issue) return false;
+  if (action === 'plan') {
+    state.planned = result.status === 'planned' && result.groups.length === 1 && result.groups[0].status === 'ready';
+    return state.planned;
+  }
+  if (typeof result.token !== 'string' || !/^[a-f0-9]{64}$/.test(result.token)) return false;
+  if (action === 'schedule') return result.selected.length === 1;
+  if (result.status !== 'review-required' || !result.eligibleForReview) return false;
+  state.closeoutToken = result.token;
+  return true;
+}
+
 /** 在已核准的一輪內保留調度與寫入權，禁止沿用其他輪的領取碼。 */
 async function perform(state, packet, argv, host) {
   const { session, started } = state;
@@ -177,6 +202,10 @@ async function perform(state, packet, argv, host) {
     if (host.pipeline && (action === 'start' || (action === 'schedule' &&
         (state.active || packet.slots !== 1 || packet.apply !== undefined)))) throw Error();
     code = runQuery(argv, row => { result = row; });
+    if (!code && session.approvedPlanSha256 && !packet.apply && ['plan', 'schedule', 'closeout'].includes(action) &&
+        !acceptPreview(state, action, result)) {
+      return { seq: packet.seq, code: 1, error: 'preview-mismatch' };
+    }
     if (!code && action === 'init') host.registry = { ...result };
     if (!code && action === 'schedule') state.preview = packet.apply ? undefined : result.token;
     if (!code && action === 'start') started.set(claimId, group);
@@ -224,16 +253,20 @@ async function consume(host, input, emit) {
         }
       }
       host.verifyFinish?.();
-      const argv = decode(packet, seq, session);
+      const argv = decode(packet, seq, state);
       const row = await perform(state, packet, argv, host);
       const endedAt = new Date().toISOString();
       if (host.pipeline) row.runId = session.runId;
       const finish = state.profile && packet.action === 'finish' && !row.code;
-      if (state.profile && !row.code) {
+      if (state.profile && !state.closing && !row.code) {
         state.profile.add(packet, row.result, startedAt, endedAt);
         if (finish) {
+          if (session.approvedPlanSha256) {
+            grants.leave();
+            state.closing = true;
+          }
           analyze(state, row, endedAt);
-          if (host.pipeline && !row.code && index + 1 < host.rounds.length) {
+          if (host.pipeline && !row.code && (state.closing || index + 1 < host.rounds.length)) {
             try { host.verifyFinish = pinFinish(row.result); }
             catch { row.code = 2; row.error = 'registry-changed'; }
           }
@@ -241,7 +274,7 @@ async function consume(host, input, emit) {
       }
       await emit(row);
       if (row.code) return row.code;
-      if (finish) {
+      if (state.closing ? row.result.status === 'draft-saved' : finish) {
         state = undefined;
         index++;
         seq = 1;
@@ -271,7 +304,7 @@ export async function sessionCommand(args, input = process.stdin, emit = publish
 /** 單一前景命令控制有界的背景工作端。每輪一組，預先核准的環境才可跨輪交接。 */
 export async function pipelineCommand(args, input = process.stdin, emit = publish) {
   if (args.length === 1 && ['--help', '-h'].includes(args[0])) {
-    console.log('bdd run pipeline --rounds 2 --queue JSON [--allow-record] [--auto-explain] [--workflow NAME.json --prepare [--warm-ui] [--allow-write] -- <env options>]\n--queue 接受 2 至 8 組 {dir,runId}。每輪封包帶 runId，依序 init、首輪 prepare、schedule 預覽、dispatch、execute 預覽與套用、record、finish。自動分析預設開啟。\n--warm-ui 僅預熱空白瀏覽器，不重用登入。');
+    console.log('bdd run pipeline --rounds 2 --queue JSON [--closeout] [--allow-record] [--auto-explain] [--workflow NAME.json --prepare [--warm-ui] [--allow-write] -- <env options>]\n--queue 接受 2 至 8 組 {dir,runId}。每輪封包帶 runId，依序 init、首輪 prepare、schedule 預覽、dispatch、execute 預覽與套用、record、finish。自動分析預設開啟。\n--closeout 佇列每輪需附 approvedPlanSha256。調度前送 plan 重驗，群組 finish 後送 closeout 預覽，再送 closeout 搭配 apply 權杖保存草稿。\n--warm-ui 僅預熱空白瀏覽器，不重用登入。');
     return 0;
   }
   let options;
